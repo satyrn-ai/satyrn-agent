@@ -354,10 +354,14 @@ On a recorded Apple Silicon machine:
    rather than serial-only verification. Cover the default one-draft/two-row
    case and every wider verification batch the implementation supports.
 5. Run Satyrn Agent acceptance, including sampling overrides, think-budget
-   closing, `/mtp`, `/new`, `/switch`, fork, and supported snapshot/payload
-   behavior.
-6. Run the existing pinned Qwen live suite to prove no Metal regression.
-7. Record timings, memory, acceptance, failures, and exact commands.
+   closing, `/mtp`, `/new`, `/switch`, and fork.
+6. Exercise the selected snapshot/payload contract, including restore and fork
+   where supported. For supported operations, round-trip target and MTP state
+   and require subsequent generation to match an uninterrupted control. For
+   unsupported operations, require a clear error before any state mutation and
+   continued generation that matches an untouched control.
+7. Run the existing pinned Qwen live suite to prove no Metal regression.
+8. Record timings, memory, acceptance, failures, and exact commands.
 
 ### Live CUDA gate
 
