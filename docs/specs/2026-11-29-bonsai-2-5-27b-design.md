@@ -405,6 +405,7 @@ design revision.
 This project is complete when the exact default checkpoints run natively in
 Satyrn Agent on Metal and CUDA, MTP AUTO engages with the stated defaults,
 ordinary and speculative deterministic decoding agree, existing Qwen behavior
-passes its regressions, all portable gates pass, and both live validation
-reports are published. Vision and the other excluded follow-ups are not needed
-for that claim, but the exclusions must remain visible in the user documentation.
+passes its regressions, all portable gates pass, and both backends' live results
+are published in the validation report. Vision and the other excluded follow-ups
+are not needed for that claim, but the exclusions must remain visible in the
+user documentation.
