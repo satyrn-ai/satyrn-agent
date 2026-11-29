@@ -350,11 +350,14 @@ On a recorded Apple Silicon machine:
    thinking, tool-call, and multi-turn prompts.
 3. Repeat with MTP on; require deterministic off/on token equality at
    temperature zero and nonzero draft engagement.
-4. Run Satyrn Agent acceptance, including sampling overrides, think-budget
+4. Instrument Bonsai target verification and prove multi-row dispatch on Metal
+   rather than serial-only verification. Cover the default one-draft/two-row
+   case and every wider verification batch the implementation supports.
+5. Run Satyrn Agent acceptance, including sampling overrides, think-budget
    closing, `/mtp`, `/new`, `/switch`, fork, and supported snapshot/payload
    behavior.
-5. Run the existing pinned Qwen live suite to prove no Metal regression.
-6. Record timings, memory, acceptance, failures, and exact commands.
+6. Run the existing pinned Qwen live suite to prove no Metal regression.
+7. Record timings, memory, acceptance, failures, and exact commands.
 
 ### Live CUDA gate
 
