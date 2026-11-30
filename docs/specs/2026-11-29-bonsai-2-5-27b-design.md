@@ -266,8 +266,9 @@ DFlash sidecar:
    changing the default silently.
 7. Satyrn installs a dedicated MTP `DecodeStep` through ds4-py's
    `set_decode_step`. It publishes accepted and replacement tokens through
-   `DecodeContext`, including tentative parser state, cancellation, RNG
-   restoration, and commit/discard behavior. A resolved MTP-on session must not
+   `DecodeContext`, including sampling hooks, stop handling, tentative parser
+   state, cancellation, RNG restoration, native-error poisoning, and
+   commit/discard behavior. A resolved MTP-on session must not
    fall back to `PlainStep` after merely configuring native counters.
 
 The initial draft policy uses the demo's settings:
