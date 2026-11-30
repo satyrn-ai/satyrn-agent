@@ -1,5 +1,7 @@
 ---
 status: accepted
+date: 2026-11-30
+deciders: Project owner, with production and development/review scope approved in PR #47
 ---
 
 # Use open-weight models
