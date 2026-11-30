@@ -295,8 +295,13 @@ draft implementations is invalid. The builder may introduce a small internal
 decode-policy abstraction to keep these rules out of CLI and session code, but
 must not redesign the existing public DFlash API as part of this project.
 
-Bonsai's native sampling defaults are temperature `1.0`, top-p `0.95`, top-k
-`20`, and min-p `0`. Explicit Satyrn sampling overrides still win. Existing
+Native `ds4_engine_sampling_defaults` owns Bonsai's thinking-mode sampling
+defaults: temperature `1.0`, top-p `0.95`, top-k `20`, and min-p `0`. Explicit
+Satyrn sampling overrides still win. Initial non-thinking support does not infer
+a partial model-card profile: Bonsai `ThinkMode.NONE` requires explicit
+temperature, top-p, top-k, and min-p values at construction and otherwise fails
+clearly. This avoids silently applying thinking defaults; no presence-penalty
+control or automatic non-thinking profile is added in this project. Existing
 think-budget controls remain model-independent and receive Bonsai-specific live
 tests rather than a separate implementation.
 
