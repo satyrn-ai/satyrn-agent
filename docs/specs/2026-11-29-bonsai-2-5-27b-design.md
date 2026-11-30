@@ -147,8 +147,8 @@ verified. Stage 0 must establish:
 - The exact MTP tensor contract, cache requirements, draft-head vocabulary
   mapping, and backend-specific draft settings.
 - The Bonsai 2.5 chat and thinking contract, including the default `xhigh`
-  reasoning effort. A separate user-facing `medium` control is a follow-up
-  unless required to render the default chat template correctly.
+  reasoning effort and the user-selectable `medium` effort. Reference evidence
+  must show how both values render in the chat template; `low` is unsupported.
 - Reference behavior and numerical tolerances on the actual test hardware.
   Cross-engine full-model tolerances are derived from reference runs before
   implementation assertions are fixed; they are not relaxed afterward to make
@@ -301,6 +301,17 @@ Add a separate MTP configuration surface:
   and committed acceptance, analogous to `/dflash` without sharing its counters.
 - `/new` and `/switch` restore startup MTP settings; fork retains them, matching
   existing session-control semantics.
+
+Add `reasoning_effort = xhigh|medium`, default unset, with project configuration,
+JSON schema, generated DTOs, and CLI `--reasoning-effort`. An explicit value maps
+to ds4-py's existing `ThinkMode.HIGH` for `xhigh` and `ThinkMode.MEDIUM` for
+`medium`; `low` and other values are rejected. Bonsai's unset default is `xhigh`.
+An unset field preserves existing Qwen and programmatic `think` behavior. A
+conflicting non-default `think` argument is an error, and `ThinkMode.NONE` cannot
+be combined with a reasoning effort. The native loader must verify template
+support for an explicit effort rather than silently ignoring it. Reasoning effort
+is fixed for a session: `/new` and `/switch` use startup settings, fork retains
+them, and mid-generation changes are rejected.
 
 The native loader exposes a model-family discriminator derived from the Stage 0
 fingerprint, not from `general.architecture` or MTP-head presence alone. Bonsai
