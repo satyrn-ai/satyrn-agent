@@ -264,6 +264,12 @@ The initial draft policy uses the demo's settings:
 | Metal | on for a valid MTP checkpoint | 1 | 0.6 |
 | CUDA | on for a valid MTP checkpoint | 3 | 0.1 |
 
+The CUDA default selects the demo's `cuda-datacenter-and-blackwell` profile.
+The separate `cuda-consumer-rtx4090` profile uses draft maximum `3` and p-min
+`0`. The initial consumer/Ampere `sm_86` gate must explicitly select `p_min=0`
+and record that profile in the validation report rather than presenting the
+datacenter/Blackwell default as the consumer profile.
+
 `OFF` disables drafting while retaining support for the MTP checkpoint. `ON`
 requires a compatible built-in head and fails clearly if it is absent or
 unsupported. `AUTO` disables drafting cleanly for a plain checkpoint without a
