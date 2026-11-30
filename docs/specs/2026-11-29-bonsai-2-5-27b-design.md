@@ -301,11 +301,12 @@ without MTP symbols must still resolve DFlash normally.
 Add a separate MTP configuration surface:
 
 - `mtp = auto|on|off`, default `auto`.
-- `mtp_draft_tokens`: zero selects the backend default; a positive value is an
-  explicit cap.
+- `builtin_mtp_draft_tokens`: zero selects the backend default; a positive value
+  is an explicit cap. The name is distinct from ds4-py's DFlash
+  `mtp_draft_tokens` argument.
 - `mtp_p_min`: unset selects the backend default; otherwise a finite value in
   `[0, 1]`.
-- CLI `--mtp auto|on|off`, `--mtp-draft-tokens N`, and `--mtp-p-min FLOAT`.
+- CLI `--mtp auto|on|off`, `--builtin-mtp-draft-tokens N`, and `--mtp-p-min FLOAT`.
 - Project configuration under `[tool.satyrn]` with the same names, plus JSON
   schema support and generated DTO updates.
 - `/mtp` query/update controls and a footer showing requested/resolved MTP mode
