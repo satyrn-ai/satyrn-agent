@@ -165,6 +165,8 @@ an inventory and reference report containing:
 - Model repository revisions, filenames, sizes, and SHA-256 hashes for Q2_0,
   PQ2_0 MTP, and PTQ1_0 MTP.
 - Complete tensor and transform inventories, with MTP-only entries identified.
+  Record the exact metadata and required transform/sign-tensor fingerprint that
+  distinguishes Bonsai from Qwen with or without an MTP block.
 - Reference commands, hardware, driver/toolkit versions, context sizes, and
   sampling parameters.
 - Fixed prompt suites covering ordinary text, extended thinking, native tool
@@ -279,12 +281,19 @@ Add a separate MTP configuration surface:
 - `/new` and `/switch` restore startup MTP settings; fork retains them, matching
   existing session-control semantics.
 
-For Bonsai, `dflash=on` or a DFlash sidecar path is unsupported and produces a
-clear model-specific error. For Qwen, `mtp=on` remains unsupported; `auto` does
-not change existing behavior. Enabling both explicit draft implementations is
-invalid. The builder may introduce a small internal decode-policy abstraction
-to keep these rules out of CLI and session code, but must not redesign the
-existing public DFlash API as part of this project.
+The native loader exposes a model-family discriminator derived from the Stage 0
+fingerprint, not from `general.architecture` or MTP-head presence alone. Bonsai
+requires the complete inventoried transform/sign-tensor fingerprint; Qwen does
+not have it. An unknown or ambiguous fingerprint is an error. Head presence is a
+separate capability.
+
+For Bonsai, including a plain checkpoint without an MTP head, `dflash=on` or a
+DFlash sidecar path is unsupported and produces a clear model-specific error.
+For Qwen, including a Qwen checkpoint with an MTP block, `mtp=on` remains
+unsupported; `auto` does not change existing behavior. Enabling both explicit
+draft implementations is invalid. The builder may introduce a small internal
+decode-policy abstraction to keep these rules out of CLI and session code, but
+must not redesign the existing public DFlash API as part of this project.
 
 Bonsai's native sampling defaults are temperature `1.0`, top-p `0.95`, top-k
 `20`, and min-p `0`. Explicit Satyrn sampling overrides still win. Existing
