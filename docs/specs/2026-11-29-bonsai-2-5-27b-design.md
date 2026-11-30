@@ -401,6 +401,8 @@ not gain tests that merely assert documentation text.
   fault injections fail the relevant checks.
 - Invalid types, shapes, strides, and buffers fail before a kernel launch or
   state mutation.
+- For every supported artifact, the loader-reported context limit equals the
+  GGUF `context_length` recorded in Stage 0; any lower clamp fails the gate.
 - Q2_0 agrees with stock llama.cpp within the prerecorded Stage 0 tolerances.
 - Default packings agree with their references and do not silently fall back to
   another artifact or backend.
