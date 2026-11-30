@@ -191,8 +191,12 @@ results containing:
   prefill/decode timings with MTP off and on. Every default MTP-on reference run
   must show nonzero offered and accepted drafts; zero acceptance invalidates
   that run as an oracle and blocks tolerances derived from it.
-- A comparison of Q2_0 against each default packing, distinguishing expected
-  numerical variation from implementation defects.
+- A `packing_comparison` record comparing Q2_0 with PQ2_0 and PTQ1_0 on the
+  same prompts and positions: selected-logit deltas, temperature-zero token
+  deltas, the expected transform/grouping/backend variation, and an explicit
+  packing-equivalence conclusion. Numerical tolerances must be derived only
+  after this record distinguishes expected variation from implementation
+  defects.
 
 The Qwen DFlash/Bonsai acceptance experiment suggested by issue #46 is optional
 research and is not a gate for this design. Its result does not replace the
