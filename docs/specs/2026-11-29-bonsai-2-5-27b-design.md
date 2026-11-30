@@ -159,8 +159,9 @@ verified. Stage 0 must establish:
 ### 5.1 Stage 0: reference baseline and inventory
 
 Use the pinned PrismML runtime and a stock llama.cpp release that supports
-Bonsai Q2_0 (b11556 or newer, pinned exactly in the validation report). Produce
-an inventory and reference report containing:
+Bonsai Q2_0 (b11556 or newer, pinned exactly in the validation report). Create
+`docs/reports/bonsai-2-5-27b-validation.md` with the reference inventory and
+results containing:
 
 - Model repository revisions, filenames, sizes, and SHA-256 hashes for Q2_0,
   PQ2_0 MTP, and PTQ1_0 MTP.
