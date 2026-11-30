@@ -316,10 +316,12 @@ Add a separate MTP configuration surface:
 Add `reasoning_effort = xhigh|medium`, default unset, with project configuration,
 JSON schema, generated DTOs, and CLI `--reasoning-effort`. An explicit value maps
 to ds4-py's existing `ThinkMode.HIGH` for `xhigh` and `ThinkMode.MEDIUM` for
-`medium`; `low` and other values are rejected. Bonsai's unset default is `xhigh`.
-An unset field preserves existing Qwen and programmatic `think` behavior. A
-conflicting non-default `think` argument is an error, and `ThinkMode.NONE` cannot
-be combined with a reasoning effort. A native
+`medium`; `low` and other values are rejected. When effort is unset, an explicit
+`think` wins for both model families; Bonsai defaults to `xhigh` only when
+neither `reasoning_effort` nor `think` is set. Thus Bonsai `ThinkMode.NONE` with
+unset effort remains valid, and existing Qwen and programmatic `think` behavior
+is preserved. An explicit effort plus a conflicting non-default `think` argument
+is an error, and `ThinkMode.NONE` cannot be combined with a reasoning effort. A native
 `ds4_engine_has_reasoning_effort` capability binding distinguishes a template
 that supports the variable from the valid `medium`-renders-no-extra-text case.
 Satyrn rejects an explicit effort when that capability is absent; an unset field
