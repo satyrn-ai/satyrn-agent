@@ -165,6 +165,10 @@ results containing:
 
 - Model repository revisions, filenames, sizes, and SHA-256 hashes for Q2_0,
   PQ2_0 MTP, and PTQ1_0 MTP.
+- Handwritten closed `TypedDict` models and `TypeIs` validators for the reference
+  and live corpus documents. Shared scalar/list, SHA-256, sampling, and target
+  identity validators live in `tests/e2e/corpus.py`; Bonsai composes them rather
+  than duplicating them and adds only its domain-specific validation.
 - Complete tensor and transform inventories, with MTP-only entries identified.
   Record the exact metadata and required transform/sign-tensor fingerprint that
   distinguishes Bonsai from Qwen with or without an MTP block.
