@@ -438,8 +438,11 @@ On a recorded NVIDIA machine:
    acceptance matrix as Metal.
 4. Prove multi-token target verification engages on CUDA rather than falling
    back to serial-only or a different implementation.
-5. Run the existing Qwen CUDA suites and a live Qwen regression prompt set.
-6. Record timings, memory, acceptance, failures, and exact commands.
+5. Run both CUDA AUTO profiles live: unmodified datacenter/Blackwell `3/0.1`
+   on matching hardware and consumer/Ampere `3/0` on `sm_86`. A configuration-
+   only default-resolution test is not live evidence for either profile.
+6. Run the existing Qwen CUDA suites and a live Qwen regression prompt set.
+7. Record timings, memory, acceptance, failures, and exact commands.
 
 Portable CI remains model-free. Missing live hardware may leave a stage carried
 but unadopted, with that status explicit in the ledger; it does not justify a
