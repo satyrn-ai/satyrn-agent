@@ -169,11 +169,20 @@ an inventory and reference report containing:
   distinguishes Bonsai from Qwen with or without an MTP block.
 - Reference commands, hardware, driver/toolkit versions, context sizes, and
   sampling parameters.
+- Immutable build identity and environment: runtime commit, exact CMake flags,
+  compiler and CCCL versions, and per-backend environment. For the testing CUDA
+  build, include `-DGGML_CUDA=ON`, `-DGGML_CUDA_CCCL_VERSION=v3.4.3`, and the
+  selected preset's `GGML_CUDA_PTQ1_J128`, `GGML_CUDA_GDN_L8P`,
+  `GGML_CUDA_FWHT_MMQ`, `GGML_CUDA_FWHT_MMQ_GLU`, `GGML_CUDA_ARN_PRE`, and
+  `LLAMA_MTP_PREFILL_LEAN` settings. Record Metal's `GGML_METAL_PQ2_COEF`,
+  `LLAMA_MTP_PREFILL_LEAN`, and `GGML_METAL_SSM_CONV_ROWS` settings.
 - Fixed prompt suites covering ordinary text, extended thinking, native tool
   calls, and multi-turn conversations.
 - Reference logits for selected prompts and positions where the runtime can
   expose them, deterministic token sequences, MTP acceptance counts, and
-  prefill/decode timings with MTP off and on.
+  prefill/decode timings with MTP off and on. Every default MTP-on reference run
+  must show nonzero offered and accepted drafts; zero acceptance invalidates
+  that run as an oracle and blocks tolerances derived from it.
 - A comparison of Q2_0 against each default packing, distinguishing expected
   numerical variation from implementation defects.
 
