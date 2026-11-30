@@ -292,7 +292,9 @@ than partway through generation.
 ### 5.5 Public Satyrn configuration
 
 Keep existing `dflash`, `drafter_path`, `draft_tokens`, `/dflash`, and footer
-behavior for Qwen unchanged. Do not relabel DFlash as MTP.
+behavior for Qwen unchanged. Do not relabel DFlash as MTP. DFlash and MTP
+capability bindings have separate missing-binding sets: an older Qwen library
+without MTP symbols must still resolve DFlash normally.
 
 Add a separate MTP configuration surface:
 
