@@ -330,11 +330,12 @@ binding. Bonsai model validation requires template support. Reasoning effort
 is fixed for a session: `/new` and `/switch` use startup settings, fork retains
 them, and mid-generation changes are rejected.
 
-The native loader exposes a model-family discriminator derived from the Stage 0
-fingerprint, not from `general.architecture` or MTP-head presence alone. Bonsai
-requires the complete inventoried transform/sign-tensor fingerprint; Qwen does
-not have it. An unknown or ambiguous fingerprint is an error. Head presence is a
-separate capability.
+The native loader exposes its existing family-plus-variant identity, including
+a distinct `DS4_VARIANT_BONSAI25`, derived from the Stage 0 fingerprint rather
+than `general.architecture` or MTP-head presence alone. Bonsai requires the
+complete inventoried transform/sign-tensor fingerprint; Qwen does not have it.
+An unknown or ambiguous fingerprint is an error. Head presence is a separate
+capability.
 
 For Bonsai, including a plain checkpoint without an MTP head, `dflash=on` or a
 DFlash sidecar path is unsupported and produces a clear model-specific error.
