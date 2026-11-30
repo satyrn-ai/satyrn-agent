@@ -315,8 +315,12 @@ to ds4-py's existing `ThinkMode.HIGH` for `xhigh` and `ThinkMode.MEDIUM` for
 `medium`; `low` and other values are rejected. Bonsai's unset default is `xhigh`.
 An unset field preserves existing Qwen and programmatic `think` behavior. A
 conflicting non-default `think` argument is an error, and `ThinkMode.NONE` cannot
-be combined with a reasoning effort. The native loader must verify template
-support for an explicit effort rather than silently ignoring it. Reasoning effort
+be combined with a reasoning effort. A native
+`ds4_engine_has_reasoning_effort` capability binding distinguishes a template
+that supports the variable from the valid `medium`-renders-no-extra-text case.
+Satyrn rejects an explicit effort when that capability is absent; an unset field
+and existing programmatic Qwen `ThinkMode.MEDIUM` behavior do not require the new
+binding. Bonsai model validation requires template support. Reasoning effort
 is fixed for a session: `/new` and `/switch` use startup settings, fork retains
 them, and mid-generation changes are rejected.
 
