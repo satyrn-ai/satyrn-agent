@@ -113,6 +113,9 @@ native support is later abandoned.
 
 - The ds4 pin remains `5379c1c9ac315f1540371b06a3db88491d4059ff`; rebasing ds4
   is outside this project.
+- Production inference and model-assisted development/review use open-weight
+  models under [ADR 0001](../adr/0001-use-open-weight-models.md); no frontier-lab
+  model provider is introduced.
 - All production engine changes ship through the repository's patch-series
   workflow. ds4-py owns build behavior and `Makefile.lib`.
 - Bonsai is a dense qwen35-derived model. Its implementation belongs in
