@@ -203,22 +203,27 @@ class RuntimeController:
         state.step = PlainStep()
         self._install(state, state.step, _verify_off(self._native), _MTP_OFF)
 
-    def _resolve_mtp(self, engine_raw: int, session_raw: int, requested: MTPMode) -> ResolvedMTPPolicy:
-        missing = self._native.missing_mtp
-        has_head = False if "ds4_engine_has_builtin_mtp" in missing else self._native.has_builtin_mtp(engine_raw)
-        if missing and (requested is MTPMode.ON or has_head):
-            raise ConfigurationError(f"built-in MTP bindings are missing: {', '.join(missing)}")
+    def _resolve_mtp(self, engine_raw: int, requested: MTPMode) -> ResolvedMTPPolicy:
+        missing = set(self._native.missing_mtp)
+        if missing and missing != set(self._native.mtp_bindings):
+            raise ConfigurationError(f"built-in MTP bindings are ambiguous: {', '.join(sorted(missing))}")
+        if missing:
+            if requested is MTPMode.ON:
+                raise ConfigurationError(f"built-in MTP bindings are missing: {', '.join(sorted(missing))}")
+            has_head = False
+        else:
+            has_head = self._native.has_builtin_mtp(engine_raw)
         config = replace(self._config, mtp=requested)
-        policy = resolve_mtp_policy(
+        return resolve_mtp_policy(
             config,
             backend=self._backend,
             model_family=self._family,
             has_builtin_mtp=has_head,
         )
-        if "ds4_session_builtin_mtp_configure" not in missing:
-            mode = 2 if policy.mode is MTPMode.ON else 0
-            self._native.mtp_configure(session_raw, mode, policy.draft_tokens, policy.p_min or 0.0)
-        return policy
+
+    def _configure_mtp(self, session_raw: int, policy: ResolvedMTPPolicy) -> None:
+        mode = 2 if policy.mode is MTPMode.ON else 0
+        self._native.mtp_configure(session_raw, mode, policy.draft_tokens, policy.p_min or 0.0)
 
     def _select(
         self,
@@ -229,14 +234,19 @@ class RuntimeController:
         state: RuntimeState,
     ) -> tuple[DecodeStep, int | None, ResolvedMTPPolicy]:
         if self._family is ModelFamily.BONSAI25:
-            policy = self._resolve_mtp(engine_raw, session_raw, requested_mtp)
+            policy = self._resolve_mtp(engine_raw, requested_mtp)
             if requested is DFlashMode.ON:
                 raise DFlashUnavailable("Bonsai does not support DFlash")
             if policy.mode is not MTPMode.ON:
+                rows = 0
+            else:
+                rows = self._native.mtp_verify_rows(engine_raw)
+                if rows < _MIN_MTP_VERIFY_ROWS:
+                    raise ConfigurationError("built-in MTP requires at least two verify rows")
+            if "ds4_session_builtin_mtp_configure" not in self._native.missing_mtp:
+                self._configure_mtp(session_raw, policy)
+            if policy.mode is not MTPMode.ON:
                 return PlainStep(), _verify_off(self._native), policy
-            rows = self._native.mtp_verify_rows(engine_raw)
-            if rows < _MIN_MTP_VERIFY_ROWS:
-                raise ConfigurationError("built-in MTP requires at least two verify rows")
             step = MTPStep(
                 self._native,
                 draft_tokens=policy.draft_tokens,
@@ -269,6 +279,7 @@ class RuntimeController:
     ) -> None:
         state = self.state
         requested_mtp = state.mtp_requested if mtp_requested is None else mtp_requested
+        previous_policy = state.mtp_policy
         # This no-op replacement is the public idle/paused-round guard. No
         # native reconfiguration happens until it succeeds.
         self._session.set_decode_step(state.step)
@@ -284,17 +295,25 @@ class RuntimeController:
         try:
             self._install(state, step, verify, policy)
         except BaseException as error:  # noqa: BLE001 - Roll back before propagating native or cancellation failures.
-            self._fail_change(state, requested, requested_mtp, error)
+            self._fail_change(state, requested, requested_mtp, previous_policy, error)
         state.requested = requested
         state.mtp_requested = requested_mtp
         if publish:
             self.publish_status()
+
+    def _restore_mtp(self, previous: ResolvedMTPPolicy) -> None:
+        if self._family is not ModelFamily.BONSAI25:
+            return
+        if "ds4_session_builtin_mtp_configure" in self._native.missing_mtp:
+            return
+        self._session.on_worker(lambda handles: self._configure_mtp(handles.session, previous)).result()
 
     def _fail_change(
         self,
         state: RuntimeState,
         requested: DFlashMode,
         requested_mtp: MTPMode,
+        previous_policy: ResolvedMTPPolicy,
         error: BaseException,
     ) -> Never:
         state.requested = requested
@@ -302,6 +321,7 @@ class RuntimeController:
         cleanup_error: BaseException | None = None
         try:
             self._install_plain(state)
+            self._restore_mtp(previous_policy)
         except BaseException as cleanup:  # noqa: BLE001 - Preserve the native failure and best-effort cleanup failure.
             cleanup_error = cleanup
         self.publish_status(resolved="off", error=cleanup_error is not None)

@@ -97,7 +97,8 @@ def _document(value: object) -> ConfigDocument:
     if value.get("dflash") == "on" and path is None:
         raise MissingDrafterPath(_REQUIRED_DRAFTER_MESSAGE)
     _mode_field(value, "mtp", _MTP_MODES, "mtp must be auto, on, or off")
-    _mode_field(value, "reasoning_effort", _REASONING_EFFORTS, "reasoning_effort must be xhigh or medium")
+    if value.get("reasoning_effort") is not None:
+        _mode_field(value, "reasoning_effort", _REASONING_EFFORTS, "reasoning_effort must be xhigh or medium")
     if "sampling" in value:
         _sampling(value["sampling"])
     if (budget := value.get("think_budget")) is not None:

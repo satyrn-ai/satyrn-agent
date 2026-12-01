@@ -598,3 +598,72 @@ def test_slash_mtp_change_waits_for_active_native_round(
             asyncio.run(run())
         finally:
             tui.close()
+
+
+def test_mtp_invalid_verify_rows_refusal_leaves_native_configuration_unchanged(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    native = native_for_mtp("answer")
+    native.config["mtp_verify_rows"] = 1
+    with open_harness(tmp_path, native, ["--mtp", "off"], monkeypatch, interactive=True) as harness:
+        tui = make_tui(harness)
+        controller = harness.wrappers[0].controller
+        state = controller.state
+        previous_step = state.step
+        previous_configures = list(native.mtp_configures)
+        try:
+            with pytest.raises(ConfigurationError, match="at least two verify rows"):
+                asyncio.run(tui.commands.execute("/mtp on"))
+            assert controller.state is state
+            assert state.mtp_requested is MTPMode.OFF
+            assert state.step is previous_step
+            assert native.mtp_configures == previous_configures
+            assert not isinstance(state.step, MTPStep)
+        finally:
+            tui.close()
+
+
+def test_bonsai_dflash_refusal_leaves_native_mtp_configuration_unchanged(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    native = native_for_mtp("answer")
+    argv = ["--mtp", "auto", "--nothink", "--temp", "0", "--top-k", "0", "--top-p", "0", "--min-p", "0"]
+    with open_harness(tmp_path, native, argv, monkeypatch, interactive=True) as harness:
+        tui = make_tui(harness)
+        controller = harness.wrappers[0].controller
+        state = controller.state
+        previous_step = state.step
+        previous_configures = list(native.mtp_configures)
+        try:
+            with pytest.raises(DFlashUnavailable, match="does not support DFlash"):
+                asyncio.run(tui.commands.execute("/dflash on"))
+            assert controller.state is state
+            assert state.requested is DFlashMode.AUTO
+            assert state.step is previous_step
+            assert isinstance(state.step, MTPStep)
+            assert native.mtp_configures == previous_configures
+        finally:
+            tui.close()
+
+
+def test_failed_mtp_installation_restores_the_previous_native_policy(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    native = native_for_mtp("answer")
+    with open_harness(tmp_path, native, ["--mtp", "off"], monkeypatch, interactive=True) as harness:
+        tui = make_tui(harness)
+        controller = harness.wrappers[0].controller
+        previous_configures = list(native.mtp_configures)
+        native.responses["mode"] = [{"op": "mode", "error": "MTP install failed"}]
+        try:
+            with pytest.raises(DFlashError, match="MTP install failed"):
+                asyncio.run(tui.commands.execute("/mtp on"))
+            assert native.mtp_configures[-2:] == [(2, 1, 0.6), (0, 0, 0.0)]
+            assert native.mtp_configures[: len(previous_configures)] == previous_configures
+            assert controller.state.mtp_requested is MTPMode.ON
+            assert isinstance(controller.state.step, PlainStep)
+        finally:
+            tui.close()

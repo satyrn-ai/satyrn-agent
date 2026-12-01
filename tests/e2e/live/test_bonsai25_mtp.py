@@ -19,11 +19,13 @@ from typing import TYPE_CHECKING, Any, Literal, cast
 import pytest
 from ds4py import ThinkMode, agent_cli
 from ds4py.engine.decode import PlainStep
+from ds4py.engine.events import ToolCalls
 from ds4py.engine.tool_prompt import ToolDefinition
 from ds4py.tui import TUI
 from prompt_toolkit.output import DummyOutput
 
 import satyrn_agent
+from satyrn_agent.capabilities.think_budget import THINKING_BUDGET_CLOSE
 from satyrn_agent.cli import SatyrnAgentExtension
 from satyrn_agent.config import (
     MTPMode,
@@ -31,6 +33,7 @@ from satyrn_agent.config import (
     SamplingOverrides,
     SatyrnConfig,
     ThinkBudgetConfig,
+    ThinkCloseMode,
 )
 from satyrn_agent.mtp import MTPStep
 from tests.conftest import assert_alignment, observe_round, prepare_chat
@@ -53,7 +56,7 @@ class BonsaiLiveSettings:
     backend: Literal["metal", "cuda"]
     target: TargetIdentity
     p_min: float | None
-    profile: dict[str, object]
+    profile: str
 
 
 def _required(name: str) -> Path:
@@ -61,6 +64,24 @@ def _required(name: str) -> Path:
     if value is None:
         pytest.skip(f"{name} is required for the Bonsai built-in MTP live gate")
     return Path(value).expanduser().resolve()
+
+
+def _sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        for chunk in iter(lambda: stream.read(8 << 20), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _profile(backend: Literal["metal", "cuda"], p_min: float | None) -> str:
+    if backend == "metal":
+        return "metal-demo-default" if p_min is None else "metal-custom"
+    if p_min == 0.0:
+        return "cuda-consumer-rtx4090"
+    if p_min is None:
+        return "cuda-datacenter-blackwell"
+    return "cuda-custom"
 
 
 def _p_min_override() -> float | None:
@@ -82,7 +103,7 @@ def bonsai_live_settings() -> BonsaiLiveSettings:
     target = corpus["targets"][cast("Literal['metal', 'cuda']", backend)]
     model = _required("BONSAI25_MODEL")
     lib = _required("SATYRN_TEST_LIB")
-    actual = hashlib.sha256(model.read_bytes()).hexdigest()
+    actual = _sha256(model)
     if actual != target["sha256"]:
         pytest.fail(f"{model} SHA-256 is {actual}, expected approved Bonsai target {target['sha256']}")
     source = os.environ.get("SATYRN_TEST_DS4_SRC")
@@ -94,12 +115,7 @@ def bonsai_live_settings() -> BonsaiLiveSettings:
         backend=cast("Literal['metal', 'cuda']", backend),
         target=target,
         p_min=p_min,
-        profile={
-            "backend": backend,
-            "quantization": target["quantization"],
-            "path_env": target["path_env"],
-            "p_min": p_min,
-        },
+        profile=_profile(cast("Literal['metal', 'cuda']", backend), p_min),
     )
 
 
@@ -121,6 +137,7 @@ def _open(settings: BonsaiLiveSettings, config: SatyrnConfig, *, think: int = Th
     return satyrn_agent.open(
         settings.model,
         config=config,
+        backend=settings.backend,
         lib=settings.lib,
         seed=1,
         think=think,
@@ -132,6 +149,13 @@ def _assert_native_identity(wrapper: satyrn_agent.SatyrnEngine, settings: Bonsai
     assert wrapper._engine.native.backend == settings.backend
     assert wrapper.mtp_native_metrics is not None
     assert settings.target["architecture"] == "bonsai25"
+    expected_p_min = {
+        "metal-demo-default": 0.6,
+        "cuda-consumer-rtx4090": 0.0,
+        "cuda-datacenter-blackwell": 0.1,
+    }.get(settings.profile)
+    if expected_p_min is not None:
+        assert wrapper.controller.state.mtp_policy.p_min == pytest.approx(expected_p_min)
 
 
 def _run_prompt(session: Any, prompt: str, *, max_tokens: int, tools: tuple[ToolDefinition, ...] = ()) -> Any:
@@ -185,7 +209,8 @@ def test_bonsai_live_native_tool_call(bonsai_live_settings: BonsaiLiveSettings) 
             max_tokens=128,
             tools=(definition,),
         )
-        assert observation.reason in {"tool_call_complete", "stop_token"}
+        assert observation.reason == "tool_call_complete"
+        assert any(isinstance(event, ToolCalls) for event in observation.events)
 
 
 def test_bonsai_live_multi_turn_input(bonsai_live_settings: BonsaiLiveSettings) -> None:
@@ -203,7 +228,7 @@ def test_bonsai_live_sampling_overrides_and_think_budget(
     config = _config(
         bonsai_live_settings,
         sampling=overrides,
-        think_budget=ThinkBudgetConfig(max_tokens=8, bias=2.0),
+        think_budget=ThinkBudgetConfig(max_tokens=1, bias=2.0, close=ThinkCloseMode.FORCE),
     )
     with _open(bonsai_live_settings, config) as wrapper:
         session = wrapper.session()
@@ -213,7 +238,10 @@ def test_bonsai_live_sampling_overrides_and_think_budget(
         assert policy.top_k == 7
         assert math.isclose(policy.top_p, 0.8)
         assert math.isclose(policy.min_p, 0.05)
-        _run_prompt(session, _case("ordinary")["prompt"], max_tokens=32)
+        observation = _run_prompt(session, _case("xhigh")["prompt"], max_tokens=200)
+        closing = tuple(session.engine.tokenize(THINKING_BUDGET_CLOSE, rendered=True))
+        assert _contains_sequence(observation.token_ids, closing)
+        assert observation.reason in {"stop_token", "max_tokens"}
 
 
 @dataclass(frozen=True, slots=True)
@@ -250,6 +278,8 @@ def _open_runtime(
             str(bonsai_live_settings.model),
             "--lib",
             str(bonsai_live_settings.lib),
+            "--backend",
+            bonsai_live_settings.backend,
             "--mtp",
             "auto",
             "--nothink",
@@ -266,6 +296,8 @@ def _open_runtime(
             "--read-only",
             *extra_argv,
         ]
+        if bonsai_live_settings.p_min is not None:
+            argv.extend(["--mtp-p-min", str(bonsai_live_settings.p_min)])
         args = agent_cli.parser(extension).parse_args(argv)
         extension_config = extension.resolve_extension_config(args, project)
         with agent_cli.open_runtime(
@@ -303,11 +335,19 @@ def test_bonsai_live_mtp_query_update_new_switch_fork_and_round_trips(
             assert not any(item.startswith("error:") for item in feedback), (line, feedback)
             return feedback[-1] if feedback else ""
 
-        async def prompt(text: str) -> None:
+        async def refused(line: str) -> str:
+            start = len(messages)
+            await harness.tui.dispatch(line)
+            feedback = messages[start:]
+            assert any(item.startswith("error:") for item in feedback), (line, feedback)
+            return feedback[-1]
+
+        async def prompt(text: str) -> tuple[int, ...]:
             assert isinstance(wrapper.decode_step, MTPStep)
             await harness.tui.dispatch(text)
             assert not any(item.startswith("error:") for item in messages), messages
             assert _assistant_tokens(harness.runtime.model.session)
+            return _last_assistant_tokens(harness.runtime.model.session)
 
         async def scenario() -> None:
             _assert_native_identity(wrapper, bonsai_live_settings)
@@ -320,6 +360,7 @@ def test_bonsai_live_mtp_query_update_new_switch_fork_and_round_trips(
             await prompt("Reply with exactly: OK")
             saved = await harness.runtime.save()
             assert saved.session_id
+            control = await prompt("Reply with exactly: OK")
 
             await command("/mtp off")
             await harness.runtime.fork()
@@ -332,10 +373,28 @@ def test_bonsai_live_mtp_query_update_new_switch_fork_and_round_trips(
             assert isinstance(controller.state.step, MTPStep)
 
             await harness.runtime.switch(saved.session_id)
+            assert controller.state.mtp_requested is MTPMode.AUTO
             assert isinstance(controller.state.step, MTPStep)
-            await prompt("Reply with exactly: AGAIN")
+            refusal = await refused("/dflash on")
+            assert "does not support DFlash" in refusal
+            assert controller.state.mtp_requested is MTPMode.AUTO
+            assert isinstance(controller.state.step, MTPStep)
+            assert await prompt("Reply with exactly: OK") == control
 
         asyncio.run(scenario())
+
+
+def _contains_sequence(tokens: tuple[int, ...], sequence: tuple[int, ...]) -> bool:
+    return any(tokens[index : index + len(sequence)] == sequence for index in range(len(tokens) - len(sequence) + 1))
+
+
+def _last_assistant_tokens(session: Any) -> tuple[int, ...]:
+    transcript = session.transcript
+    assistant = [segment for segment in transcript.segments if segment.kind == "assistant"]
+    if not assistant:
+        return ()
+    last = assistant[-1]
+    return tuple(int(token) for token in transcript.tokens[last.start : last.end])
 
 
 def _assistant_tokens(session: Any) -> tuple[int, ...]:

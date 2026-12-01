@@ -284,7 +284,7 @@ def _run_snapshot_parity(
             session,
             recorder.speculative,
             wrapper.dflash_metrics or DFlashMetrics(),
-            MTPMetrics(),
+            wrapper.mtp_metrics or MTPMetrics(),
         ),
     ]
 

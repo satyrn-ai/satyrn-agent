@@ -86,6 +86,9 @@ class DFlashPolicyNative(DFlashNative, Protocol):
     @property
     def missing_mtp(self) -> tuple[str, ...]: ...
 
+    @property
+    def mtp_bindings(self) -> tuple[str, ...]: ...
+
     def model_variant(self, engine_raw: int) -> int | None: ...
     def has_reasoning_effort(self, engine_raw: int) -> bool | None: ...
     def has_builtin_mtp(self, engine_raw: int) -> bool: ...
@@ -125,6 +128,10 @@ class CtypesDFlashNative:
     @property
     def missing_mtp(self) -> tuple[str, ...]:
         return self._missing(_MTP_NAMES)
+
+    @property
+    def mtp_bindings(self) -> tuple[str, ...]:
+        return _MTP_NAMES
 
     @property
     def missing_reasoning_effort(self) -> tuple[str, ...]:

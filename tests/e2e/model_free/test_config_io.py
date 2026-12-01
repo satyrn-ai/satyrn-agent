@@ -1,8 +1,10 @@
+import json
 from pathlib import Path
 from types import MappingProxyType
 from typing import cast
 
 import pytest
+from jsonschema import Draft202012Validator
 
 import satyrn_agent
 from satyrn_agent import config_from_dict
@@ -19,6 +21,7 @@ from satyrn_agent.config import (
 from satyrn_agent.errors import ConfigurationError
 from satyrn_agent.mtp import ResolvedMTPPolicy, resolve_mtp_policy
 from tests.e2e.model_free._runner import run_scenario
+from tests.e2e.model_free._schema import CONFIG_SCHEMA_PATH
 from tests.e2e.scenarios._generated.scenario_types import Scenario
 
 
@@ -155,6 +158,16 @@ def test_mtp_defaults_preserve_existing_behavior() -> None:
     assert config.builtin_mtp_draft_tokens == 0
     assert config.mtp_p_min is None
     assert config.reasoning_effort is None
+
+
+def test_schema_nullable_reasoning_effort_round_trips_to_the_parser() -> None:
+    document = {"reasoning_effort": None, "mtp_p_min": None}
+    Draft202012Validator(json.loads(CONFIG_SCHEMA_PATH.read_text())).validate(document)
+
+    config = config_from_dict(document)
+
+    assert config.reasoning_effort is None
+    assert config.mtp_p_min is None
 
 
 def test_external_mtp_values_convert_to_domain_config() -> None:

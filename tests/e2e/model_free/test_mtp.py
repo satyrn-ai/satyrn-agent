@@ -6,7 +6,11 @@ from pathlib import Path
 from typing import Any, cast
 
 import pytest
+from ds4py._native.fake import FAKE_EOS
+from ds4py._native.fake_chat import tokenize_rendered
+from ds4py.engine.events import ToolCalls
 
+from satyrn_agent.capabilities.think_budget import THINKING_BUDGET_CLOSE
 from satyrn_agent.dflash import DFlashMetrics
 from satyrn_agent.errors import DFlashError
 from satyrn_agent.mtp import MTPMetrics
@@ -396,3 +400,73 @@ def test_explicit_bonsai_sampling_overrides_reach_mtp_metadata_hooks() -> None:
     assert policy.top_k == 7
     assert policy.top_p == pytest.approx(0.8)
     assert result.rounds[0].metadata
+
+
+def test_mtp_snapshot_parity_restores_state_and_preserves_mtp_metrics() -> None:
+    scenario = _scenario(script=[11, 12, 0], drafts=[[12]], mode="chat")
+    scenario["snapshot_parity"] = True
+    scenario["rounds"] = [copy.deepcopy(scenario["rounds"][0]) for _ in range(2)]
+
+    result = run_scenario(scenario)
+
+    serial, speculative = result.rounds
+    assert serial.token_ids == speculative.token_ids == (11, 12)
+    assert serial.reason == speculative.reason == "stop_token"
+    assert serial.rng == speculative.rng
+    assert serial.mtp_metrics == MTPMetrics()
+    assert speculative.mtp_metrics == MTPMetrics(committed_blocks=1, drafts_offered=1, drafts_accepted=1)
+    assert {"mtp-step", "mtp_draft", "mtp_verify", "mtp_select", "mtp_commit"} <= result.reached_branches
+
+
+def test_tool_call_parser_commits_after_discarding_a_rejected_draft() -> None:
+    source = json.loads((Path(__file__).parents[1] / "scenarios" / "dflash-tool-close.json").read_text())
+    tool_tokens = cast("list[int]", source["native"]["script"])
+    script = [*tool_tokens, FAKE_EOS]
+    drafts = [[script[1]], [999], *[[token] for token in script[4:-1:2]]]
+    scenario = _scenario(
+        script=script,
+        drafts=drafts,
+        mode="chat",
+        tools=source["rounds"][0]["tools"],
+        max_tokens=100,
+        think=0,
+        config={
+            "mtp": "auto",
+            "sampling": {"temperature": 0.0, "top_k": 0, "top_p": 0.0, "min_p": 0.0},
+        },
+    )
+
+    result = run_scenario(scenario)
+
+    round = result.rounds[0]
+    assert round.error is None
+    assert round.reason == "tool_call_complete"
+    assert round.token_ids == tuple(tool_tokens)
+    assert round.mtp_metrics.discarded_tails == 1
+    assert round.mtp_metrics.drafts_accepted > 0
+    assert any(isinstance(event, ToolCalls) for event in round.events)
+    assert {"partial-acceptance", "discarded-tail"} <= result.reached_branches
+
+
+def test_mtp_think_budget_forces_the_closing_sequence_before_stopping() -> None:
+    close_tokens = tuple(tokenize_rendered(THINKING_BUDGET_CLOSE))
+    first = tokenize_rendered("a")[0]
+    scenario = _scenario(
+        script=[first, FAKE_EOS],
+        drafts=[],
+        mode="chat",
+        max_tokens=len(close_tokens) + 2,
+        config={
+            "mtp": "auto",
+            "think_budget": {"max_tokens": 1, "bias": 2.0, "close": "force"},
+        },
+        native_extra={"end_think_tokens": [267]},
+    )
+
+    result = run_scenario(scenario)
+
+    round = result.rounds[0]
+    assert round.error is None
+    assert round.token_ids == (first, *close_tokens)
+    assert round.reason == "stop_token"
+    assert round.mtp_metrics.committed_blocks > 0

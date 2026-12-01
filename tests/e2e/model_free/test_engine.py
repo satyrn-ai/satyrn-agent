@@ -267,6 +267,33 @@ def test_bonsai_auto_without_any_mtp_bindings_stays_plain() -> None:
     assert isinstance(wrapper.decode_step, PlainStep)
 
 
+def test_bonsai_auto_with_partial_mtp_bindings_is_rejected() -> None:
+    native = bonsai_native()
+    native.absent.add("ds4_engine_has_builtin_mtp")
+
+    with pytest.raises(ConfigurationError, match="ambiguous"):
+        satyrn_agent.open("scenario.gguf", config=SatyrnConfig(), native=native).session()
+
+
+def test_bonsai_explicit_mtp_on_with_partial_bindings_is_rejected() -> None:
+    native = bonsai_native()
+    native.absent.add("ds4_session_builtin_mtp_metrics")
+
+    with pytest.raises(ConfigurationError, match="ambiguous"):
+        satyrn_agent.open("scenario.gguf", config=SatyrnConfig(mtp=MTPMode.ON), native=native).session()
+
+
+def test_failed_install_without_mtp_bindings_skips_native_policy_restore() -> None:
+    native = bonsai_native()
+    native.absent.update(_MTP_BINDINGS - {"ds4_engine_model_variant"})
+    native.responses["mode"] = [{"op": "mode", "error": "install failed"}]
+
+    with pytest.raises(DFlashError, match="install failed"):
+        satyrn_agent.open("scenario.gguf", config=SatyrnConfig(), native=native).session()
+
+    assert native.mtp_configures == []
+
+
 @pytest.mark.parametrize(
     ("effort", "expected"),
     [(ReasoningEffort.XHIGH, ThinkMode.HIGH), (ReasoningEffort.MEDIUM, ThinkMode.MEDIUM)],
