@@ -300,3 +300,96 @@ Metal live capture, PQ2_0 MTP-off token ids, PQ2_0 MTP-on payload, three
 MTP-off runtime captures, execution of the pinned CCCL v3.4.3 testing build,
 the consumer RTX 4090 profile, and raw selected logits remain unavailable.
 None is fabricated or inferred here.
+
+## 16. Task 2 host oracle and Q2_0 validation
+
+Status: **DONE_WITH_CONCERNS.** Stage 0 fingerprinting, Q2_0 layout checks, the
+Bonsai sampling/reasoning ABIs and the independent host oracle are implemented
+and verified on the host. No Metal or CUDA kernel, packing, or live-model stage
+was executed, and no live inference is claimed.
+
+### Baseline
+
+| Item | Value |
+| --- | --- |
+| Outer `HEAD` before Task 2 | `984b902` |
+| Native `qwen35` tip before Task 2 | `1dcde4ff` (`0018` Q6_K `__dp4a`) |
+| Patch count before Task 2 | 18 |
+| Baseline reconstruction | `tools/ds4-check.sh --model qwen35`, exit 0 |
+
+`ds4-sync` was not re-run once the tree held uncommitted work; the pinned tip,
+patch count and clean reconstruction were taken from the existing materialized
+tree.
+
+### Native patch and export
+
+| Item | Value |
+| --- | --- |
+| Native commit | `ba55017e` `Add Bonsai 2.5 host transforms and Q2_0 graph validation` |
+| Export | `ds4-export` writes `patches/qwen35/0019-Add-Bonsai-2.5-host-transforms-and-Q2_0-graph-valida.patch` |
+| Generated tip | `.ds4/tree/.git/ds4-state` `EXPORTED_HEAD=ba55017e` (not staged) |
+| Reconstruction after export | `tools/ds4-check.sh --model qwen35`, exit 0 |
+| Outer commit | `feat(ds4): add the Bonsai host graph oracle` (committed with this section) |
+
+The export also refreshed the `From` hash and `[PATCH n/19]` header of the
+earlier 18 patches; their diffs are unchanged apart from those generated lines.
+
+### Implemented surface
+
+* `DS4_VARIANT_BONSAI25 = 8` in `ds4.h` (the enum moved out of `ds4.c` so the
+  public ABI has a declared return type) plus `ds4_engine_model_variant()` and
+  `ds4_engine_has_reasoning_effort()`.
+* Stage 0 fingerprint in `ds4.c`: `prism.hadamard` version/block/transform/
+  axis/sign-mode/grouped-GDN validation, the inverse `token_embd` rule, sign
+  widths and values, every named folded Q2_0 tensor, the optional MTP block,
+  and the Q2_0 byte layout. Qwen3.5 packs (with and without MTP) stay
+  `DS4_VARIANT_QWEN35`; partial or differently packed Bonsai metadata is an
+  explicit load error.
+* Bonsai thinking defaults `1.0/0.95/20/0` in `ds4_engine_sampling_defaults`;
+  Qwen defaults unchanged.
+* Bonsai model validation fails when its chat template has no
+  `reasoning_effort`; `ThinkMode.HIGH` renders the exact `xhigh` instruction and
+  `ThinkMode.MEDIUM` renders no extra text while capability stays true.
+* `tests/bonsai25_test.[ch]` independent double references and
+  `tests/test_bonsai25_host.c` host suite (FWHT 2/4/8/16, block 0/3 rejection,
+  norm preservation, inverse round-trip, sign involution, one/two-token tiny
+  graph, wrong-sign and wrong-direction fault injection, Q2_0 overflow/oversize
+  refusal, fingerprint matrix, context limit, ABI checks).
+* `tests/test_qwen35_oracle.c` gains inventoried block-1024 Bonsai rows and its
+  wrong-sign/wrong-direction fault injections; `DS4_QWEN35_ORACLE_HOST_ONLY=1`
+  keeps the host rows runnable when the device driver cannot initialize.
+* `tests/test_qwen35_host.c` requires Q2_0, PQ2_0 and PTQ1_0 to stay refused by
+  the Qwen dense gate.
+
+### Verification
+
+```text
+make -C .ds4/tree test-bonsai25-host                       # pass
+make -C .ds4/tree test-qwen35-host                         # pass (host gate)
+DS4_QWEN35_ORACLE_HOST_ONLY=1 ./tests/test_qwen35_oracle   # pass, host rows
+DS4_BONSAI25_Q2_0_GGUF=.../Ternary-Bonsai-2.5-27B-Q2_0-mtp.gguf \
+  ./tests/test_bonsai25_host                               # pass, live Stage 0
+tools/ds4-check.sh --model qwen35                          # pass, 19 patches
+make -C .ds4/check/qwen35 test-bonsai25-host               # pass
+make -C .ds4/check/qwen35 test-qwen35-host                 # pass (host gate)
+DS4_QWEN35_ORACLE_HOST_ONLY=1 .ds4/check/qwen35/tests/test_qwen35_oracle
+                                                           # pass, host rows
+prek run --all-files --show-diff-on-failure                # all hooks passed
+bash tests/ds4_tools_test.sh                               # 50 passed
+pytest tests/e2e/model_free --cov ... --cov-fail-under=100 # 346 passed, 100%
+```
+
+The live Q2_0 check reads the inventoried 7 912 178 944-byte artifact, detects
+`DS4_VARIANT_BONSAI25`, reports `context_length` 262 144 without a lower clamp,
+and confirms the template capability.
+
+### Blockers and unadopted stages
+
+The NVIDIA driver remains wedged exactly as recorded in section 14. An earlier
+worker-owned `./tests/test_qwen35_oracle` without the host-only switch is still
+in uninterruptible (`D`) sleep at PIDs 2689988/2689989; it was not retried or
+waited on. CUDA initialization in this environment blocks, so
+`test-qwen35-graph`, the device half of `test-qwen35-oracle`, and every CUDA
+oracle/quant target were **not** run and are **not** claimed. Metal was not
+built or run on this Linux host. Q2_0 device transforms, PQ2_0/PTQ1_0 packing,
+and live token/logit parity remain Tasks 3 and later.

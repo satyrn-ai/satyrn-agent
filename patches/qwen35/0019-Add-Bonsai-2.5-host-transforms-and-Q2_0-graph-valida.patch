@@ -1,0 +1,1847 @@
+From ba55017e61aab7e72e619f48184450e454ba165c Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Roch=C3=A9=20Compaan?= <roche@upfrontsoftware.co.za>
+Date: Tue, 1 Dec 2026 19:13:43 +0200
+Subject: [PATCH 19/19] Add Bonsai 2.5 host transforms and Q2_0 graph
+ validation
+
+Bonsai 2.5 is a dense qwen35 checkpoint whose matmul weights are folded with
+a normalized Sylvester Walsh-Hadamard transform and a per-width explicit sign
+table, stored as Q2_0. The family stays DS4_MODEL_FAMILY_QWEN4_EXP so the
+dense session path and kernels still dispatch; a new DS4_VARIANT_BONSAI25 is
+the discriminator.
+
+The Stage 0 fingerprint reads `prism.hadamard` and the folded tensors it names:
+version, transform, axis, explicit sign mode, grouped GDN, the inverse
+token_embd table, sign widths/values, and the Q2_0 layout of every named
+weight. A Qwen3.5 pack (with or without an MTP block) carries no such keys and
+stays QWEN35. Some keys without the version, a tied output, a forward
+token_embd, a wrong transform or shape, or a PQ2_0/PTQ1_0 tensor are explicit
+load errors instead of a Qwen fallback. Bonsai without reasoning_effort in its
+chat template fails validation, and its thinking defaults are 1.0/0.95/20/0
+while Qwen keeps 0.6/0.95/20/0.
+
+Q2_0 layout validation is pure: it refuses unsupported types, unaligned or
+empty rows, element/row/stride overflow, tensors above the allocation cap, and
+short buffers, and publishes no size on refusal. The tests cover the FWHT at
+2/4/8/16, block 0 and 3 rejection, norm preservation, inverse round-trip,
+sign involution, one- and two-token tiny-graph rows against an independently
+built Hadamard matrix, wrong-sign and wrong-direction fault injections, the
+fingerprint matrix, context-limit propagation, and the ABI consumers. The
+oracle keeps its patch-0013 device cases and gains the inventoried block-1024
+Bonsai rows; a host-only switch lets those run on a host whose driver cannot
+initialize.
+
+Upstream: not offered, fork only
+Retire-when: upstream supports Bonsai 2.5 folded Q2_0 weights
+Carried-commits: none (authored here)
+---
+ Makefile                   |  17 +-
+ ds4.c                      | 531 ++++++++++++++++++++++++-
+ ds4.h                      |  27 ++
+ tests/bonsai25_test.c      | 124 ++++++
+ tests/bonsai25_test.h      |  41 ++
+ tests/test_bonsai25_host.c | 788 +++++++++++++++++++++++++++++++++++++
+ tests/test_qwen35_host.c   |  12 +
+ tests/test_qwen35_oracle.c | 101 +++++
+ 8 files changed, 1625 insertions(+), 16 deletions(-)
+ create mode 100644 tests/bonsai25_test.c
+ create mode 100644 tests/bonsai25_test.h
+ create mode 100644 tests/test_bonsai25_host.c
+
+diff --git a/Makefile b/Makefile
+index a351563d..1acad648 100644
+--- a/Makefile
++++ b/Makefile
+@@ -796,10 +796,10 @@ endif
+ test-qwen35-host: tests/test_qwen35_host
+ 	./tests/test_qwen35_host
+ 
+-tests/test_qwen35_oracle.o: tests/test_qwen35_oracle.c ds4.c ds4_gpu.h
++tests/test_qwen35_oracle.o: tests/test_qwen35_oracle.c tests/bonsai25_test.h ds4.c ds4_gpu.h
+ 	$(CC) $(CFLAGS) -D_GNU_SOURCE -I. -c -o $@ $<
+ 
+-tests/test_qwen35_oracle: tests/test_qwen35_oracle.o $(filter-out ds4.o,$(CORE_OBJS))
++tests/test_qwen35_oracle: tests/test_qwen35_oracle.o tests/bonsai25_test.o $(filter-out ds4.o,$(CORE_OBJS))
+ ifeq ($(UNAME_S),Darwin)
+ 	$(CC) $(filter-out -ffast-math,$(CFLAGS)) -o $@ $^ $(METAL_LDLIBS)
+ else
+@@ -810,6 +810,19 @@ endif
+ test-qwen35-oracle: tests/test_qwen35_oracle
+ 	./tests/test_qwen35_oracle
+ 
++tests/bonsai25_test.o: tests/bonsai25_test.c tests/bonsai25_test.h
++	$(CC) $(filter-out -ffast-math,$(CFLAGS)) -I. -c -o $@ $<
++
++tests/test_bonsai25_host.o: tests/test_bonsai25_host.c tests/bonsai25_test.h ds4.c ds4.h
++	$(CC) $(filter-out -ffast-math,$(CFLAGS)) -Wno-unused-function -DDS4_NO_GPU -I. -c -o $@ $<
++
++tests/test_bonsai25_host: tests/test_bonsai25_host.o tests/bonsai25_test.o $(filter-out ds4_cpu.o,$(CPU_CORE_OBJS))
++	$(CC) $(filter-out -ffast-math,$(CFLAGS)) -o $@ $^ $(LDLIBS)
++
++.PHONY: test-bonsai25-host
++test-bonsai25-host: tests/test_bonsai25_host
++	./tests/test_bonsai25_host
++
+ ds4.o: ds4.c ds4.h ds4_ssd.h ds4_distributed.h ds4_gpu.h ds4_gpu_copy.h ds4_gpu_tp.h ds4_deepseek41_gpu.h ds4_deepseek41_dspark.h ds4_linux_memory.h ds4_engram.h
+ 	$(CC) $(CFLAGS) -c -o $@ ds4.c
+ 
+diff --git a/ds4.c b/ds4.c
+index ea51bd36..9d72794c 100644
+--- a/ds4.c
++++ b/ds4.c
+@@ -529,19 +529,6 @@ typedef enum {
+     DS4_MODEL_FAMILY_QWEN4_EXP = 3,
+ } ds4_model_family;
+ 
+-typedef enum {
+-    DS4_VARIANT_FLASH = 0,
+-    DS4_VARIANT_PRO   = 1,
+-    DS4_VARIANT_GLM52 = 2,
+-    DS4_VARIANT_GLM53 = 3,
+-    DS4_VARIANT_FLASH41 = 4,
+-    DS4_VARIANT_QWEN4_EXP = 5,
+-    DS4_VARIANT_QWEN4_MINI = 6,
+-    /* Dense `qwen35` GGUFs (GDN + gated attention with a SwiGLU FFN).  They
+-     * stay in the QWEN4_EXP family so the Qwen session path drives them. */
+-    DS4_VARIANT_QWEN35 = 7,
+-} ds4_variant;
+-
+ typedef struct {
+     const char *name;
+     ds4_model_family family;
+@@ -1036,7 +1023,14 @@ static bool ds4_model_is_qwen4(void) {
+ /* Dense qwen35: a Qwen-family variant without hyper-connections, PLE,
+  * indexer or experts.  ds4_model_is_qwen4() is also true for it. */
+ static bool ds4_model_is_qwen35(void) {
+-    return DS4_MODEL_VARIANT == DS4_VARIANT_QWEN35;
++    /* Bonsai is a qwen35-shaped dense checkpoint: it keeps every dense
++     * dispatch decision and differs only where the variant is checked. */
++    return DS4_MODEL_VARIANT == DS4_VARIANT_QWEN35 ||
++           DS4_MODEL_VARIANT == DS4_VARIANT_BONSAI25;
++}
++
++static bool ds4_model_is_bonsai25(void) {
++    return DS4_MODEL_VARIANT == DS4_VARIANT_BONSAI25;
+ }
+ 
+ /* Trunk layers repeat 3 GDN + 1 full attention; the MTP block is attention. */
+@@ -2380,6 +2374,7 @@ static const gguf_type_info gguf_types[] = {
+     [29] = {"iq1_m",  256,  56},
+     [30] = {"bf16",     1,   2},
+     [39] = {"mxfp4",   32,  17},
++    [42] = {"q2_0",    64,  18},
+ };
+ 
+ enum {
+@@ -2398,6 +2393,12 @@ enum {
+     DS4_TENSOR_I32      = 26,
+     DS4_TENSOR_BF16     = 30,
+     DS4_TENSOR_MXFP4    = 39,
++    /* Bonsai 2.5: upstream Q2_0 at group 64 is the correctness scaffold; the
++     * Prism group-128 PQ2_0 and the ternary PTQ1_0 are the product packings
++     * and stay unsupported until their own task lands. */
++    DS4_TENSOR_Q2_0     = 42,
++    DS4_TENSOR_PQ2_0    = 142,
++    DS4_TENSOR_PTQ1_0   = 143,
+ };
+ 
+ typedef struct {
+@@ -7396,6 +7397,474 @@ static void config_validate_qwen4_model(const ds4_model *m) {
+     }
+ }
+ 
++/* =========================================================================
++ * Bonsai 2.5 Stage 0: fingerprint, Q2_0 layout, and Hadamard metadata.
++ * =========================================================================
++ *
++ * Bonsai 2.5 is a dense qwen35 checkpoint whose matmul weights are folded
++ * with a normalized Sylvester Walsh-Hadamard transform and a per-width sign
++ * table, quantized as Q2_0. The family fingerprint is the `prism.hadamard`
++ * metadata plus the folded tensors it names, so a Qwen3.5 checkpoint (with or
++ * without an MTP block) never matches, and a partially written Bonsai pack is
++ * an explicit error instead of a Qwen load.
++ *
++ * This stage validates the layout only. The device transforms and the Q2_0
++ * matmul arrive in their own tasks; the size checks here are the contract
++ * those kernels must satisfy and run before any allocation or launch.
++ */
++
++enum {
++    BONSAI25_Q2_0_BLOCK_ELEMS = 64,
++    BONSAI25_Q2_0_BLOCK_BYTES = 18,
++    BONSAI25_FWHT_MAX_BLOCK = 4096,
++};
++
++/* One tensor above the largest inventoried projection (a 5120x248320
++ * embedding at 18 bytes per 64 values is about 350 MiB) is not a Bonsai
++ * weight; cap the allocation a caller may derive from a layout. */
++#define BONSAI25_MAX_TENSOR_BYTES ((uint64_t)2 << 30)
++#define BONSAI25_MAX_SIGN_ENTRIES ((uint64_t)1 << 20)
++
++typedef struct {
++    uint64_t rows;
++    uint64_t cols;
++    uint64_t blocks_per_row;
++    uint64_t row_bytes;
++    uint64_t bytes;
++} bonsai25_q2_0_sizes;
++
++typedef struct {
++    uint32_t version;
++    uint32_t block_size;
++} bonsai25_hadamard;
++
++static bool bonsai25_fwht_block_supported(uint64_t n) {
++    return n >= 2 && n <= BONSAI25_FWHT_MAX_BLOCK && (n & (n - 1)) == 0;
++}
++
++/* Validate one Q2_0 weight row layout and, on success, publish the exact
++ * byte size a loader or kernel must allocate. A refusal publishes nothing. */
++static bool bonsai25_q2_0_layout(const ds4_tensor *t, uint32_t block_size,
++                                 bonsai25_q2_0_sizes *out, const char **error) {
++    static const char *const wrong_type = "Bonsai Q2_0 tensor has the wrong type";
++    static const char *const pq2_0 = "the Bonsai 2.5 PQ2_0 packing is not supported by this build";
++    static const char *const ptq1_0 = "the Bonsai 2.5 PTQ1_0 packing is not supported by this build";
++    static const char *const bad_shape = "Bonsai Q2_0 tensor has an unsupported shape";
++    static const char *const overflow = "Bonsai Q2_0 tensor dimensions overflow";
++    static const char *const oversize = "Bonsai Q2_0 tensor exceeds the allocation limit";
++    static const char *const short_buffer = "Bonsai Q2_0 tensor byte size does not match its shape";
++
++    if (!out || !error) return false;
++    memset(out, 0, sizeof(*out));
++    *error = NULL;
++    if (!t) {
++        *error = bad_shape;
++        return false;
++    }
++    if (t->type == DS4_TENSOR_PQ2_0) {
++        *error = pq2_0;
++        return false;
++    }
++    if (t->type == DS4_TENSOR_PTQ1_0) {
++        *error = ptq1_0;
++        return false;
++    }
++    if (t->type != DS4_TENSOR_Q2_0) {
++        *error = wrong_type;
++        return false;
++    }
++    if (!bonsai25_fwht_block_supported(block_size) || t->ndim != 2 ||
++        t->dim[0] == 0 || t->dim[1] == 0 ||
++        t->dim[0] % block_size != 0 || t->dim[0] % BONSAI25_Q2_0_BLOCK_ELEMS != 0) {
++        *error = bad_shape;
++        return false;
++    }
++    const uint64_t rows = t->dim[1];
++    const uint64_t cols = t->dim[0];
++    if (rows > UINT64_MAX / cols) {
++        *error = overflow;
++        return false;
++    }
++    const uint64_t blocks = cols / BONSAI25_Q2_0_BLOCK_ELEMS;
++    if (blocks > UINT64_MAX / BONSAI25_Q2_0_BLOCK_BYTES) {
++        *error = overflow;
++        return false;
++    }
++    const uint64_t row_bytes = blocks * BONSAI25_Q2_0_BLOCK_BYTES;
++    if (rows > UINT64_MAX / row_bytes) {
++        *error = overflow;
++        return false;
++    }
++    const uint64_t bytes = rows * row_bytes;
++    if (bytes > BONSAI25_MAX_TENSOR_BYTES) {
++        *error = oversize;
++        return false;
++    }
++    if (t->bytes != bytes) {
++        *error = short_buffer;
++        return false;
++    }
++    out->rows = rows;
++    out->cols = cols;
++    out->blocks_per_row = blocks;
++    out->row_bytes = row_bytes;
++    out->bytes = bytes;
++    return true;
++}
++
++static bool bonsai25_string_array(const ds4_model *m, const char *key,
++                                  ds4_array_ref *out, const char **error) {
++    if (!model_get_array(m, key, out) || out->type != GGUF_VALUE_STRING || out->len == 0) {
++        *error = "prism.hadamard weight name list is missing or not a nonempty string array";
++        return false;
++    }
++    ds4_cursor c = cursor_at(m, out->data_pos);
++    for (uint64_t i = 0; i < out->len; i++) {
++        ds4_str name;
++        if (!cursor_string(&c, &name) || name.len == 0) {
++            *error = "prism.hadamard weight name list is malformed";
++            return false;
++        }
++    }
++    return true;
++}
++
++static bool bonsai25_i32_array(const ds4_model *m, const char *key,
++                               ds4_array_ref *out, const char **error) {
++    if (!model_get_array(m, key, out) ||
++        (out->type != GGUF_VALUE_INT32 && out->type != GGUF_VALUE_UINT32)) {
++        *error = "prism.hadamard integer array is missing or has the wrong element type";
++        return false;
++    }
++    return true;
++}
++
++static bool bonsai25_read_i32(ds4_cursor *c, uint32_t type, int32_t *value) {
++    if (type == GGUF_VALUE_INT32) return cursor_read(c, value, sizeof(*value));
++    uint32_t raw = 0;
++    if (!cursor_u32(c, &raw) || raw > (uint32_t)INT32_MAX) return false;
++    *value = (int32_t)raw;
++    return true;
++}
++
++/* Check the `prism.hadamard` metadata that every Bonsai packing carries.
++ * Version 1 is the untied, explicitly signed form; the tied version 2 head
++ * belongs to a later packing and is refused here rather than guessed. */
++static bool bonsai25_validate_hadamard(const ds4_model *m, bonsai25_hadamard *out,
++                                       const char **error) {
++    memset(out, 0, sizeof(*out));
++    *error = NULL;
++    uint32_t version = 0;
++    if (!model_get_u32(m, "prism.hadamard.version", &version)) {
++        *error = "prism.hadamard.version is missing";
++        return false;
++    }
++    if (version != 1) {
++        *error = "unsupported prism.hadamard.version (only version 1 is generated)";
++        return false;
++    }
++    uint32_t block_size = 0;
++    if (!model_get_u32(m, "prism.hadamard.block_size", &block_size) ||
++        !bonsai25_fwht_block_supported(block_size)) {
++        *error = "prism.hadamard.block_size is missing or is not a supported Hadamard width";
++        return false;
++    }
++    ds4_str text;
++    if (!model_get_string(m, "prism.hadamard.transform", &text) ||
++        !ds4_streq(text, "normalized-sylvester-walsh-hadamard")) {
++        *error = "unsupported prism.hadamard.transform";
++        return false;
++    }
++    if (!model_get_string(m, "prism.hadamard.axis", &text) ||
++        !ds4_streq(text, "input-last-dimension")) {
++        *error = "unsupported prism.hadamard.axis";
++        return false;
++    }
++    if (!model_get_string(m, "prism.hadamard.sign_mode", &text) ||
++        !ds4_streq(text, "explicit")) {
++        *error = "unsupported prism.hadamard.sign_mode (an explicit sign table is required)";
++        return false;
++    }
++    bool gdn_v_grouped = false;
++    if (!model_get_bool(m, "prism.hadamard.gdn_v_grouped", &gdn_v_grouped) || !gdn_v_grouped) {
++        *error = "prism.hadamard.gdn_v_grouped must be true for the Bonsai GDN layout";
++        return false;
++    }
++    bool tied_output = false;
++    if (model_get_bool(m, "prism.hadamard.tied_output", &tied_output) && tied_output) {
++        *error = "a tied Hadamard output is not supported by the Q2_0 Bonsai variant";
++        return false;
++    }
++
++    ds4_array_ref names;
++    if (!bonsai25_string_array(m, "prism.hadamard.weight_names", &names, error)) return false;
++    bool have_inverse = false;
++    ds4_array_ref inverse;
++    if (model_get_array(m, "prism.hadamard.inverse_weight_names", &inverse) &&
++        inverse.len > 0) {
++        if (inverse.type != GGUF_VALUE_STRING) {
++            *error = "prism.hadamard inverse weight name list is not a string array";
++            return false;
++        }
++        ds4_cursor ic = cursor_at(m, inverse.data_pos);
++        for (uint64_t i = 0; i < inverse.len; i++) {
++            ds4_str name;
++            if (!cursor_string(&ic, &name) || !ds4_streq(name, "token_embd.weight")) {
++                *error = "the only supported inverse Hadamard weight is token_embd.weight";
++                return false;
++            }
++            if (have_inverse) {
++                *error = "duplicate prism.hadamard inverse weight token_embd.weight";
++                return false;
++            }
++            have_inverse = true;
++        }
++    } else {
++        *error = "prism.hadamard.inverse_weight_names is missing token_embd.weight";
++        return false;
++    }
++
++    ds4_array_ref widths_ref;
++    if (!bonsai25_i32_array(m, "prism.hadamard.sign_widths", &widths_ref, error)) return false;
++    if (widths_ref.len == 0 || widths_ref.len > 8) {
++        *error = "prism.hadamard.sign_widths is empty or longer than the supported table";
++        return false;
++    }
++    ds4_array_ref values_ref;
++    if (!bonsai25_i32_array(m, "prism.hadamard.sign_values", &values_ref, error)) return false;
++    if (values_ref.len == 0 || values_ref.len > BONSAI25_MAX_SIGN_ENTRIES) {
++        *error = "prism.hadamard.sign_values is empty or above the compiled limit";
++        return false;
++    }
++    ds4_cursor wc = cursor_at(m, widths_ref.data_pos);
++    uint64_t widths[8] = {0};
++    uint64_t total = 0;
++    for (uint64_t i = 0; i < widths_ref.len; i++) {
++        int32_t width = 0;
++        if (!bonsai25_read_i32(&wc, widths_ref.type, &width)) {
++            *error = "prism.hadamard.sign_widths is malformed";
++            return false;
++        }
++        if (width <= 0 || (uint32_t)width % block_size != 0) {
++            *error = "prism.hadamard sign width is not a positive multiple of the block size";
++            return false;
++        }
++        for (uint64_t j = 0; j < i; j++) {
++            if (widths[j] == (uint64_t)width) {
++                *error = "duplicate prism.hadamard sign width";
++                return false;
++            }
++        }
++        widths[i] = (uint64_t)width;
++        if (total > UINT64_MAX - widths[i]) {
++            *error = "prism.hadamard sign width total overflows";
++            return false;
++        }
++        total += widths[i];
++    }
++    if (total != values_ref.len) {
++        *error = "prism.hadamard sign_values length does not match the sign widths";
++        return false;
++    }
++    ds4_cursor vc = cursor_at(m, values_ref.data_pos);
++    for (uint64_t i = 0; i < values_ref.len; i++) {
++        int32_t value = 0;
++        if (!bonsai25_read_i32(&vc, values_ref.type, &value) || (value != 1 && value != -1)) {
++            *error = "prism.hadamard sign values must be +1 or -1";
++            return false;
++        }
++    }
++    out->version = version;
++    out->block_size = block_size;
++    return true;
++}
++
++static bool bonsai25_has_hadamard_key(const ds4_model *m) {
++    static const char *const keys[] = {
++        "prism.hadamard.version",
++        "prism.hadamard.block_size",
++        "prism.hadamard.transform",
++        "prism.hadamard.axis",
++        "prism.hadamard.sign_mode",
++        "prism.hadamard.weight_names",
++        "prism.hadamard.sign_widths",
++        "prism.hadamard.sign_values",
++        "prism.hadamard.inverse_weight_names",
++        "prism.hadamard.gdn_v_grouped",
++        "prism.hadamard.tied_output",
++    };
++    for (size_t i = 0; i < sizeof(keys) / sizeof(keys[0]); i++) {
++        if (model_find_kv(m, keys[i])) return true;
++    }
++    return false;
++}
++
++static const ds4_tensor *bonsai25_find_named(const ds4_model *m, ds4_str name) {
++    for (uint64_t i = 0; i < m->n_tensors; i++) {
++        if (ds4_str_eq(m->tensors[i].name, name)) return &m->tensors[i];
++    }
++    return NULL;
++}
++
++static bool bonsai25_require_q2_0(const ds4_tensor *t, uint32_t block_size, const char **error) {
++    bonsai25_q2_0_sizes sizes;
++    return bonsai25_q2_0_layout(t, block_size, &sizes, error);
++}
++
++static bool bonsai25_require_shaped(const ds4_model *m, const char *name, uint32_t type,
++                                    uint32_t ndim, uint64_t d0, uint64_t d1,
++                                    uint32_t block_size, const char **error) {
++    const ds4_tensor *t = model_find_tensor(m, name);
++    if (!t) {
++        *error = "a required Bonsai weight is missing from the GGUF";
++        return false;
++    }
++    if (t->ndim != ndim || t->dim[0] != d0 || (ndim > 1 && t->dim[1] != d1)) {
++        *error = "a required Bonsai weight has the wrong shape";
++        return false;
++    }
++    if (type == DS4_TENSOR_Q2_0) return bonsai25_require_q2_0(t, block_size, error);
++    if (t->type != type) {
++        if (t->type == DS4_TENSOR_PQ2_0 || t->type == DS4_TENSOR_PTQ1_0) {
++            *error = "a Bonsai product packing appeared in the Q2_0 variant";
++        } else {
++            *error = "a required Bonsai weight has the wrong type";
++        }
++        return false;
++    }
++    return true;
++}
++
++/* The MTP block is optional: Bonsai ships with and without one, and Qwen3.5
++ * MTP GGUFs must still load as Qwen. When `qwen35.nextn_predict_layers` says
++ * the block exists, every tensor the drafter binds has to be inventoried. */
++static bool bonsai25_validate_mtp(const ds4_model *m, uint32_t block_size, const char **error) {
++    const uint32_t nextn = DS4_N_NEXTN_PREDICT;
++    if (nextn == 0) return true;
++    const uint32_t il = DS4_N_LAYER - nextn;
++    const uint64_t q_dim = (uint64_t)DS4_N_HEAD * DS4_N_HEAD_DIM;
++    const uint64_t kv_dim = (uint64_t)DS4_N_HEAD_KV * DS4_N_HEAD_DIM;
++    static const struct {
++        const char *suffix;
++        uint32_t type;
++        uint32_t ndim;
++    } required[] = {
++        {"attn_k.weight", DS4_TENSOR_Q4_0, 2},
++        {"attn_k_norm.weight", DS4_TENSOR_F32, 1},
++        {"attn_norm.weight", DS4_TENSOR_F32, 1},
++        {"attn_output.weight", DS4_TENSOR_Q4_0, 2},
++        {"attn_q.weight", DS4_TENSOR_Q4_0, 2},
++        {"attn_q_norm.weight", DS4_TENSOR_F32, 1},
++        {"attn_v.weight", DS4_TENSOR_Q4_0, 2},
++        {"ffn_down.weight", DS4_TENSOR_Q4_0, 2},
++        {"ffn_gate.weight", DS4_TENSOR_Q4_0, 2},
++        {"ffn_up.weight", DS4_TENSOR_Q4_0, 2},
++        {"nextn.eh_proj.weight", DS4_TENSOR_Q4_0, 2},
++        {"nextn.enorm.weight", DS4_TENSOR_F32, 1},
++        {"nextn.hnorm.weight", DS4_TENSOR_F32, 1},
++        {"nextn.shared_head_norm.weight", DS4_TENSOR_F32, 1},
++        {"post_attention_norm.weight", DS4_TENSOR_F32, 1},
++    };
++    const uint64_t dims[15][2] = {
++        {DS4_N_EMBD, kv_dim},
++        {DS4_N_HEAD_DIM, 0},
++        {DS4_N_EMBD, 0},
++        {q_dim, DS4_N_EMBD},
++        {DS4_N_EMBD, 2u * q_dim},
++        {DS4_N_HEAD_DIM, 0},
++        {DS4_N_EMBD, kv_dim},
++        {DS4_N_FF_DENSE, DS4_N_EMBD},
++        {DS4_N_EMBD, DS4_N_FF_DENSE},
++        {DS4_N_EMBD, DS4_N_FF_DENSE},
++        {2u * DS4_N_EMBD, DS4_N_EMBD},
++        {DS4_N_EMBD, 0},
++        {DS4_N_EMBD, 0},
++        {DS4_N_EMBD, 0},
++        {DS4_N_EMBD, 0},
++    };
++    for (size_t i = 0; i < sizeof(required) / sizeof(required[0]); i++) {
++        char name[96];
++        const int n = snprintf(name, sizeof(name), "blk.%u.%s", il, required[i].suffix);
++        if (n < 0 || (size_t)n >= sizeof(name)) {
++            *error = "Bonsai MTP tensor name is too long";
++            return false;
++        }
++        if (!bonsai25_require_shaped(m, name, required[i].type, required[i].ndim,
++                                     dims[i][0], dims[i][1], block_size, error)) {
++            *error = "a required Bonsai MTP weight is missing or has the wrong layout";
++            return false;
++        }
++    }
++    return true;
++}
++
++/* Stage 0 fingerprint. Returns false with a static message for any pack that
++ * claims Bonsai metadata but cannot be read as the Q2_0 variant. */
++static bool bonsai25_validate_fingerprint(const ds4_model *m, const char **error) {
++    bonsai25_hadamard hadamard;
++    if (!bonsai25_validate_hadamard(m, &hadamard, error)) return false;
++    if (!ds4_qwen4_layer_is_linear(0)) {
++        *error = "Bonsai block 0 must be a recurrent GDN block";
++        return false;
++    }
++
++    ds4_array_ref names;
++    if (!bonsai25_string_array(m, "prism.hadamard.weight_names", &names, error)) return false;
++    ds4_cursor nc = cursor_at(m, names.data_pos);
++    bool token_embd_forward = false;
++    for (uint64_t i = 0; i < names.len; i++) {
++        ds4_str name;
++        if (!cursor_string(&nc, &name)) {
++            *error = "prism.hadamard weight name list is malformed";
++            return false;
++        }
++        const ds4_tensor *t = bonsai25_find_named(m, name);
++        if (!t) {
++            *error = "prism.hadamard names a weight that is missing from the GGUF";
++            return false;
++        }
++        if (!bonsai25_require_q2_0(t, hadamard.block_size, error)) return false;
++        if (ds4_streq(name, "token_embd.weight")) token_embd_forward = true;
++    }
++    if (token_embd_forward) {
++        *error = "prism.hadamard lists token_embd.weight as a forward weight; it must be inverse";
++        return false;
++    }
++
++    const uint64_t lin_qkv = (uint64_t)DS4_N_LIN_K_HEAD * DS4_N_LIN_HEAD_DIM * 2u +
++                             (uint64_t)DS4_N_LIN_V_HEAD * DS4_N_LIN_HEAD_DIM;
++    if (!bonsai25_require_shaped(m, "token_embd.weight", DS4_TENSOR_Q2_0, 2,
++                                 DS4_N_EMBD, DS4_N_VOCAB, hadamard.block_size, error) ||
++        !bonsai25_require_shaped(m, "output.weight", DS4_TENSOR_Q2_0, 2,
++                                 DS4_N_EMBD, DS4_N_VOCAB, hadamard.block_size, error) ||
++        !bonsai25_require_shaped(m, "blk.0.attn_qkv.weight", DS4_TENSOR_Q2_0, 2,
++                                 DS4_N_EMBD, lin_qkv, hadamard.block_size, error) ||
++        !bonsai25_require_shaped(m, "blk.0.ffn_down.weight", DS4_TENSOR_Q2_0, 2,
++                                 DS4_N_FF_DENSE, DS4_N_EMBD, hadamard.block_size, error)) {
++        return false;
++    }
++    return bonsai25_validate_mtp(m, hadamard.block_size, error);
++}
++
++/* Distinguish the dense qwen35 family members before any weight binding.
++ * No `prism.hadamard` key at all is plain Qwen3.5 (with or without MTP); some
++ * keys without the version are an interrupted or differently packed Bonsai
++ * export, which must not silently load as Qwen. */
++static bool qwen35_detect_variant(const ds4_model *m, ds4_variant *out, const char **error) {
++    *out = DS4_VARIANT_QWEN35;
++    *error = NULL;
++    if (!model_find_kv(m, "prism.hadamard.version")) {
++        if (bonsai25_has_hadamard_key(m)) {
++            *error = "prism.hadamard metadata is incomplete: prism.hadamard.version is missing";
++            return false;
++        }
++        return true;
++    }
++    if (!bonsai25_validate_fingerprint(m, error)) return false;
++    *out = DS4_VARIANT_BONSAI25;
++    return true;
++}
++
+ /* qwen35 widths are read from the GGUF instead of fixed profiles, so one
+  * validator serves the 9B and 27B checkpoints.  The checks are the limits of
+  * the Qwen Metal kernels the graph reuses. */
+@@ -7458,6 +7927,19 @@ static void config_validate_qwen35_model(const ds4_model *m) {
+         exit(1);
+     }
+ 
++    /* Stage 0 fingerprint: Bonsai 2.5 keeps the dense graph and the QWEN4_EXP
++     * family but has its own transforms and packings. A malformed pack is an
++     * explicit load error, not a Qwen fallback. */
++    {
++        ds4_variant variant = DS4_VARIANT_QWEN35;
++        const char *variant_error = NULL;
++        if (!qwen35_detect_variant(m, &variant, &variant_error)) {
++            fprintf(stderr, "ds4: %s\n", variant_error ? variant_error : "unsupported qwen35 model family");
++            exit(1);
++        }
++        g_ds4_shape.variant = variant;
++    }
++
+     /* Text positions carry one value in every (t, h, w) lane, so any
+      * sections that cover all rotary pairs give plain NeoX rope. */
+     {
+@@ -7500,6 +7982,9 @@ static void config_validate_qwen35_model(const ds4_model *m) {
+     ds4_str tmpl = {0};
+     g_ds4_qwen_reasoning_effort = model_get_string(m, "tokenizer.chat_template", &tmpl) &&
+                                   ds4_str_contains(tmpl, "reasoning_effort");
++    if (ds4_model_is_bonsai25() && !g_ds4_qwen_reasoning_effort) {
++        ds4_die("the Bonsai 2.5 chat template does not expose reasoning_effort");
++    }
+     qwen4_rope_configure((uint32_t)(n_ctx > UINT32_MAX ? UINT32_MAX : n_ctx));
+ }
+ 
+@@ -75171,6 +75656,16 @@ int ds4_engine_model_id(ds4_engine *e) {
+     return (int)DS4_MODEL_VARIANT;
+ }
+ 
++ds4_variant ds4_engine_model_variant(const ds4_engine *e) {
++    (void)e;
++    return DS4_MODEL_VARIANT;
++}
++
++bool ds4_engine_has_reasoning_effort(ds4_engine *e) {
++    (void)e;
++    return g_ds4_qwen_reasoning_effort;
++}
++
+ bool ds4_engine_is_glm53(ds4_engine *e) {
+     (void)e;
+     return ds4_model_is_glm53();
+@@ -75195,6 +75690,14 @@ void ds4_engine_sampling_defaults(ds4_engine *e, float *temperature,
+     if (ds4_engine_is_glm_dsa(e)) {
+         *top_p = 0.95f;
+         *min_p = 0.0f;
++    } else if (ds4_model_is_bonsai25()) {
++        /* The Bonsai thinking default: temperature 1.0, top_p 0.95, top_k 20,
++         * no min_p. It shares QWEN4_EXP, so it must be tested before the
++         * Qwen family default. */
++        *temperature = 1.0f;
++        *top_k = 20;
++        *top_p = 0.95f;
++        *min_p = 0.0f;
+     } else if (ds4_engine_is_qwen4(e)) {
+         *temperature = 0.6f;
+         *top_k = 20;
+diff --git a/ds4.h b/ds4.h
+index abe42357..3e929a3c 100644
+--- a/ds4.h
++++ b/ds4.h
+@@ -22,6 +22,26 @@ typedef enum {
+     DS4_BACKEND_CPU,
+ } ds4_backend;
+ 
++/* Model variant recorded by the loader. Every dense qwen35-series checkpoint
++ * shares DS4_MODEL_FAMILY_QWEN4_EXP; the variant selects the transforms and
++ * packing rules inside that family. */
++typedef enum {
++    DS4_VARIANT_FLASH = 0,
++    DS4_VARIANT_PRO   = 1,
++    DS4_VARIANT_GLM52 = 2,
++    DS4_VARIANT_GLM53 = 3,
++    DS4_VARIANT_FLASH41 = 4,
++    DS4_VARIANT_QWEN4_EXP = 5,
++    DS4_VARIANT_QWEN4_MINI = 6,
++    /* Dense `qwen35` GGUFs (GDN + gated attention with a SwiGLU FFN). They
++     * stay in the QWEN4_EXP family so the Qwen session path drives them. */
++    DS4_VARIANT_QWEN35 = 7,
++    /* Bonsai 2.5 is a dense qwen35 checkpoint with folded Hadamard weights
++     * and its own packings. The variant is the discriminator for transforms
++     * and packing; the family stays QWEN4_EXP. */
++    DS4_VARIANT_BONSAI25 = 8,
++} ds4_variant;
++
+ typedef enum {
+     DS4_THINK_NONE,
+     DS4_THINK_HIGH,
+@@ -311,6 +331,13 @@ bool ds4_engine_glm_layer_payload_bytes(ds4_engine *e,
+  * KV files with the previously-zero reserved byte remain Flash-compatible;
+  * Pro and later shapes must use nonzero ids. */
+ int ds4_engine_model_id(ds4_engine *e);
++/* The variant recorded by the Stage 0 fingerprint. Bonsai 2.5 reports
++ * DS4_VARIANT_BONSAI25 while sharing the dense qwen35 session path. */
++ds4_variant ds4_engine_model_variant(const ds4_engine *e);
++/* Whether the loaded chat template exposes reasoning_effort. This is the
++ * capability, not the rendered text: medium is a supported effort whose
++ * template text is empty. */
++bool ds4_engine_has_reasoning_effort(ds4_engine *e);
+ bool ds4_engine_is_glm_dsa(ds4_engine *e);
+ bool ds4_engine_is_glm53(ds4_engine *e);
+ bool ds4_engine_is_qwen4(ds4_engine *e);
+diff --git a/tests/bonsai25_test.c b/tests/bonsai25_test.c
+new file mode 100644
+index 00000000..32e7385f
+--- /dev/null
++++ b/tests/bonsai25_test.c
+@@ -0,0 +1,124 @@
++/* Independent double-precision references for the Bonsai 2.5 transforms and
++ * the tiny graph rows they feed. See tests/bonsai25_test.h for the contract.
++ * Nothing here may call a production decode, transform, or matmul helper. */
++
++#include "bonsai25_test.h"
++
++#include <math.h>
++#include <stdlib.h>
++#include <string.h>
++
++/* One Sylvester butterfly stage. A forward stage adds and subtracts adjacent
++ * halves of a block; the inverse walks the same stages from the widest block
++ * to the narrowest, which is the transposed network. */
++void bonsai25_fwht_ref(double *x, size_t n, bool inverse) {
++    if (n < 2 || (n & (n - 1)) != 0) return;
++    if (!inverse) {
++        for (size_t len = 1; len < n; len <<= 1) {
++            for (size_t base = 0; base < n; base += len << 1) {
++                for (size_t j = base; j < base + len; j++) {
++                    const double a = x[j], b = x[j + len];
++                    x[j] = a + b;
++                    x[j + len] = a - b;
++                }
++            }
++        }
++    } else {
++        for (size_t len = n >> 1; len > 0; len >>= 1) {
++            for (size_t base = 0; base < n; base += len << 1) {
++                for (size_t j = base; j < base + len; j++) {
++                    const double a = x[j], b = x[j + len];
++                    x[j] = a + b;
++                    x[j + len] = a - b;
++                }
++            }
++        }
++    }
++    const double scale = 1.0 / sqrt((double)n);
++    for (size_t i = 0; i < n; i++) x[i] *= scale;
++}
++
++/* nonzero selects +1, zero selects -1: the packed bit form of the table. */
++void bonsai25_sign_ref(double *x, size_t n, const uint8_t *signs) {
++    if (!signs) return;
++    for (size_t i = 0; i < n; i++) {
++        if (!signs[i]) x[i] = -x[i];
++    }
++}
++
++void bonsai25_hadamard_matrix_ref(double *h, size_t n) {
++    const double scale = 1.0 / sqrt((double)n);
++    for (size_t i = 0; i < n; i++) {
++        for (size_t j = 0; j < n; j++) {
++            h[i * n + j] = ((__builtin_popcountll(i & j) & 1) ? -1.0 : 1.0) * scale;
++        }
++    }
++}
++
++static void transform_row(double *x, size_t n, const uint8_t *signs, bool inverse) {
++    if (!inverse) {
++        bonsai25_sign_ref(x, n, signs);
++        bonsai25_fwht_ref(x, n, false);
++    } else {
++        bonsai25_fwht_ref(x, n, true);
++        bonsai25_sign_ref(x, n, signs);
++    }
++}
++
++void bonsai25_tiny_graph_ref(const double *w, size_t rows, size_t cols,
++                             const uint8_t *signs, const double *x,
++                             size_t tokens, bool inverse, double *out) {
++    double *row = malloc(cols * sizeof(double));
++    if (!row) return;
++    for (size_t t = 0; t < tokens; t++) {
++        memcpy(row, x + t * cols, cols * sizeof(double));
++        transform_row(row, cols, signs, inverse);
++        for (size_t r = 0; r < rows; r++) {
++            double acc = 0;
++            for (size_t c = 0; c < cols; c++) acc += w[r * cols + c] * row[c];
++            out[t * rows + r] = acc;
++        }
++    }
++    free(row);
++}
++
++void bonsai25_tiny_graph_matrix(const double *w, size_t rows, size_t cols,
++                                const uint8_t *signs, const double *x,
++                                size_t tokens, bool inverse, double *out) {
++    double *h = malloc(cols * cols * sizeof(double));
++    double *r = malloc(cols * sizeof(double));
++    double *z = malloc(cols * sizeof(double));
++    if (!h || !r || !z) {
++        free(h);
++        free(r);
++        free(z);
++        return;
++    }
++    bonsai25_hadamard_matrix_ref(h, cols);
++    for (size_t t = 0; t < tokens; t++) {
++        const double *src = x + t * cols;
++        if (!inverse) {
++            for (size_t i = 0; i < cols; i++) z[i] = signs[i] ? src[i] : -src[i];
++            for (size_t i = 0; i < cols; i++) {
++                double acc = 0;
++                for (size_t j = 0; j < cols; j++) acc += h[i * cols + j] * z[j];
++                r[i] = acc;
++            }
++        } else {
++            for (size_t i = 0; i < cols; i++) {
++                double acc = 0;
++                for (size_t j = 0; j < cols; j++) acc += h[i * cols + j] * src[j];
++                z[i] = acc;
++            }
++            for (size_t i = 0; i < cols; i++) r[i] = signs[i] ? z[i] : -z[i];
++        }
++        for (size_t row = 0; row < rows; row++) {
++            double acc = 0;
++            for (size_t c = 0; c < cols; c++) acc += w[row * cols + c] * r[c];
++            out[t * rows + row] = acc;
++        }
++    }
++    free(h);
++    free(r);
++    free(z);
++}
+\ No newline at end of file
+diff --git a/tests/bonsai25_test.h b/tests/bonsai25_test.h
+new file mode 100644
+index 00000000..275850ce
+--- /dev/null
++++ b/tests/bonsai25_test.h
+@@ -0,0 +1,41 @@
++#ifndef BONSAI25_TEST_H
++#define BONSAI25_TEST_H
++
++#include <stdbool.h>
++#include <stddef.h>
++#include <stdint.h>
++
++/* Test-only references for the Bonsai 2.5 transforms.
++ *
++ * A folded weight is W_f = W D H, where H is the normalized Sylvester
++ * Walsh-Hadamard matrix and D = diag(signs). A matmul input therefore needs
++ * H (D x); the inverse restores the primal basis after a latent row lookup
++ * and is D (H x). H is symmetric, so both directions are the same matrix;
++ * `inverse` selects the transposed butterfly order and documents the
++ * contract, while the step that changes values is whether the sign table is
++ * applied before or after the transform.
++ *
++ * These functions use double arithmetic and never call a production
++ * operator. Expected values in the host and graph oracles come from here,
++ * not from the code under test. */
++
++void bonsai25_fwht_ref(double *x, size_t n, bool inverse);
++void bonsai25_sign_ref(double *x, size_t n, const uint8_t *signs);
++
++/* Explicit normalized Hadamard matrix built from the parity of i & j, so it
++ * shares no loop with bonsai25_fwht_ref. h must hold n * n doubles. */
++void bonsai25_hadamard_matrix_ref(double *h, size_t n);
++
++/* Tiny Bonsai graph rows: out[token][row] = sum_c w[row][c] * T(x)[c] with
++ * T = H (D x) forward and T = D (H x) inverse. */
++void bonsai25_tiny_graph_ref(const double *w, size_t rows, size_t cols,
++                             const uint8_t *signs, const double *x,
++                             size_t tokens, bool inverse, double *out);
++
++/* The same rows through the explicit matrix instead of the butterfly, so a
++ * butterfly or sign-order mistake cannot agree with itself. */
++void bonsai25_tiny_graph_matrix(const double *w, size_t rows, size_t cols,
++                                const uint8_t *signs, const double *x,
++                                size_t tokens, bool inverse, double *out);
++
++#endif
+\ No newline at end of file
+diff --git a/tests/test_bonsai25_host.c b/tests/test_bonsai25_host.c
+new file mode 100644
+index 00000000..4fdf79f3
+--- /dev/null
++++ b/tests/test_bonsai25_host.c
+@@ -0,0 +1,788 @@
++/* Host checks for the Bonsai 2.5 Stage 0 surface: the independent transform
++ * references, Q2_0 tensor/layout validation, the Stage 0 fingerprint, the
++ * native variant/sampling/reasoning-effort ABIs, and the loader-reported
++ * context limit.
++ *
++ * ../ds4.c is included so its static validators are reachable, the pattern
++ * tests/test_qwen35_host.c and tests/test_deepseek41_gguf.c already use. The
++ * metadata fixtures below encode the same GGUF value layout the loader reads,
++ * so the fingerprint runs against real cursor decoding rather than a stub.
++ * There is no device, no model file, and no weight data. */
++
++#include <math.h>
++#include <stdint.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <sys/wait.h>
++#include <unistd.h>
++
++#include "../ds4.c"
++#include "bonsai25_test.h"
++
++static void fail(const char *what) {
++    fprintf(stderr, "bonsai25 host test: %s\n", what);
++    exit(1);
++}
++
++static void expect(bool got, const char *what) {
++    if (!got) fail(what);
++}
++
++/* ---- independent transform references --------------------------------- */
++
++static double max_abs_delta(const double *a, const double *b, size_t n) {
++    double worst = 0;
++    for (size_t i = 0; i < n; i++) {
++        const double d = fabs(a[i] - b[i]);
++        if (d > worst) worst = d;
++    }
++    return worst;
++}
++
++static double norm_sq(const double *x, size_t n) {
++    double ss = 0;
++    for (size_t i = 0; i < n; i++) ss += x[i] * x[i];
++    return ss;
++}
++
++static void check_fwht_size(size_t n) {
++    double *x = malloc(n * sizeof(double));
++    double *orig = malloc(n * sizeof(double));
++    double *round = malloc(n * sizeof(double));
++    if (!x || !orig || !round) fail("out of memory");
++    for (size_t i = 0; i < n; i++) {
++        x[i] = (double)((int)((i * 37u + 11u) % 19u) - 9) / 4.0;
++        orig[i] = x[i];
++    }
++    const double before = norm_sq(orig, n);
++
++    bonsai25_fwht_ref(x, n, false);
++    const double after = norm_sq(x, n);
++    expect(fabs(after - before) < 1e-12, "the transform preserves the row norm");
++
++    memcpy(round, x, n * sizeof(double));
++    bonsai25_fwht_ref(round, n, true);
++    expect(max_abs_delta(round, orig, n) < 1e-12, "forward then inverse round-trips");
++
++    /* An impulse reaches every row of the normalized matrix equally. */
++    double *impulse = calloc(n, sizeof(double));
++    if (!impulse) fail("out of memory");
++    impulse[0] = 1.0;
++    bonsai25_fwht_ref(impulse, n, false);
++    for (size_t i = 0; i < n; i++) {
++        expect(fabs(impulse[i] - 1.0 / sqrt((double)n)) < 1e-12,
++               "an impulse spreads as 1/sqrt(n)");
++    }
++    free(impulse);
++    free(x);
++    free(orig);
++    free(round);
++}
++
++static void check_fwht(void) {
++    static const size_t sizes[] = {2, 4, 8, 16};
++    for (size_t i = 0; i < sizeof(sizes) / sizeof(sizes[0]); i++) check_fwht_size(sizes[i]);
++    expect(bonsai25_fwht_block_supported(2), "block 2 is supported");
++    expect(bonsai25_fwht_block_supported(4), "block 4 is supported");
++    expect(bonsai25_fwht_block_supported(8), "block 8 is supported");
++    expect(bonsai25_fwht_block_supported(16), "block 16 is supported");
++    expect(bonsai25_fwht_block_supported(1024), "the inventoried block 1024 is supported");
++    expect(!bonsai25_fwht_block_supported(0), "block 0 is refused");
++    expect(!bonsai25_fwht_block_supported(3), "a non-power-of-two block is refused");
++    expect(!bonsai25_fwht_block_supported(8192), "a block above the compiled limit is refused");
++}
++
++static void check_signs(void) {
++    double x[4] = {1.0, 2.0, 3.0, 4.0};
++    const uint8_t signs[4] = {1, 0, 1, 0};
++    bonsai25_sign_ref(x, 4, signs);
++    expect(x[0] == 1.0 && x[1] == -2.0 && x[2] == 3.0 && x[3] == -4.0,
++           "the sign table maps 1 to +1 and 0 to -1");
++    bonsai25_sign_ref(x, 4, signs);
++    expect(x[0] == 1.0 && x[1] == 2.0 && x[2] == 3.0 && x[3] == 4.0,
++           "the sign table is an involution");
++    /* A missing table is not silently treated as identity: callers must
++     * validate it first, and the reference leaves the row untouched. */
++    double untouched[2] = {5.0, -6.0};
++    bonsai25_sign_ref(untouched, 2, NULL);
++    expect(untouched[0] == 5.0 && untouched[1] == -6.0, "a NULL table changes nothing");
++}
++
++/* ---- the tiny graph --------------------------------------------------- */
++
++static void fill_vector(double *v, size_t n, uint32_t seed) {
++    for (size_t i = 0; i < n; i++) {
++        seed = seed * 1664525u + 1013904223u;
++        v[i] = (double)(seed >> 8) / (double)(1u << 24) - 0.5;
++    }
++}
++
++static void check_tiny_graph(size_t cols, size_t tokens) {
++    enum { ROWS = 2 };
++    double *w = malloc(ROWS * cols * sizeof(double));
++    double *x = malloc(tokens * cols * sizeof(double));
++    uint8_t *signs = malloc(cols);
++    double *ref = malloc(tokens * ROWS * sizeof(double));
++    double *matrix = malloc(tokens * ROWS * sizeof(double));
++    double *wrong = malloc(tokens * ROWS * sizeof(double));
++    uint8_t *flipped = malloc(cols);
++    if (!w || !x || !signs || !ref || !matrix || !wrong || !flipped) fail("out of memory");
++
++    fill_vector(w, ROWS * cols, 0x51ed270bu);
++    fill_vector(x, tokens * cols, 0x9e3779b9u);
++    for (size_t i = 0; i < cols; i++) {
++        signs[i] = (uint8_t)((i * 2654435761u) >> 7 & 1u);
++        flipped[i] = signs[i] ^ 1u;
++    }
++
++    bonsai25_tiny_graph_ref(w, ROWS, cols, signs, x, tokens, false, ref);
++    bonsai25_tiny_graph_matrix(w, ROWS, cols, signs, x, tokens, false, matrix);
++    expect(max_abs_delta(ref, matrix, tokens * ROWS) < 1e-12,
++           "the forward tiny graph agrees with the explicit matrix");
++
++    bonsai25_tiny_graph_ref(w, ROWS, cols, signs, x, tokens, true, ref);
++    bonsai25_tiny_graph_matrix(w, ROWS, cols, signs, x, tokens, true, matrix);
++    expect(max_abs_delta(ref, matrix, tokens * ROWS) < 1e-12,
++           "the inverse tiny graph agrees with the explicit matrix");
++
++    /* Wrong sign: one flipped entry must move the rows well beyond the
++     * tolerance, so the comparison is not vacuous. */
++    bonsai25_tiny_graph_ref(w, ROWS, cols, flipped, x, tokens, false, wrong);
++    bonsai25_tiny_graph_matrix(w, ROWS, cols, signs, x, tokens, false, matrix);
++    expect(max_abs_delta(wrong, matrix, tokens * ROWS) > 1e-3,
++           "a wrong sign table fails the comparison");
++
++    /* Wrong direction: the inverse composition applies D after H. H is
++     * symmetric, so this is the direction error that changes values. */
++    bonsai25_tiny_graph_ref(w, ROWS, cols, signs, x, tokens, true, wrong);
++    bonsai25_tiny_graph_matrix(w, ROWS, cols, signs, x, tokens, false, matrix);
++    expect(max_abs_delta(wrong, matrix, tokens * ROWS) > 1e-3,
++           "a wrong transform direction fails the comparison");
++
++    free(w);
++    free(x);
++    free(signs);
++    free(ref);
++    free(matrix);
++    free(wrong);
++    free(flipped);
++}
++
++static void check_tiny_graphs(void) {
++    check_tiny_graph(8, 1);
++    check_tiny_graph(8, 2);
++    check_tiny_graph(1024, 1);
++    check_tiny_graph(1024, 2);
++}
++
++/* ---- Q2_0 tensor and layout validation -------------------------------- */
++
++static ds4_tensor q2_tensor(uint64_t d0, uint64_t d1) {
++    ds4_tensor t;
++    memset(&t, 0, sizeof(t));
++    t.ndim = 2;
++    t.dim[0] = d0;
++    t.dim[1] = d1;
++    t.type = DS4_TENSOR_Q2_0;
++    t.elements = d0 * d1;
++    if (!tensor_nbytes(t.type, t.elements, &t.bytes)) t.bytes = 0;
++    return t;
++}
++
++static void expect_layout_error(const ds4_tensor *t, uint32_t block, const char *needle,
++                                const char *what) {
++    bonsai25_q2_0_sizes layout;
++    memset(&layout, 0xA5, sizeof(layout));
++    const char *error = NULL;
++    expect(!bonsai25_q2_0_layout(t, block, &layout, &error), what);
++    expect(error && strstr(error, needle), what);
++    /* A refused layout publishes nothing, so no caller can allocate or
++     * launch from a half-checked size. */
++    expect(layout.rows == 0 && layout.cols == 0 && layout.row_bytes == 0 && layout.bytes == 0,
++           "a refused layout stays zeroed");
++}
++
++static void check_q2_0_layout(void) {
++    ds4_tensor ok = q2_tensor(1024, 2);
++    bonsai25_q2_0_sizes layout;
++    const char *error = NULL;
++    expect(bonsai25_q2_0_layout(&ok, 1024, &layout, &error), "a block-aligned Q2_0 row is accepted");
++    expect(error == NULL, "an accepted layout reports no error");
++    expect(layout.rows == 2 && layout.cols == 1024, "the layout reports rows and columns");
++    expect(layout.blocks_per_row == 16, "1024 columns are 16 Q2_0 blocks");
++    expect(layout.row_bytes == 16u * 18u, "a Q2_0 row is 18 bytes per 64 values");
++    expect(layout.bytes == 2u * 16u * 18u, "the layout reports the exact tensor bytes");
++
++    /* The inventoried 27B down projection. */
++    ds4_tensor ffn = q2_tensor(17408, 5120);
++    expect(bonsai25_q2_0_layout(&ffn, 1024, &layout, &error), "the inventoried ffn_down shape is accepted");
++    expect(layout.bytes == (17408u / 64u) * 18u * 5120u, "the inventoried byte size is exact");
++
++    ds4_tensor bad = q2_tensor(1024, 2);
++    bad.type = DS4_TENSOR_F32;
++    expect_layout_error(&bad, 1024, "wrong type", "a non-Q2_0 type is refused");
++    bad.type = DS4_TENSOR_PQ2_0;
++    expect_layout_error(&bad, 1024, "PQ2_0", "the Metal packing is refused");
++    bad.type = DS4_TENSOR_PTQ1_0;
++    expect_layout_error(&bad, 1024, "PTQ1_0", "the CUDA packing is refused");
++
++    ds4_tensor shape = q2_tensor(1024, 2);
++    shape.ndim = 1;
++    expect_layout_error(&shape, 1024, "shape", "a rank-1 Q2_0 tensor is refused");
++    shape = q2_tensor(1000, 2);
++    expect_layout_error(&shape, 1024, "shape", "a row that is not transform-block aligned is refused");
++    shape = q2_tensor(1024, 0);
++    expect_layout_error(&shape, 1024, "shape", "an empty row set is refused");
++    shape = q2_tensor(1024, 2);
++    expect_layout_error(&shape, 0, "shape", "block size 0 is refused");
++    expect_layout_error(&shape, 3, "shape", "block size 3 is refused");
++
++    shape = q2_tensor(1024, UINT64_MAX / 2u);
++    expect_layout_error(&shape, 1024, "overflow", "an element-count overflow is refused");
++    shape = q2_tensor(1024, 8000000u);
++    expect_layout_error(&shape, 1024, "allocation limit", "a tensor above the byte limit is refused");
++
++    shape = q2_tensor(1024, 2);
++    shape.bytes = 0;
++    expect_layout_error(&shape, 1024, "byte size", "a short buffer is refused");
++}
++
++/* ---- GGUF fixtures ---------------------------------------------------- */
++
++enum {
++    FIXTURE_CAP = 1u << 22,
++    FIXTURE_MAX_KV = 64,
++    FIXTURE_MAX_TENSORS = 32,
++    SIGN_VALUE_COUNT = 5120 + 6144 + 17408,
++};
++
++typedef struct {
++    uint8_t *buf;
++    size_t len;
++    ds4_kv kv[FIXTURE_MAX_KV];
++    uint64_t n_kv;
++    ds4_tensor tensors[FIXTURE_MAX_TENSORS];
++    char names[FIXTURE_MAX_TENSORS][96];
++    uint64_t n_tensors;
++    ds4_model model;
++} fixture;
++
++static void fixture_open(fixture *f) {
++    memset(f, 0, sizeof(*f));
++    f->buf = calloc(1, FIXTURE_CAP);
++    if (!f->buf) fail("out of memory for the fixture");
++}
++
++static void fixture_close(fixture *f) {
++    free(f->buf);
++    f->buf = NULL;
++}
++
++static void *fixture_grow(fixture *f, size_t n) {
++    if (f->len + n > FIXTURE_CAP) fail("fixture metadata buffer overflow");
++    void *p = f->buf + f->len;
++    f->len += n;
++    return p;
++}
++
++static void fixture_kv(fixture *f, const char *key, uint32_t type, size_t value_pos) {
++    if (f->n_kv >= FIXTURE_MAX_KV) fail("too many fixture metadata entries");
++    ds4_kv *kv = &f->kv[f->n_kv++];
++    kv->key = (ds4_str){key, strlen(key)};
++    kv->type = type;
++    kv->value_pos = value_pos;
++}
++
++static void add_u32(fixture *f, const char *key, uint32_t value) {
++    const size_t pos = f->len;
++    fixture_kv(f, key, GGUF_VALUE_UINT32, pos);
++    memcpy(fixture_grow(f, sizeof(value)), &value, sizeof(value));
++}
++
++static void add_f32(fixture *f, const char *key, float value) {
++    const size_t pos = f->len;
++    fixture_kv(f, key, GGUF_VALUE_FLOAT32, pos);
++    memcpy(fixture_grow(f, sizeof(value)), &value, sizeof(value));
++}
++
++static void add_bool(fixture *f, const char *key, bool value) {
++    const size_t pos = f->len;
++    fixture_kv(f, key, GGUF_VALUE_BOOL, pos);
++    const uint8_t byte = value ? 1u : 0u;
++    memcpy(fixture_grow(f, 1), &byte, 1);
++}
++
++static void add_string(fixture *f, const char *key, const char *value) {
++    const size_t pos = f->len;
++    fixture_kv(f, key, GGUF_VALUE_STRING, pos);
++    const uint64_t len = strlen(value);
++    memcpy(fixture_grow(f, sizeof(len)), &len, sizeof(len));
++    memcpy(fixture_grow(f, (size_t)len), value, (size_t)len);
++}
++
++static void add_i32_array(fixture *f, const char *key, const int32_t *values, size_t n) {
++    const size_t pos = f->len;
++    fixture_kv(f, key, GGUF_VALUE_ARRAY, pos);
++    const uint32_t item_type = GGUF_VALUE_INT32;
++    const uint64_t len = n;
++    memcpy(fixture_grow(f, sizeof(item_type)), &item_type, sizeof(item_type));
++    memcpy(fixture_grow(f, sizeof(len)), &len, sizeof(len));
++    if (n > 0) memcpy(fixture_grow(f, n * sizeof(*values)), values, n * sizeof(*values));
++}
++
++static void add_string_array(fixture *f, const char *key, const char *const *values, size_t n) {
++    const size_t pos = f->len;
++    fixture_kv(f, key, GGUF_VALUE_ARRAY, pos);
++    const uint32_t item_type = GGUF_VALUE_STRING;
++    const uint64_t len = n;
++    memcpy(fixture_grow(f, sizeof(item_type)), &item_type, sizeof(item_type));
++    memcpy(fixture_grow(f, sizeof(len)), &len, sizeof(len));
++    for (size_t i = 0; i < n; i++) {
++        const uint64_t slen = strlen(values[i]);
++        memcpy(fixture_grow(f, sizeof(slen)), &slen, sizeof(slen));
++        memcpy(fixture_grow(f, (size_t)slen), values[i], (size_t)slen);
++    }
++}
++
++static void add_tensor_nd(fixture *f, const char *name, uint32_t type, uint32_t ndim,
++                          uint64_t d0, uint64_t d1) {
++    if (f->n_tensors >= FIXTURE_MAX_TENSORS) fail("too many fixture tensors");
++    ds4_tensor *t = &f->tensors[f->n_tensors];
++    char *stored = f->names[f->n_tensors];
++    memset(t, 0, sizeof(*t));
++    snprintf(stored, sizeof(f->names[0]), "%s", name);
++    t->name = (ds4_str){stored, strlen(stored)};
++    t->ndim = ndim;
++    t->dim[0] = d0;
++    if (ndim > 1) t->dim[1] = d1;
++    t->type = type;
++    t->elements = d0 * (ndim > 1 ? d1 : 1u);
++    if (!tensor_nbytes(t->type, t->elements, &t->bytes)) t->bytes = 0;
++    f->n_tensors++;
++}
++
++static void add_tensor(fixture *f, const char *name, uint32_t type, uint64_t d0, uint64_t d1) {
++    add_tensor_nd(f, name, type, 2, d0, d1);
++}
++
++static void add_tensor_1d(fixture *f, const char *name, uint32_t type, uint64_t d0) {
++    add_tensor_nd(f, name, type, 1, d0, 0);
++}
++
++static void fixture_finish(fixture *f) {
++    f->model.map = f->buf;
++    f->model.size = f->len;
++    f->model.kv = f->kv;
++    f->model.n_kv = f->n_kv;
++    f->model.tensors = f->tensors;
++    f->model.n_tensors = f->n_tensors;
++}
++
++typedef struct {
++    bool prism;
++    bool mtp;
++    bool reasoning_effort;
++    uint32_t context_length;
++    uint32_t output_type;
++    bool token_embed_forward;
++    bool empty_sign_widths;
++    bool bad_sign_value;
++    bool tied_output;
++    bool gdn_ungrouped;
++    bool bad_transform;
++    bool omit_version;
++    bool missing_weight_tensor;
++    bool wrong_output_shape;
++    bool missing_mtp_tensor;
++} model_spec;
++
++static model_spec bonsai_spec(void) {
++    model_spec s;
++    memset(&s, 0, sizeof(s));
++    s.prism = true;
++    s.mtp = true;
++    s.reasoning_effort = true;
++    s.context_length = 262144u;
++    s.output_type = DS4_TENSOR_Q2_0;
++    return s;
++}
++
++static void add_mtp_tensors(fixture *f, const model_spec *s) {
++    static const struct {
++        const char *suffix;
++        uint32_t type;
++        uint64_t d0, d1;
++        bool last;
++    } mtp[] = {
++        {"attn_k.weight", DS4_TENSOR_Q4_0, 5120, 1024, false},
++        {"attn_k_norm.weight", DS4_TENSOR_F32, 256, 0, false},
++        {"attn_norm.weight", DS4_TENSOR_F32, 5120, 0, false},
++        {"attn_output.weight", DS4_TENSOR_Q4_0, 6144, 5120, false},
++        {"attn_q.weight", DS4_TENSOR_Q4_0, 5120, 12288, false},
++        {"attn_q_norm.weight", DS4_TENSOR_F32, 256, 0, false},
++        {"attn_v.weight", DS4_TENSOR_Q4_0, 5120, 1024, false},
++        {"ffn_down.weight", DS4_TENSOR_Q4_0, 17408, 5120, false},
++        {"ffn_gate.weight", DS4_TENSOR_Q4_0, 5120, 17408, false},
++        {"ffn_up.weight", DS4_TENSOR_Q4_0, 5120, 17408, false},
++        {"nextn.eh_proj.weight", DS4_TENSOR_Q4_0, 10240, 5120, false},
++        {"nextn.enorm.weight", DS4_TENSOR_F32, 5120, 0, false},
++        {"nextn.hnorm.weight", DS4_TENSOR_F32, 5120, 0, false},
++        {"nextn.shared_head_norm.weight", DS4_TENSOR_F32, 5120, 0, false},
++        {"post_attention_norm.weight", DS4_TENSOR_F32, 5120, 0, true},
++    };
++    for (size_t i = 0; i < sizeof(mtp) / sizeof(mtp[0]); i++) {
++        if (s->missing_mtp_tensor && mtp[i].last) continue;
++        char name[96];
++        snprintf(name, sizeof(name), "blk.64.%s", mtp[i].suffix);
++        if (mtp[i].d1 == 0) {
++            add_tensor_1d(f, name, mtp[i].type, mtp[i].d0);
++        } else {
++            add_tensor(f, name, mtp[i].type, mtp[i].d0, mtp[i].d1);
++        }
++    }
++}
++
++static void build_model(fixture *f, const model_spec *s) {
++    fixture_open(f);
++    add_string(f, "general.architecture", "qwen35");
++    add_u32(f, "qwen35.block_count", s->mtp ? 65u : 64u);
++    add_u32(f, "qwen35.nextn_predict_layers", s->mtp ? 1u : 0u);
++    add_u32(f, "qwen35.embedding_length", 5120u);
++    add_u32(f, "qwen35.feed_forward_length", 17408u);
++    add_u32(f, "qwen35.attention.head_count", 24u);
++    add_u32(f, "qwen35.attention.head_count_kv", 4u);
++    add_u32(f, "qwen35.attention.key_length", 256u);
++    add_u32(f, "qwen35.attention.value_length", 256u);
++    add_u32(f, "qwen35.rope.dimension_count", 64u);
++    add_f32(f, "qwen35.rope.freq_base", 10000000.0f);
++    add_f32(f, "qwen35.attention.layer_norm_rms_epsilon", 1e-6f);
++    add_u32(f, "qwen35.ssm.conv_kernel", 4u);
++    add_u32(f, "qwen35.ssm.state_size", 128u);
++    add_u32(f, "qwen35.ssm.group_count", 16u);
++    add_u32(f, "qwen35.ssm.time_step_rank", 48u);
++    add_u32(f, "qwen35.ssm.inner_size", 6144u);
++    add_u32(f, "qwen35.full_attention_interval", 4u);
++    add_u32(f, "qwen35.context_length", s->context_length);
++    {
++        const int32_t sections[4] = {11, 11, 10, 0};
++        add_i32_array(f, "qwen35.rope.dimension_sections", sections, 4);
++    }
++    add_string(f, "tokenizer.chat_template",
++               s->reasoning_effort ? "{% if reasoning_effort %}xhigh{% endif %}"
++                                   : "{% if tools %}tools{% endif %}");
++
++    const uint32_t embd = 5120u;
++    const uint32_t vocab = 248320u;
++    const uint32_t q_dim = 24u * 256u;
++    const uint32_t kv_dim = 4u * 256u;
++    const uint32_t lin_qkv = 2u * 16u * 128u + 48u * 128u;
++
++    if (s->prism) {
++        add_tensor(f, "token_embd.weight", DS4_TENSOR_Q2_0, embd, vocab);
++        add_tensor(f, "output.weight", s->output_type,
++                   s->wrong_output_shape ? 128u : embd, vocab);
++        add_tensor(f, "blk.0.attn_qkv.weight", DS4_TENSOR_Q2_0, embd, lin_qkv);
++        add_tensor(f, "blk.0.ffn_down.weight", DS4_TENSOR_Q2_0, 17408u, embd);
++        if (s->mtp) add_mtp_tensors(f, s);
++    } else {
++        /* A Qwen3.5 qwen35 checkpoint with no prism metadata, with or
++         * without an MTP block. */
++        add_tensor(f, "token_embd.weight", DS4_TENSOR_Q8_0, embd, vocab);
++        add_tensor(f, "output.weight", DS4_TENSOR_Q8_0, embd, vocab);
++        add_tensor(f, "blk.0.attn_q.weight", DS4_TENSOR_Q8_0, embd, 2u * q_dim);
++        add_tensor(f, "blk.0.attn_k.weight", DS4_TENSOR_Q8_0, embd, kv_dim);
++        if (s->mtp) add_tensor(f, "blk.64.ffn_up.weight", DS4_TENSOR_F32, embd, 5120u);
++    }
++
++    if (s->prism) {
++        if (!s->omit_version) add_u32(f, "prism.hadamard.version", 1u);
++        add_u32(f, "prism.hadamard.block_size", 1024u);
++        add_string(f, "prism.hadamard.transform",
++                   s->bad_transform ? "unnormalized-hadamard"
++                                    : "normalized-sylvester-walsh-hadamard");
++        add_string(f, "prism.hadamard.axis", "input-last-dimension");
++        add_string(f, "prism.hadamard.sign_mode", "explicit");
++        const char *names[5];
++        size_t n_names = 0;
++        names[n_names++] = "output.weight";
++        names[n_names++] = "blk.0.attn_qkv.weight";
++        names[n_names++] = "blk.0.ffn_down.weight";
++        if (s->token_embed_forward) names[n_names++] = "token_embd.weight";
++        if (s->missing_weight_tensor) names[n_names++] = "blk.0.attn_v.weight";
++        add_string_array(f, "prism.hadamard.weight_names", names, n_names);
++        const char *inverse[1] = {"token_embd.weight"};
++        add_string_array(f, "prism.hadamard.inverse_weight_names", inverse,
++                         s->token_embed_forward ? 0u : 1u);
++        if (s->empty_sign_widths) {
++            add_i32_array(f, "prism.hadamard.sign_widths", NULL, 0);
++            add_i32_array(f, "prism.hadamard.sign_values", NULL, 0);
++        } else {
++            const int32_t widths[3] = {5120, 6144, 17408};
++            add_i32_array(f, "prism.hadamard.sign_widths", widths, 3);
++            int32_t *values = malloc(SIGN_VALUE_COUNT * sizeof(int32_t));
++            if (!values) fail("out of memory");
++            for (size_t i = 0; i < SIGN_VALUE_COUNT; i++) values[i] = (i & 1u) ? 1 : -1;
++            if (s->bad_sign_value) values[0] = 3;
++            add_i32_array(f, "prism.hadamard.sign_values", values, SIGN_VALUE_COUNT);
++            free(values);
++        }
++        add_bool(f, "prism.hadamard.gdn_v_grouped", !s->gdn_ungrouped);
++        if (s->tied_output) add_bool(f, "prism.hadamard.tied_output", true);
++    }
++    fixture_finish(f);
++}
++
++static void set_shape(const model_spec *s) {
++    g_ds4_shape = DS4_SHAPE_QWEN35;
++    g_ds4_shape.n_layer = s->mtp ? 65u : 64u;
++    g_ds4_shape.n_nextn_predict = s->mtp ? 1u : 0u;
++    g_ds4_shape.n_embd = 5120u;
++    g_ds4_shape.n_ff_dense = 17408u;
++    g_ds4_shape.n_vocab = 248320u;
++    g_ds4_shape.n_head = 24u;
++    g_ds4_shape.n_head_kv = 4u;
++    g_ds4_shape.n_head_dim = 256u;
++    g_ds4_shape.n_value_dim = 256u;
++    g_ds4_shape.n_rot = 64u;
++    g_ds4_shape.n_lin_head_dim = 128u;
++    g_ds4_shape.n_lin_k_head = 16u;
++    g_ds4_shape.n_lin_v_head = 48u;
++    g_ds4_shape.n_lin_conv = 4u;
++    g_ds4_shape.n_full_attn_interval = 4u;
++}
++
++static void check_variant(const model_spec *s, ds4_variant want, const char *want_error,
++                          const char *what) {
++    fixture f;
++    build_model(&f, s);
++    /* The fingerprint reads the widths and the interval rule the config
++     * validator has already recorded when it calls the detector. */
++    set_shape(s);
++    ds4_variant got = DS4_VARIANT_FLASH;
++    const char *error = NULL;
++    const bool ok = qwen35_detect_variant(&f.model, &got, &error);
++    if (want_error) {
++        if (ok) {
++            fprintf(stderr, "bonsai25 host test: %s was accepted\n", what);
++            exit(1);
++        }
++        if (!error || !strstr(error, want_error)) {
++            fprintf(stderr, "bonsai25 host test: %s reported '%s'\n", what, error ? error : "(null)");
++            exit(1);
++        }
++    } else {
++        if (!ok) {
++            fprintf(stderr, "bonsai25 host test: %s was refused: %s\n", what, error ? error : "(null)");
++            exit(1);
++        }
++        expect(got == want, what);
++    }
++    fixture_close(&f);
++}
++
++static void check_fingerprint(void) {
++    model_spec s = bonsai_spec();
++    check_variant(&s, DS4_VARIANT_BONSAI25, NULL, "Bonsai with an MTP block is detected");
++
++    s.mtp = false;
++    check_variant(&s, DS4_VARIANT_BONSAI25, NULL, "Bonsai without an MTP block is detected");
++
++    s = bonsai_spec();
++    s.prism = false;
++    check_variant(&s, DS4_VARIANT_QWEN35, NULL, "Qwen with an MTP block is not Bonsai");
++    s.mtp = false;
++    check_variant(&s, DS4_VARIANT_QWEN35, NULL, "Qwen without an MTP block is not Bonsai");
++
++    s = bonsai_spec();
++    s.omit_version = true;
++    check_variant(&s, DS4_VARIANT_FLASH, "incomplete", "partial prism metadata is ambiguous");
++
++    s = bonsai_spec();
++    s.bad_transform = true;
++    check_variant(&s, DS4_VARIANT_FLASH, "transform", "an unsupported transform is refused");
++
++    s = bonsai_spec();
++    s.empty_sign_widths = true;
++    check_variant(&s, DS4_VARIANT_FLASH, "sign", "missing signs are refused");
++
++    s = bonsai_spec();
++    s.bad_sign_value = true;
++    check_variant(&s, DS4_VARIANT_FLASH, "sign", "a sign value outside +1/-1 is refused");
++
++    s = bonsai_spec();
++    s.token_embed_forward = true;
++    check_variant(&s, DS4_VARIANT_FLASH, "inverse", "an embedding on the forward path is refused");
++
++    s = bonsai_spec();
++    s.tied_output = true;
++    check_variant(&s, DS4_VARIANT_FLASH, "tied", "a tied Hadamard output is refused");
++
++    s = bonsai_spec();
++    s.gdn_ungrouped = true;
++    check_variant(&s, DS4_VARIANT_FLASH, "gdn_v_grouped", "an ungrouped GDN layout is refused");
++
++    s = bonsai_spec();
++    s.missing_weight_tensor = true;
++    check_variant(&s, DS4_VARIANT_FLASH, "missing", "a weight name without a tensor is refused");
++
++    s = bonsai_spec();
++    s.wrong_output_shape = true;
++    check_variant(&s, DS4_VARIANT_FLASH, "shape", "a required tensor with the wrong shape is refused");
++
++    s = bonsai_spec();
++    s.output_type = DS4_TENSOR_PQ2_0;
++    check_variant(&s, DS4_VARIANT_FLASH, "PQ2_0", "the Metal packing is refused in Stage 0");
++
++    s = bonsai_spec();
++    s.output_type = DS4_TENSOR_PTQ1_0;
++    check_variant(&s, DS4_VARIANT_FLASH, "PTQ1_0", "the CUDA packing is refused in Stage 0");
++
++    s = bonsai_spec();
++    s.missing_mtp_tensor = true;
++    check_variant(&s, DS4_VARIANT_FLASH, "MTP", "an MTP block with a missing tensor is refused");
++}
++
++/* The Q2_0 loader-reported context limit must be the GGUF value, never a
++ * lower clamp. Tasks 3 and 4 extend this to the default packings by calling
++ * the same helper with their inventory's context_length. */
++static void check_context_limit(const model_spec *s, uint32_t expected, const char *what) {
++    fixture f;
++    build_model(&f, s);
++    config_validate_qwen35_model(&f.model);
++    expect(ds4_engine_model_variant(NULL) == DS4_VARIANT_BONSAI25, "config validation records the Bonsai variant");
++    expect(g_qwen4_native_ctx == expected, what);
++    fixture_close(&f);
++}
++
++static void check_context_limits(void) {
++    model_spec s = bonsai_spec();
++    check_context_limit(&s, 262144u, "the Q2_0 context limit is the GGUF 262144");
++    s.context_length = 32768u;
++    check_context_limit(&s, 32768u, "a smaller GGUF context is reported unchanged");
++}
++
++static void check_reasoning_effort_required(void) {
++    model_spec s = bonsai_spec();
++    s.reasoning_effort = false;
++    fixture f;
++    build_model(&f, &s);
++
++    int fds[2];
++    expect(pipe(fds) == 0, "pipe for the failing-validation probe");
++    const pid_t pid = fork();
++    expect(pid >= 0, "fork for the failing-validation probe");
++    if (pid == 0) {
++        close(fds[0]);
++        dup2(fds[1], STDERR_FILENO);
++        close(fds[1]);
++        config_validate_qwen35_model(&f.model);
++        _exit(0);
++    }
++    close(fds[1]);
++    char log[512];
++    size_t used = 0;
++    for (;;) {
++        const ssize_t n = read(fds[0], log + used, sizeof(log) - 1 - used);
++        if (n <= 0) break;
++        used += (size_t)n;
++        if (used >= sizeof(log) - 1) break;
++    }
++    log[used] = '\0';
++    close(fds[0]);
++    int status = 0;
++    expect(waitpid(pid, &status, 0) == pid, "wait for the failing-validation probe");
++    expect(WIFEXITED(status) && WEXITSTATUS(status) != 0,
++           "Bonsai without reasoning_effort fails model validation");
++    expect(strstr(log, "reasoning_effort") != NULL, "the failure names reasoning_effort");
++    fixture_close(&f);
++}
++
++/* ---- native sampling and reasoning-effort ABIs ------------------------ */
++
++static void check_sampling_defaults(void) {
++    float temperature = -1.0f, top_p = -1.0f, min_p = -1.0f;
++    int top_k = -1;
++
++    g_ds4_shape = DS4_SHAPE_QWEN35;
++    g_ds4_shape.variant = DS4_VARIANT_QWEN35;
++    ds4_engine_sampling_defaults(NULL, &temperature, &top_k, &top_p, &min_p);
++    expect(temperature == 0.6f && top_k == 20 && top_p == 0.95f && min_p == 0.0f,
++           "Qwen qwen35 sampling defaults are unchanged");
++
++    g_ds4_shape.variant = DS4_VARIANT_BONSAI25;
++    ds4_engine_sampling_defaults(NULL, &temperature, &top_k, &top_p, &min_p);
++    expect(temperature == 1.0f && top_k == 20 && top_p == 0.95f && min_p == 0.0f,
++           "Bonsai thinking defaults are 1.0/0.95/20/0");
++
++    g_ds4_shape = DS4_SHAPE_QWEN4_MINI;
++    ds4_engine_sampling_defaults(NULL, &temperature, &top_k, &top_p, &min_p);
++    expect(temperature == 0.6f && top_k == 20 && top_p == 0.95f && min_p == 0.0f,
++           "Qwen3.8 sampling defaults are unchanged");
++
++    g_ds4_shape = DS4_SHAPE_FLASH;
++    ds4_engine_sampling_defaults(NULL, &temperature, &top_k, &top_p, &min_p);
++    expect(temperature == DS4_DEFAULT_TEMPERATURE && top_k == 0 &&
++               top_p == DS4_DEFAULT_TOP_P && min_p == DS4_DEFAULT_MIN_P,
++           "the generic sampling defaults are unchanged");
++
++    expect(ds4_engine_model_variant(NULL) == DS4_VARIANT_FLASH, "the variant ABI follows the loaded shape");
++}
++
++static void check_reasoning_effort(void) {
++    static const char *const xhigh =
++        "Reasoning effort is set to xhigh. Please think carefully through the task, "
++        "validate key assumptions, consider plausible alternatives, and prioritize "
++        "correctness, consistency, and clarity in the final answer.";
++    g_ds4_qwen_reasoning_effort = true;
++    expect(ds4_engine_has_reasoning_effort(NULL), "template support is reported");
++    const char *high = ds4_qwen4_reasoning_effort_text(DS4_THINK_HIGH);
++    expect(high != NULL && strcmp(high, xhigh) == 0, "ThinkMode.HIGH renders the xhigh instruction");
++    /* Medium renders no extra text, which is the template's valid medium
++     * form. It is not the same thing as missing support. */
++    expect(ds4_qwen4_reasoning_effort_text(DS4_THINK_MEDIUM) == NULL,
++           "ThinkMode.MEDIUM adds no text");
++
++    g_ds4_qwen_reasoning_effort = false;
++    expect(!ds4_engine_has_reasoning_effort(NULL), "missing template support is reported");
++    expect(ds4_qwen4_reasoning_effort_text(DS4_THINK_HIGH) == NULL,
++           "an unsupported template renders no instruction");
++    g_ds4_qwen_reasoning_effort = true;
++}
++
++/* The inventoried Q2_0 pack is 7.9 GiB, so the live Stage 0 check is opt-in.
++ * It runs the real loader and config validator against the artifact whose
++ * metadata tests/e2e/bonsai25/reference.json records. */
++static void check_live_stage0(void) {
++    const char *path = getenv("DS4_BONSAI25_Q2_0_GGUF");
++    if (!path || !path[0]) {
++        printf("bonsai25 host test: no DS4_BONSAI25_Q2_0_GGUF, skipping the live Stage 0 check\n");
++        return;
++    }
++    ds4_model model;
++    model_open(&model, path, false, false);
++    config_validate_qwen35_model(&model);
++    expect(ds4_engine_model_variant(NULL) == DS4_VARIANT_BONSAI25,
++           "the live Q2_0 pack is detected as Bonsai");
++    expect(g_qwen4_native_ctx == 262144u, "the live Q2_0 context limit matches the inventory");
++    expect(ds4_engine_has_reasoning_effort(NULL), "the live Q2_0 template exposes reasoning_effort");
++    expect(ds4_qwen4_reasoning_effort_text(DS4_THINK_MEDIUM) == NULL,
++           "the live template's medium form adds no text");
++    model_close(&model);
++    printf("bonsai25 host test: live Q2_0 Stage 0 check passed\n");
++}
++
++int main(void) {
++    check_fwht();
++    check_signs();
++    check_tiny_graphs();
++    check_q2_0_layout();
++    check_fingerprint();
++    check_context_limits();
++    check_reasoning_effort_required();
++    check_sampling_defaults();
++    check_reasoning_effort();
++    check_live_stage0();
++    printf("all Bonsai 2.5 host tests passed\n");
++    return 0;
++}
+\ No newline at end of file
+diff --git a/tests/test_qwen35_host.c b/tests/test_qwen35_host.c
+index df407c1b..d19487f7 100644
+--- a/tests/test_qwen35_host.c
++++ b/tests/test_qwen35_host.c
+@@ -129,6 +129,18 @@ int main(void) {
+     g_beta[0].type = DS4_TENSOR_F32;
+     expect(qwen35_graph_weights_supported(&w), "matching alpha/beta types accepted");
+ 
++/* The Stage 0 packings stay out of the Qwen dense set until a backend owns
++ * them: Q2_0 is the correctness scaffold and PQ2_0/PTQ1_0 are the product
++ * packings. Each must be an explicit unsupported-type error, never a silent
++ * fallback to the Qwen kernels. */
++    g_dense[0][11].type = DS4_TENSOR_Q2_0;
++    expect(!qwen35_graph_weights_supported(&w), "Q2_0 refused by the Qwen gate");
++    g_dense[0][11].type = DS4_TENSOR_PQ2_0;
++    expect(!qwen35_graph_weights_supported(&w), "PQ2_0 refused by the Qwen gate");
++    g_dense[0][11].type = DS4_TENSOR_PTQ1_0;
++    expect(!qwen35_graph_weights_supported(&w), "PTQ1_0 refused by the Qwen gate");
++    g_dense[0][11].type = DS4_TENSOR_F32;
++
+ #if defined(__APPLE__)
+     /* The verify and DFlash helpers are Apple-only by design: on a CUDA build
+      * this binary links only because no neutral function calls them. */
+diff --git a/tests/test_qwen35_oracle.c b/tests/test_qwen35_oracle.c
+index eef9bdfd..99002005 100644
+--- a/tests/test_qwen35_oracle.c
++++ b/tests/test_qwen35_oracle.c
+@@ -22,6 +22,7 @@
+ #include <string.h>
+ 
+ #include "../ds4.c"
++#include "bonsai25_test.h"
+ 
+ enum { TEST_N_LAYER = 2, TEST_TOKEN = 7 };
+ 
+@@ -487,7 +488,107 @@ static int check_batch_serial(void) {
+     return 0;
+ }
+ 
++/* ---- Bonsai 2.5 tiny graph (host) ------------------------------------- */
++
++/* The Bonsai stage has no device operators yet, so its rows are the folded
++ * weight contract itself: out = W_f * (H (D x)) for a forward transform and
++ * W_f * (D (H x)) for the latent embedding lookup. Both rows are computed
++ * twice, once through the independent references (butterfly plus signs) and
++ * once through an explicitly built normalized Hadamard matrix, so a
++ * butterfly or sign-order mistake cannot agree with itself.
++ *
++ * Block 1024 is the inventoried `prism.hadamard.block_size`. The sign vector
++ * here is a deterministic test vector; the model's table is metadata in the
++ * GGUF, not in this source. */
++
++enum { BONSAI_TINY_BLOCK = 1024, BONSAI_TINY_ROWS = 2 };
++
++static void bonsai_tiny_fill(double *v, size_t n, uint32_t seed) {
++    for (size_t i = 0; i < n; i++) {
++        seed = seed * 1664525u + 1013904223u;
++        v[i] = (double)(seed >> 8) / (double)(1u << 24) - 0.5;
++    }
++}
++
++static double bonsai_tiny_delta(const double *a, const double *b, size_t n) {
++    double worst = 0;
++    for (size_t i = 0; i < n; i++) {
++        const double d = fabs(a[i] - b[i]);
++        if (d > worst) worst = d;
++    }
++    return worst;
++}
++
++static int check_bonsai25_tiny_graph(void) {
++    const size_t cols = BONSAI_TINY_BLOCK, rows = BONSAI_TINY_ROWS;
++    double *w = malloc(rows * cols * sizeof(double));
++    double *x = malloc(2u * cols * sizeof(double));
++    double *ref = malloc(2u * rows * sizeof(double));
++    double *matrix = malloc(2u * rows * sizeof(double));
++    uint8_t *signs = malloc(cols);
++    uint8_t *flipped = malloc(cols);
++    if (!w || !x || !ref || !matrix || !signs || !flipped) {
++        fprintf(stderr, "qwen35 graph test: out of memory for the Bonsai rows\n");
++        return 1;
++    }
++    bonsai_tiny_fill(w, rows * cols, 0x51ed270bu);
++    bonsai_tiny_fill(x, 2u * cols, 0x9e3779b9u);
++    for (size_t i = 0; i < cols; i++) {
++        signs[i] = (uint8_t)(((i * 2654435761u) >> 7) & 1u);
++        flipped[i] = signs[i] ^ 1u;
++    }
++
++    for (size_t tokens = 1; tokens <= 2; tokens++) {
++        for (int inverse = 0; inverse <= 1; inverse++) {
++            bonsai25_tiny_graph_ref(w, rows, cols, signs, x, tokens, inverse != 0, ref);
++            bonsai25_tiny_graph_matrix(w, rows, cols, signs, x, tokens, inverse != 0, matrix);
++            const double delta = bonsai_tiny_delta(ref, matrix, tokens * rows);
++            printf("bonsai25 graph (%zu token%s, %s): max |butterfly - matrix| = %.3e\n",
++                   tokens, tokens == 1 ? "" : "s", inverse ? "inverse" : "forward", delta);
++            if (!(delta < 1e-12)) {
++                fprintf(stderr, "qwen35 graph test: the Bonsai %s row disagrees with the matrix\n",
++                        inverse ? "inverse" : "forward");
++                return 1;
++            }
++        }
++    }
++
++    /* Fault injection: a wrong sign table and the inverse composition where
++     * the graph expects the forward one must both fail the comparison. H is
++     * symmetric, so the direction error lives in the sign/transform order. */
++    bonsai25_tiny_graph_ref(w, rows, cols, flipped, x, 1u, false, ref);
++    bonsai25_tiny_graph_matrix(w, rows, cols, signs, x, 1u, false, matrix);
++    const double wrong_sign = bonsai_tiny_delta(ref, matrix, rows);
++    bonsai25_tiny_graph_ref(w, rows, cols, signs, x, 1u, true, ref);
++    bonsai25_tiny_graph_matrix(w, rows, cols, signs, x, 1u, false, matrix);
++    const double wrong_direction = bonsai_tiny_delta(ref, matrix, rows);
++    printf("bonsai25 graph fault injections: wrong sign %.3e, wrong direction %.3e\n",
++           wrong_sign, wrong_direction);
++    if (!(wrong_sign > 1e-3) || !(wrong_direction > 1e-3)) {
++        fprintf(stderr, "qwen35 graph test: a Bonsai fault injection did not change the rows\n");
++        return 1;
++    }
++
++    free(w);
++    free(x);
++    free(ref);
++    free(matrix);
++    free(signs);
++    free(flipped);
++    return 0;
++}
++
+ int main(void) {
++    /* Host rows run first: they need no device and keep the folded weight
++     * contract covered on a machine whose driver cannot initialize. */
++    if (check_bonsai25_tiny_graph() != 0) return 1;
++    {
++        const char *host_only = getenv("DS4_QWEN35_ORACLE_HOST_ONLY");
++        if (host_only && host_only[0] == '1') {
++            printf("qwen35 graph test: host-only run, no device checks\n");
++            return 0;
++        }
++    }
+     if (ds4_gpu_init() == 0) {
+         printf("qwen35 graph test: no CUDA device, skipping\n");
+         return 0;
