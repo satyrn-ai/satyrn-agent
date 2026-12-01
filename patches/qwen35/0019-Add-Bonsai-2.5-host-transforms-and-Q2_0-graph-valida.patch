@@ -1,4 +1,4 @@
-From ba55017e61aab7e72e619f48184450e454ba165c Mon Sep 17 00:00:00 2001
+From 013d6c7cc4ce5dfffe33da7f47889a144f9d8a2b Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Roch=C3=A9=20Compaan?= <roche@upfrontsoftware.co.za>
 Date: Tue, 1 Dec 2026 19:13:43 +0200
 Subject: [PATCH 19/19] Add Bonsai 2.5 host transforms and Q2_0 graph
@@ -10,40 +10,51 @@ table, stored as Q2_0. The family stays DS4_MODEL_FAMILY_QWEN4_EXP so the
 dense session path and kernels still dispatch; a new DS4_VARIANT_BONSAI25 is
 the discriminator.
 
-The Stage 0 fingerprint reads `prism.hadamard` and the folded tensors it names:
-version, transform, axis, explicit sign mode, grouped GDN, the inverse
-token_embd table, sign widths/values, and the Q2_0 layout of every named
-weight. A Qwen3.5 pack (with or without an MTP block) carries no such keys and
-stays QWEN35. Some keys without the version, a tied output, a forward
-token_embd, a wrong transform or shape, or a PQ2_0/PTQ1_0 tensor are explicit
-load errors instead of a Qwen fallback. Bonsai without reasoning_effort in its
-chat template fails validation, and its thinking defaults are 1.0/0.95/20/0
-while Qwen keeps 0.6/0.95/20/0.
+The Stage 0 fingerprint enforces the reviewed 27B Q2_0 contract rather than
+any well-formed Hadamard metadata: version 1, block 1024, the exact sign
+widths [5120,6144,17408], and the canonical sign-table digest
+939b15735899a3cd7f34fcf0dd80930b636c6c8b2ff99276c0290a8fe67fa645
+recomputed from the compact JSON sign list. `tied_output` may be absent (the
+pinned artifact omits it and the contract derives false) but a present value
+must be boolean false. token_embd must be inverse, and output.weight,
+blk.0.attn_qkv.weight and blk.0.ffn_down.weight must be listed as forward
+weights. A Qwen3.5 pack (with or without an MTP block) carries no such keys
+and stays QWEN35; partial metadata, a wrong transform, shape or direction, or
+a PQ2_0/PTQ1_0 tensor are explicit load errors instead of a Qwen fallback.
+Bonsai without reasoning_effort in its chat template fails validation, and
+its thinking defaults are 1.0/0.95/20/0 while Qwen keeps 0.6/0.95/20/0.
 
-Q2_0 layout validation is pure: it refuses unsupported types, unaligned or
+The shared `ds4_sha256` helper moves into ds4_image.h so the fingerprint can
+recompute that digest without a duplicate implementation. Q2_0 layout
+validation stays generic and pure: it refuses unsupported types, unaligned or
 empty rows, element/row/stride overflow, tensors above the allocation cap, and
 short buffers, and publishes no size on refusal. The tests cover the FWHT at
 2/4/8/16, block 0 and 3 rejection, norm preservation, inverse round-trip,
 sign involution, one- and two-token tiny-graph rows against an independently
 built Hadamard matrix, wrong-sign and wrong-direction fault injections, the
-fingerprint matrix, context-limit propagation, and the ABI consumers. The
-oracle keeps its patch-0013 device cases and gains the inventoried block-1024
-Bonsai rows; a host-only switch lets those run on a host whose driver cannot
-initialize.
+fingerprint matrix (including one refusal per omitted/mutated contract element
+and an accepted absent digest/tied_output default), context-limit propagation,
+and the ABI consumers. The oracle keeps its patch-0013 device cases and gains
+the inventoried block-1024 Bonsai rows; a host-only switch lets those run on a
+host whose driver cannot initialize.
 
 Upstream: not offered, fork only
 Retire-when: upstream supports Bonsai 2.5 folded Q2_0 weights
 Carried-commits: none (authored here)
 ---
  Makefile                   |  17 +-
- ds4.c                      | 531 ++++++++++++++++++++++++-
+ ds4.c                      | 589 +++++++++++++++++++++++-
  ds4.h                      |  27 ++
- tests/bonsai25_test.c      | 124 ++++++
+ ds4_image.c                |  13 +-
+ ds4_image.h                |  13 +
+ tests/bonsai25_signs.h     | 124 +++++
+ tests/bonsai25_test.c      | 124 +++++
  tests/bonsai25_test.h      |  41 ++
- tests/test_bonsai25_host.c | 788 +++++++++++++++++++++++++++++++++++++
+ tests/test_bonsai25_host.c | 916 +++++++++++++++++++++++++++++++++++++
  tests/test_qwen35_host.c   |  12 +
- tests/test_qwen35_oracle.c | 101 +++++
- 8 files changed, 1625 insertions(+), 16 deletions(-)
+ tests/test_qwen35_oracle.c | 101 ++++
+ 11 files changed, 1951 insertions(+), 26 deletions(-)
+ create mode 100644 tests/bonsai25_signs.h
  create mode 100644 tests/bonsai25_test.c
  create mode 100644 tests/bonsai25_test.h
  create mode 100644 tests/test_bonsai25_host.c
@@ -86,7 +97,7 @@ index a351563d..1acad648 100644
  	$(CC) $(CFLAGS) -c -o $@ ds4.c
  
 diff --git a/ds4.c b/ds4.c
-index ea51bd36..9d72794c 100644
+index ea51bd36..ea84b49d 100644
 --- a/ds4.c
 +++ b/ds4.c
 @@ -529,19 +529,6 @@ typedef enum {
@@ -146,7 +157,7 @@ index ea51bd36..9d72794c 100644
  };
  
  typedef struct {
-@@ -7396,6 +7397,474 @@ static void config_validate_qwen4_model(const ds4_model *m) {
+@@ -7396,6 +7397,532 @@ static void config_validate_qwen4_model(const ds4_model *m) {
      }
  }
  
@@ -177,6 +188,12 @@ index ea51bd36..9d72794c 100644
 + * weight; cap the allocation a caller may derive from a layout. */
 +#define BONSAI25_MAX_TENSOR_BYTES ((uint64_t)2 << 30)
 +#define BONSAI25_MAX_SIGN_ENTRIES ((uint64_t)1 << 20)
++/* The reviewed 27B Q2_0 contract: one transform width and one sign table.
++ * bonsai25_q2_0_layout() stays generic for the later packing tasks. */
++#define BONSAI25_HADAMARD_BLOCK_SIZE 1024u
++#define BONSAI25_SIGN_TABLE_SHA256 \
++    "939b15735899a3cd7f34fcf0dd80930b636c6c8b2ff99276c0290a8fe67fa645"
++static const int32_t bonsai25_sign_widths[3] = {5120, 6144, 17408};
 +
 +typedef struct {
 +    uint64_t rows;
@@ -300,9 +317,10 @@ index ea51bd36..9d72794c 100644
 +    return true;
 +}
 +
-+/* Check the `prism.hadamard` metadata that every Bonsai packing carries.
-+ * Version 1 is the untied, explicitly signed form; the tied version 2 head
-+ * belongs to a later packing and is refused here rather than guessed. */
++/* Check the 27B Q2_0 `prism.hadamard` metadata against the reviewed Task 1
++ * contract: version 1, block 1024, the exact sign widths and a canonical sign
++ * digest. The tied version 2 head belongs to a later packing and is refused
++ * here rather than guessed. */
 +static bool bonsai25_validate_hadamard(const ds4_model *m, bonsai25_hadamard *out,
 +                                       const char **error) {
 +    memset(out, 0, sizeof(*out));
@@ -317,9 +335,12 @@ index ea51bd36..9d72794c 100644
 +        return false;
 +    }
 +    uint32_t block_size = 0;
-+    if (!model_get_u32(m, "prism.hadamard.block_size", &block_size) ||
-+        !bonsai25_fwht_block_supported(block_size)) {
-+        *error = "prism.hadamard.block_size is missing or is not a supported Hadamard width";
++    if (!model_get_u32(m, "prism.hadamard.block_size", &block_size)) {
++        *error = "prism.hadamard.block_size is missing";
++        return false;
++    }
++    if (block_size != BONSAI25_HADAMARD_BLOCK_SIZE) {
++        *error = "prism.hadamard.block_size must be the inventoried 1024";
 +        return false;
 +    }
 +    ds4_str text;
@@ -343,10 +364,15 @@ index ea51bd36..9d72794c 100644
 +        *error = "prism.hadamard.gdn_v_grouped must be true for the Bonsai GDN layout";
 +        return false;
 +    }
-+    bool tied_output = false;
-+    if (model_get_bool(m, "prism.hadamard.tied_output", &tied_output) && tied_output) {
-+        *error = "a tied Hadamard output is not supported by the Q2_0 Bonsai variant";
-+        return false;
++    /* The reviewed contract is an untied, explicitly signed output. The
++     * pinned Q2_0 artifact omits the key, so absence means the derived
++     * `false`; a present key must be a boolean false. */
++    if (model_find_kv(m, "prism.hadamard.tied_output")) {
++        bool tied_output = false;
++        if (!model_get_bool(m, "prism.hadamard.tied_output", &tied_output) || tied_output) {
++            *error = "prism.hadamard.tied_output must be a boolean false when present";
++            return false;
++        }
 +    }
 +
 +    ds4_array_ref names;
@@ -379,8 +405,8 @@ index ea51bd36..9d72794c 100644
 +
 +    ds4_array_ref widths_ref;
 +    if (!bonsai25_i32_array(m, "prism.hadamard.sign_widths", &widths_ref, error)) return false;
-+    if (widths_ref.len == 0 || widths_ref.len > 8) {
-+        *error = "prism.hadamard.sign_widths is empty or longer than the supported table";
++    if (widths_ref.len != 3) {
++        *error = "prism.hadamard.sign_widths is not the inventoried [5120,6144,17408]";
 +        return false;
 +    }
 +    ds4_array_ref values_ref;
@@ -390,7 +416,6 @@ index ea51bd36..9d72794c 100644
 +        return false;
 +    }
 +    ds4_cursor wc = cursor_at(m, widths_ref.data_pos);
-+    uint64_t widths[8] = {0};
 +    uint64_t total = 0;
 +    for (uint64_t i = 0; i < widths_ref.len; i++) {
 +        int32_t width = 0;
@@ -398,32 +423,57 @@ index ea51bd36..9d72794c 100644
 +            *error = "prism.hadamard.sign_widths is malformed";
 +            return false;
 +        }
-+        if (width <= 0 || (uint32_t)width % block_size != 0) {
-+            *error = "prism.hadamard sign width is not a positive multiple of the block size";
++        if (width != bonsai25_sign_widths[i]) {
++            *error = "prism.hadamard.sign_widths is not the inventoried [5120,6144,17408]";
 +            return false;
 +        }
-+        for (uint64_t j = 0; j < i; j++) {
-+            if (widths[j] == (uint64_t)width) {
-+                *error = "duplicate prism.hadamard sign width";
-+                return false;
-+            }
-+        }
-+        widths[i] = (uint64_t)width;
-+        if (total > UINT64_MAX - widths[i]) {
-+            *error = "prism.hadamard sign width total overflows";
-+            return false;
-+        }
-+        total += widths[i];
++        total += (uint64_t)width;
 +    }
 +    if (total != values_ref.len) {
 +        *error = "prism.hadamard sign_values length does not match the sign widths";
 +        return false;
 +    }
++    /* Task 1's reviewed digest is SHA-256 over the compact JSON integer list
++     * ("[-1,1,...]", no spaces). Recompute the same bytes so a mutated table,
++     * a different order or a different width set cannot pass as Bonsai. */
++    ds4_sha256 sha;
++    ds4_sha256_init(&sha);
++    ds4_sha256_update(&sha, "[", 1);
 +    ds4_cursor vc = cursor_at(m, values_ref.data_pos);
 +    for (uint64_t i = 0; i < values_ref.len; i++) {
 +        int32_t value = 0;
 +        if (!bonsai25_read_i32(&vc, values_ref.type, &value) || (value != 1 && value != -1)) {
 +            *error = "prism.hadamard sign values must be +1 or -1";
++            return false;
++        }
++        static const char comma[] = ",";
++        static const char plus_one[] = "1";
++        static const char minus_one[] = "-1";
++        if (i > 0) ds4_sha256_update(&sha, comma, 1);
++        ds4_sha256_update(&sha, value < 0 ? minus_one : plus_one, value < 0 ? 2u : 1u);
++    }
++    ds4_sha256_update(&sha, "]", 1);
++    uint8_t digest[32];
++    ds4_sha256_final(&sha, digest);
++    static const char hex_digits[] = "0123456789abcdef";
++    char hex[65];
++    for (size_t i = 0; i < sizeof(digest); i++) {
++        hex[2u * i] = hex_digits[digest[i] >> 4];
++        hex[2u * i + 1u] = hex_digits[digest[i] & 0x0fu];
++    }
++    hex[64] = '\0';
++    /* Task 1 derives the digest rather than serializing it, so always compare
++     * the recomputed value with the reviewed constant. A GGUF that also
++     * carries the key must agree with it. */
++    if (memcmp(hex, BONSAI25_SIGN_TABLE_SHA256, 64) != 0) {
++        *error = "prism.hadamard.sign_values do not match the inventoried sign table";
++        return false;
++    }
++    if (model_find_kv(m, "prism.hadamard.sign_table_sha256")) {
++        ds4_str digest_text;
++        if (!model_get_string(m, "prism.hadamard.sign_table_sha256", &digest_text) ||
++            digest_text.len != 64 || memcmp(digest_text.ptr, hex, 64) != 0) {
++            *error = "prism.hadamard.sign_table_sha256 does not match the canonical sign table";
 +            return false;
 +        }
 +    }
@@ -565,6 +615,9 @@ index ea51bd36..9d72794c 100644
 +    if (!bonsai25_string_array(m, "prism.hadamard.weight_names", &names, error)) return false;
 +    ds4_cursor nc = cursor_at(m, names.data_pos);
 +    bool token_embd_forward = false;
++    bool output_forward = false;
++    bool qkv_forward = false;
++    bool ffn_down_forward = false;
 +    for (uint64_t i = 0; i < names.len; i++) {
 +        ds4_str name;
 +        if (!cursor_string(&nc, &name)) {
@@ -578,9 +631,25 @@ index ea51bd36..9d72794c 100644
 +        }
 +        if (!bonsai25_require_q2_0(t, hadamard.block_size, error)) return false;
 +        if (ds4_streq(name, "token_embd.weight")) token_embd_forward = true;
++        if (ds4_streq(name, "output.weight")) output_forward = true;
++        if (ds4_streq(name, "blk.0.attn_qkv.weight")) qkv_forward = true;
++        if (ds4_streq(name, "blk.0.ffn_down.weight")) ffn_down_forward = true;
 +    }
 +    if (token_embd_forward) {
 +        *error = "prism.hadamard lists token_embd.weight as a forward weight; it must be inverse";
++        return false;
++    }
++    /* Required tensors must carry the forward transform, not merely exist. */
++    if (!output_forward) {
++        *error = "prism.hadamard.weight_names must list output.weight as a forward weight";
++        return false;
++    }
++    if (!qkv_forward) {
++        *error = "prism.hadamard.weight_names must list blk.0.attn_qkv.weight as a forward weight";
++        return false;
++    }
++    if (!ffn_down_forward) {
++        *error = "prism.hadamard.weight_names must list blk.0.ffn_down.weight as a forward weight";
 +        return false;
 +    }
 +
@@ -621,7 +690,7 @@ index ea51bd36..9d72794c 100644
  /* qwen35 widths are read from the GGUF instead of fixed profiles, so one
   * validator serves the 9B and 27B checkpoints.  The checks are the limits of
   * the Qwen Metal kernels the graph reuses. */
-@@ -7458,6 +7927,19 @@ static void config_validate_qwen35_model(const ds4_model *m) {
+@@ -7458,6 +7985,19 @@ static void config_validate_qwen35_model(const ds4_model *m) {
          exit(1);
      }
  
@@ -641,7 +710,7 @@ index ea51bd36..9d72794c 100644
      /* Text positions carry one value in every (t, h, w) lane, so any
       * sections that cover all rotary pairs give plain NeoX rope. */
      {
-@@ -7500,6 +7982,9 @@ static void config_validate_qwen35_model(const ds4_model *m) {
+@@ -7500,6 +8040,9 @@ static void config_validate_qwen35_model(const ds4_model *m) {
      ds4_str tmpl = {0};
      g_ds4_qwen_reasoning_effort = model_get_string(m, "tokenizer.chat_template", &tmpl) &&
                                    ds4_str_contains(tmpl, "reasoning_effort");
@@ -651,7 +720,7 @@ index ea51bd36..9d72794c 100644
      qwen4_rope_configure((uint32_t)(n_ctx > UINT32_MAX ? UINT32_MAX : n_ctx));
  }
  
-@@ -75171,6 +75656,16 @@ int ds4_engine_model_id(ds4_engine *e) {
+@@ -75171,6 +75714,16 @@ int ds4_engine_model_id(ds4_engine *e) {
      return (int)DS4_MODEL_VARIANT;
  }
  
@@ -668,7 +737,7 @@ index ea51bd36..9d72794c 100644
  bool ds4_engine_is_glm53(ds4_engine *e) {
      (void)e;
      return ds4_model_is_glm53();
-@@ -75195,6 +75690,14 @@ void ds4_engine_sampling_defaults(ds4_engine *e, float *temperature,
+@@ -75195,6 +75748,14 @@ void ds4_engine_sampling_defaults(ds4_engine *e, float *temperature,
      if (ds4_engine_is_glm_dsa(e)) {
          *top_p = 0.95f;
          *min_p = 0.0f;
@@ -728,6 +797,205 @@ index abe42357..3e929a3c 100644
  bool ds4_engine_is_glm_dsa(ds4_engine *e);
  bool ds4_engine_is_glm53(ds4_engine *e);
  bool ds4_engine_is_qwen4(ds4_engine *e);
+diff --git a/ds4_image.c b/ds4_image.c
+index c3ed3300..09ebd1af 100644
+--- a/ds4_image.c
++++ b/ds4_image.c
+@@ -12,13 +12,6 @@
+ #include "third_party/iris/jpeg.h"
+ #include "third_party/iris/png.h"
+ 
+-typedef struct {
+-    uint32_t state[8];
+-    uint64_t bytes;
+-    uint8_t block[64];
+-    size_t used;
+-} ds4_sha256;
+-
+ static const uint32_t ds4_sha256_k[64] = {
+     0x428a2f98u, 0x71374491u, 0xb5c0fbcfu, 0xe9b5dba5u,
+     0x3956c25bu, 0x59f111f1u, 0x923f82a4u, 0xab1c5ed5u,
+@@ -78,7 +71,7 @@ static void ds4_sha256_block(ds4_sha256 *sha, const uint8_t block[64]) {
+     sha->state[6] += g; sha->state[7] += h;
+ }
+ 
+-static void ds4_sha256_init(ds4_sha256 *sha) {
++void ds4_sha256_init(ds4_sha256 *sha) {
+     static const uint32_t initial[8] = {
+         0x6a09e667u, 0xbb67ae85u, 0x3c6ef372u, 0xa54ff53au,
+         0x510e527fu, 0x9b05688cu, 0x1f83d9abu, 0x5be0cd19u,
+@@ -88,7 +81,7 @@ static void ds4_sha256_init(ds4_sha256 *sha) {
+     sha->used = 0;
+ }
+ 
+-static void ds4_sha256_update(ds4_sha256 *sha, const void *data, size_t len) {
++void ds4_sha256_update(ds4_sha256 *sha, const void *data, size_t len) {
+     const uint8_t *p = data;
+     sha->bytes += len;
+     while (len) {
+@@ -105,7 +98,7 @@ static void ds4_sha256_update(ds4_sha256 *sha, const void *data, size_t len) {
+     }
+ }
+ 
+-static void ds4_sha256_final(ds4_sha256 *sha, uint8_t out[32]) {
++void ds4_sha256_final(ds4_sha256 *sha, uint8_t out[32]) {
+     uint64_t bits = sha->bytes * 8u;
+     sha->block[sha->used++] = 0x80;
+     if (sha->used > 56) {
+diff --git a/ds4_image.h b/ds4_image.h
+index 02641790..ee49633b 100644
+--- a/ds4_image.h
++++ b/ds4_image.h
+@@ -8,6 +8,19 @@
+ extern "C" {
+ #endif
+ 
++/* Incremental SHA-256, shared by the image fingerprint and by metadata
++ * fingerprints that must recompute a canonical digest. */
++typedef struct {
++    uint32_t state[8];
++    uint64_t bytes;
++    uint8_t block[64];
++    size_t used;
++} ds4_sha256;
++
++void ds4_sha256_init(ds4_sha256 *sha);
++void ds4_sha256_update(ds4_sha256 *sha, const void *data, size_t len);
++void ds4_sha256_final(ds4_sha256 *sha, uint8_t out[32]);
++
+ #define DS4_IMAGE_MAX_ENCODED_BYTES (64u * 1024u * 1024u)
+ #define DS4_IMAGE_MAX_DIMENSION 16384u
+ #define DS4_IMAGE_MAX_PIXELS (64u * 1024u * 1024u)
+diff --git a/tests/bonsai25_signs.h b/tests/bonsai25_signs.h
+new file mode 100644
+index 00000000..00341e55
+--- /dev/null
++++ b/tests/bonsai25_signs.h
+@@ -0,0 +1,124 @@
++/* Packed copy of the reviewed Q2_0 Hadamard sign table. Each hex digit
++ * holds four consecutive signs, most significant bit first: 1 means +1
++ * and 0 means -1. The table is the `hadamard.sign_values` list in
++ * tests/e2e/bonsai25/reference.json; its canonical digest (compact JSON
++ * integer array) is 939b15735899a3cd7f34fcf0dd80930b636c6c8b2ff99276c0290a8fe67fa645. */
++#ifndef BONSAI25_SIGNS_H
++#define BONSAI25_SIGNS_H
++
++static const char bonsai25_sign_bits[] =
++    "17f01142f0eddab7ca6ad7d8ee5bc00a1c406fc28d35c62879718c571174ad58"
++    "fefb0ad2c0a99c74e945dadfd2d1989b30c6184ab59a9867a6fff5127ee3503b"
++    "7308f68237bbe85199b75a04ba250895b6d7c0205bab954eddd88a4e2e8af33c"
++    "711c73264298b0c970558c786ecbd0090668a5d1482ef5ef92b3aadcc22b058d"
++    "e2064e6a88898773259352687707c3dd0ccda76acd9c31967890cd7f25ed0c1e"
++    "e89308bb0bc4de62513999b3285bd0cc94f608558737bc18336887105aa07061"
++    "c7bb348ff389fc16fb7d1cc42c03416d4701943d95a1acd75ea1a4609a95a682"
++    "c8b4bd06a12bdda6411fde729972abaa227a60f32afd7f117eac94dbed238c97"
++    "c63505c43277323e6e084ecebbc91748896672280775c9d2d1056ef75782c088"
++    "b967467814137830a60319280068b39f154089cd413808d2242f5ef007c720d0"
++    "22b3dddb110a60623abfac75a4f2e0b27a4f400c42205e63b63bc53bd76f63ae"
++    "6827cb1c176e9d932d6971368d7f0e7497e20b27a2008dd0b2ed55f2303f3760"
++    "ebc4f5523d3a6213ba922a3062306b7931d866ce87410c385bd0588c617c4a2c"
++    "8ecbd4fd6647870f082dd258c195ccb365332c273660416c8c8e9df9936939b7"
++    "a169c1fda7ea6300aedc971b8a0c19899930c642827f6f037192835b6ca34982"
++    "e2936aa10dab9b9e0d4ee558ef2eeca167423cf5be23f186482afb64c3ab1e26"
++    "1720e727a5210a594130719973bf35be30b1d051325e5a26ee353f2c6ca39c86"
++    "9cb3a09eb946049bb057d3327296777f96d13635b1eeb757a797bbef535340a0"
++    "aa0a9e15a1ffe708bccc52d732027fdcc34c17e18626d72004cca736d8f023a0"
++    "e131decf7b6223c29171664f45bd432e0c1d29b863516483712d2ce2f9786ee1"
++    "3fc498e5df98091770e1f544182774cc06133ff5f38deb842cd3f4e3fa2ff445"
++    "97752d7bfd34e0ee037beb0a3614b690343cd9715d32afc2640029ac7a63a51e"
++    "a555006455c7bbda89e81973394fd5aed73b29ef12ac602e42701965fdc94cbf"
++    "1c66ec9c7c2e673144de35051a5f6a8d561f2f885911b8a5da952d26253292b9"
++    "9ab25e9dea8440e768ea1b61356a986ceee89b7ca688b529e3061f866207d600"
++    "398a5292f84e69fab3e6c6742f992c8b647dde90d4050b41af5847bd40931e4b"
++    "246e8060fc5852b5f13b834a3bb7969a4f8dcfdd7ea648b3757243de9b160a41"
++    "e96c7d8d8ef10780551cd0622af857014065a80262d0a0cd8cb06b10b38c94be"
++    "54c40416eaf69db3bb764406b0d5547aa6ba9c0c02b6b2c52b5735995bf76ff1"
++    "68eb0e961dd944ed17ffe5a0f97c510053631b10908c440b29dc114104b81a57"
++    "824959c83b48600693f30b56f9cf9b6d3112de4d71a1238b85c91166d2e342d3"
++    "e2325f8dfb5f15e3c27e2bb49005fb991e42ea037257637fa3714a75796b9f3c"
++    "6a03866969921130433a4c40b108e763a15bcefb415cb2795a538d8a39745c46"
++    "1f7fb7d3573e5496ccd5378d5cf4bc1c15bcd64b0f1811f1482383384c709dba"
++    "680dca5e424f2ac93d56cd52828029a3dd60ae518dfe63409ca1deb38f76193c"
++    "be2198e0ebcdbfd446313b600d491179e2f8270dd1ad1fba0bcfc92affa7c412"
++    "46d5d7db8eb6517c5b1b072584e4cc408c9938ce9f03edb19a7d0dea45a32e17"
++    "749f6a7d21aaa8826a1d26d0d0b5f895e624b68dfd961f8e0fd5357e56c85176"
++    "6825de52f7e581ad0aa2daf7d346676c63695dad3e65a96a73dd9c704eff3d75"
++    "8f37a282eaf738e7a4c9470ada9bddb8d3a4b3bdb40ffc808d0134ab01a285b1"
++    "2fce57c704500bbb8691340c2869edaef7be8342949b8693708959c73ba543f7"
++    "5c2a0cc4744fa9e9baa6ab111a40028ce54c9feb003b2e3625ecb3ddb0a220f1"
++    "625a02df7e3b4cf5e50e4db40ee3844557929ba984d5a221b03c44a9686cd198"
++    "e411ecc13eeedf58882b09048afb6d125192efb0b9350a3d19f79723f610ae70"
++    "967325f30582a9946b572a892e2725d7ecb6cf67df030126b77ab3889b8bb45e"
++    "98631df5f40a1c0b1049059905b9cdb4410fafc1ed0eda93c6a27f89ae089262"
++    "e81a77b98f20e94b9eec2f18735ca5ad80d3291418ca36d36ae06a2d4844ef6b"
++    "d646dcad33ce913f5c00e6795cdcbbe7a04a2d0f5a47498b5c8f09f25f38e18c"
++    "216579c0fa75004c9717b8a1a5365596ac6cb3abfbb50ba5cdb3f12df431d8a0"
++    "e7dc2997b5b7a48f8761dd7fd28d7be5ca32d42812a61e910f88cf0a40a97f19"
++    "f11f46f3b9d9e07c7421ac88e5cc8a0be3ee3d57ace204a71e71d1f50d2218fa"
++    "c8cbd6d356fcfc3784104ddc1906b73a42487eec5952b6b10e3851185674dbf6"
++    "c247c203267eb965cffcbd2be11288a897e3479825931d001e7f8dd4f4e434fd"
++    "780654f06507ee925b025e2c54132fd0e0156b0d7e95cfbe5bf40eee7b05823b"
++    "552ba8d647612bfe0b006f94f8c63d1fbbd9871171fde595ff7d5cda97e70f5b"
++    "8c80e16d561a52cc40566f542da9c4ef4c2c79f8eeaf4d1716353d4570eb1fa6"
++    "ddf67313d8edaf884ee3d68a19c67c665221253ae1214af91d5c147a3e4cafd2"
++    "1d2ab835b224a4a59d51d8328f96101030c10f2badd88ae7afcbd844237f4922"
++    "118bd033f084fafceb481ccae873038c6da99be67df3634636b54ad8d703a169"
++    "ba808b61794f448b9edc7610068c9013e20dfb892e563f427a325be5062b5b12"
++    "6cfde3b28571d687f5352f8fc531ec5b719b0625bbe9d0a692199019d309f6f2"
++    "e1684b509997d80c665029ab913fe4c189480fb0f850c651d53cc76448b39383"
++    "34ba74829e3c85e5638c198078c6199794404cc0ce7d494ba9c905015a877ccb"
++    "5c18ae3a6a5a295b2e92876ee1de063235ceac6a1823b422947e1a8c87984a31"
++    "138a760df845a46ed6189088c9a703c75bcca7be050854fa2918df37bce26f47"
++    "f4a058e28440b5f80af9ec0524cac2fd019e071aefa9f7a8b008db6c3120582e"
++    "3c34147902a27706afeed52df2ee559c1e4351377a0d52e5a384eaf31675ae50"
++    "8058ae8f77d83d04911ef4958ffc9e6dc49a5fb33eb3c420c9caf8b40a3c439b"
++    "c82e6f44c85deebff1c717d21fcc75fbb8d822d82288c4ad4953de993c00588b"
++    "d0617b05b3b14bf5a20d1eb18b2bd1c05d6511129fed258cf849b371628821e7"
++    "f9969608226427752b63ed54d37dec00f6ab1edcc555dbeb37fd84ccf5fdf155"
++    "14cab0e187ef2abb28c11ba1482028b571aac88007ab18ff12b7ad912ce2a601"
++    "d1a597fead389faa3306c550699a0a98fe46edeb579844b15926da20614d5ae6"
++    "29e0527225a4199eb50f91bd49f2b00146331c0db2eae95ad8b5f997b0b4a9ee"
++    "13ab247c9d9361cdb25e5d8649ce66f9bfc4c4ac8f0ed30aad0928cc466c5480"
++    "ffb7191b0550b17b19143f0e1f816e9f3994e14674594df91b9c877ff1d46053"
++    "cd80fd4d6f62743af6d26f6cafccaaba19b9789c4b692e3ee8a4d4a548cb6627"
++    "7d7150586a18734ab56fd209621cb12af984285cffa9f68848bb3f60d6ae54d5"
++    "4f14df12e1d17344c6db81f809786e210f872f14982c951e86259e6fbe9abae6"
++    "b949455d9de0f6446162d07d52c77f29fca809f6b52f7e4b940a2395ee8f464a"
++    "eec19b11c52cec9acbc5f6164779d74f84df5349d04d6ec58494435a574ae671"
++    "3a1122ca41af0aac68ddd022a886bfa102a8cb34bfc6115e58a23d92fbc6dfb4"
++    "bed3a39ace5d0adb48fed09a6ecdebd4ab36edeb3094839322065ceaef0fe5b3"
++    "fb093757fcd66abe26dd0f304e9af473a586ebb1346f642b645fe291bf7bcf61"
++    "ec7e6cc96ad6f28f76e09edcaf617e592977301e494c40351da2c7a7dd0b5072"
++    "934c87db12407861470260edb6386a918e9a120c44c6f6f517082f20050ddbaa"
++    "495d999343b5918f72d24ab5f57a562d4107d22b545f3d0006f2eedf864d57ca"
++    "de009fabd6761521df09b8d4ce8818d00aa966fda44485d55b2ba8a286888788"
++    "c073ac96aaf79310395f93029ee6187f041a9792381d20e6113841e15f76e315"
++    "461ba1c79f71dee1802f3f5402182611c5636d19a974e6142eb59cf838da14b2"
++    "61529c6ddb53043da9d9025383b5343b08d79ba5c62c72cf1042cd5a87d57b6b"
++    "034cd5ce73b05fc7e7ee40024ebf56db35bb2906568b7b4743cd10b3a1bf3660"
++    "8a9c15b73bda8ced2fef55f75c14caacffaed8690c90007e6355c9b5ef544ca3"
++    "1f05bb9bb1abecb5b3b626580ba4ba21d6138329c0db3a44a4ab7bf30d22d75e"
++    "361e68839a8d22738f518b75cfb44d31c3b76ea04992858e39dd314fb6149436"
++    "e0b83f673254c22e1fcdffafeaeb0631558f60b52899013d3c07ebd5cc69e99d"
++    "2110294b9d1a566bbf86fc770a47dddefe04b8270ba8408e860209593391a0bd"
++    "390a2c44fb888cebc75eb1e70e78daf3f75daeb86988393a852745747497e6e0"
++    "e7ba5e7de07d7ded328575595abc6644631266069698995fcafaf285c43f9b1a"
++    "d14bac9ca47b87437d2785f35e8d8de6b8ff579d78d1693a275d843d4f8f86ca"
++    "aebca00f79980e732d70264410d43df4de49c52574b0613004108308e5b2b2b3"
++    "98ffac923152a6b83f8ca92c4f427c36dc0989c2f5657bc24e36ecea78ff8803"
++    "a9afeb725bf8e9b349367cd9e1668a20e3872c9dd9fa90eb32c5a481c9d6f097"
++    "4f377eaaa32484eb123246e1ec96c4bed129356265909b4612a936bbd55d08c3"
++    "d98b850b043c00e91527b562ac8b995a4746b1da17fe8ec1f9bf0947492ecbf9"
++    "67596a6ea2d58065e878b7d178b28c2cf5540798f319162a9f5f83e689794619"
++    "349e09e2309c38e51d0df8b9c0c8fa8079c8684ea27d9dce9d68edfbc3b542c8"
++    "744ed120c83f935d8d5e0a35a447bb3260a699a5f0ea23ddf1d467f7b96c8a1f"
++    "7a50473d946750bc07e11bfc4767f6bdda4bfa4d985199186b803585dcfdb1a5"
++    "d6330b11d637f26534d5cdf0fd071a9740fb62c72bc32593b98e0f88fdbc828f"
++    "d055e9c11a77107601e1113c5869e51e28c530848a64d74de808d5e0189331c7"
++    "e57152258c2459335d4a760795366932d74c7335815e197046663b5027d8501b"
++;
++
++#endif
 diff --git a/tests/bonsai25_test.c b/tests/bonsai25_test.c
 new file mode 100644
 index 00000000..32e7385f
@@ -909,10 +1177,10 @@ index 00000000..275850ce
 \ No newline at end of file
 diff --git a/tests/test_bonsai25_host.c b/tests/test_bonsai25_host.c
 new file mode 100644
-index 00000000..4fdf79f3
+index 00000000..b2f53e9d
 --- /dev/null
 +++ b/tests/test_bonsai25_host.c
-@@ -0,0 +1,788 @@
+@@ -0,0 +1,916 @@
 +/* Host checks for the Bonsai 2.5 Stage 0 surface: the independent transform
 + * references, Q2_0 tensor/layout validation, the Stage 0 fingerprint, the
 + * native variant/sampling/reasoning-effort ABIs, and the loader-reported
@@ -933,6 +1201,7 @@ index 00000000..4fdf79f3
 +#include <unistd.h>
 +
 +#include "../ds4.c"
++#include "bonsai25_signs.h"
 +#include "bonsai25_test.h"
 +
 +static void fail(const char *what) {
@@ -1172,6 +1441,12 @@ index 00000000..4fdf79f3
 +    SIGN_VALUE_COUNT = 5120 + 6144 + 17408,
 +};
 +
++/* SHA-256 of the canonical compact JSON encoding of the reviewed table,
++ * as computed by tests/e2e/bonsai25/corpus.py::_sign_table_sha256. Pinning
++ * the literal keeps the fixture honest about Task 1's digest format. */
++#define FIXTURE_SIGN_DIGEST "939b15735899a3cd7f34fcf0dd80930b636c6c8b2ff99276c0290a8fe67fa645"
++#define BAD_SIGN_DIGEST "0000000000000000000000000000000000000000000000000000000000000000"
++
 +typedef struct {
 +    uint8_t *buf;
 +    size_t len;
@@ -1300,16 +1575,27 @@ index 00000000..4fdf79f3
 +    bool reasoning_effort;
 +    uint32_t context_length;
 +    uint32_t output_type;
++    uint32_t block_size;
++    bool omit_block_size;
 +    bool token_embed_forward;
 +    bool empty_sign_widths;
 +    bool bad_sign_value;
 +    bool tied_output;
++    bool tied_output_false;
++    bool tied_output_scalar;
 +    bool gdn_ungrouped;
 +    bool bad_transform;
 +    bool omit_version;
 +    bool missing_weight_tensor;
 +    bool wrong_output_shape;
 +    bool missing_mtp_tensor;
++    bool wrong_sign_widths;
++    bool with_sign_digest;
++    bool bad_sign_digest;
++    bool mutate_sign;
++    bool omit_forward_output;
++    bool omit_forward_qkv;
++    bool omit_forward_down;
 +} model_spec;
 +
 +static model_spec bonsai_spec(void) {
@@ -1320,6 +1606,7 @@ index 00000000..4fdf79f3
 +    s.reasoning_effort = true;
 +    s.context_length = 262144u;
 +    s.output_type = DS4_TENSOR_Q2_0;
++    s.block_size = 1024u;
 +    return s;
 +}
 +
@@ -1356,6 +1643,45 @@ index 00000000..4fdf79f3
 +            add_tensor(f, name, mtp[i].type, mtp[i].d0, mtp[i].d1);
 +        }
 +    }
++}
++
++/* Decode the packed reviewed table: four signs per hex digit, MSB first. */
++static void fill_reviewed_signs(int32_t *values, size_t n) {
++    const size_t digits = sizeof(bonsai25_sign_bits) - 1;
++    expect(digits * 4 == n, "the packed sign fixture has the inventoried size");
++    for (size_t i = 0; i < digits; i++) {
++        const char c = bonsai25_sign_bits[i];
++        const int digit = c <= '9' ? c - '0' : c - 'a' + 10;
++        expect(digit >= 0 && digit <= 15, "the packed sign fixture is hexadecimal");
++        for (int j = 0; j < 4; j++) values[4 * i + (size_t)j] = (digit >> (3 - j)) & 1 ? 1 : -1;
++    }
++}
++
++/* The fixture must encode exactly the reviewed table, not a look-alike. */
++static void check_fixture_table(void) {
++    int32_t values[SIGN_VALUE_COUNT];
++    fill_reviewed_signs(values, SIGN_VALUE_COUNT);
++    ds4_sha256 sha;
++    ds4_sha256_init(&sha);
++    ds4_sha256_update(&sha, "[", 1);
++    char item[8];
++    for (size_t i = 0; i < SIGN_VALUE_COUNT; i++) {
++        const int n = snprintf(item, sizeof(item), "%s%d", i ? "," : "",
++                              (int)values[i]);
++        ds4_sha256_update(&sha, item, (size_t)n);
++    }
++    ds4_sha256_update(&sha, "]", 1);
++    uint8_t digest[32];
++    ds4_sha256_final(&sha, digest);
++    char hex[65];
++    for (size_t i = 0; i < sizeof(digest); i++) {
++        static const char digits[] = "0123456789abcdef";
++        hex[2 * i] = digits[digest[i] >> 4];
++        hex[2 * i + 1] = digits[digest[i] & 0x0fu];
++    }
++    hex[64] = '\0';
++    expect(strcmp(hex, FIXTURE_SIGN_DIGEST) == 0,
++           "the packed sign fixture matches the reviewed canonical digest");
 +}
 +
 +static void build_model(fixture *f, const model_spec *s) {
@@ -1412,7 +1738,7 @@ index 00000000..4fdf79f3
 +
 +    if (s->prism) {
 +        if (!s->omit_version) add_u32(f, "prism.hadamard.version", 1u);
-+        add_u32(f, "prism.hadamard.block_size", 1024u);
++        if (!s->omit_block_size) add_u32(f, "prism.hadamard.block_size", s->block_size);
 +        add_string(f, "prism.hadamard.transform",
 +                   s->bad_transform ? "unnormalized-hadamard"
 +                                    : "normalized-sylvester-walsh-hadamard");
@@ -1420,30 +1746,49 @@ index 00000000..4fdf79f3
 +        add_string(f, "prism.hadamard.sign_mode", "explicit");
 +        const char *names[5];
 +        size_t n_names = 0;
-+        names[n_names++] = "output.weight";
-+        names[n_names++] = "blk.0.attn_qkv.weight";
-+        names[n_names++] = "blk.0.ffn_down.weight";
++        if (!s->omit_forward_output) names[n_names++] = "output.weight";
++        if (!s->omit_forward_qkv) names[n_names++] = "blk.0.attn_qkv.weight";
++        if (!s->omit_forward_down) names[n_names++] = "blk.0.ffn_down.weight";
++        /* The wrong-direction fixture lists the embedding as forward while
++         * keeping it in the inverse list, so it reaches the dedicated
++         * direction guard instead of failing the inverse-list check. */
 +        if (s->token_embed_forward) names[n_names++] = "token_embd.weight";
 +        if (s->missing_weight_tensor) names[n_names++] = "blk.0.attn_v.weight";
 +        add_string_array(f, "prism.hadamard.weight_names", names, n_names);
 +        const char *inverse[1] = {"token_embd.weight"};
-+        add_string_array(f, "prism.hadamard.inverse_weight_names", inverse,
-+                         s->token_embed_forward ? 0u : 1u);
++        add_string_array(f, "prism.hadamard.inverse_weight_names", inverse, 1u);
 +        if (s->empty_sign_widths) {
 +            add_i32_array(f, "prism.hadamard.sign_widths", NULL, 0);
 +            add_i32_array(f, "prism.hadamard.sign_values", NULL, 0);
 +        } else {
 +            const int32_t widths[3] = {5120, 6144, 17408};
-+            add_i32_array(f, "prism.hadamard.sign_widths", widths, 3);
++            /* Same total as the reviewed widths, so only the exact-width
++             * check can refuse it. */
++            const int32_t wrong_widths[3] = {5120, 8192, 15360};
++            add_i32_array(f, "prism.hadamard.sign_widths",
++                          s->wrong_sign_widths ? wrong_widths : widths, 3);
 +            int32_t *values = malloc(SIGN_VALUE_COUNT * sizeof(int32_t));
 +            if (!values) fail("out of memory");
-+            for (size_t i = 0; i < SIGN_VALUE_COUNT; i++) values[i] = (i & 1u) ? 1 : -1;
++            fill_reviewed_signs(values, SIGN_VALUE_COUNT);
 +            if (s->bad_sign_value) values[0] = 3;
++            /* One flipped entry with the original digest: the canonical
++             * digest must reject a table that still has valid +1/-1 values. */
++            if (s->mutate_sign) values[1] = -values[1];
 +            add_i32_array(f, "prism.hadamard.sign_values", values, SIGN_VALUE_COUNT);
 +            free(values);
++            if (s->with_sign_digest || s->bad_sign_digest) {
++                add_string(f, "prism.hadamard.sign_table_sha256",
++                           s->bad_sign_digest ? BAD_SIGN_DIGEST : FIXTURE_SIGN_DIGEST);
++            }
 +        }
 +        add_bool(f, "prism.hadamard.gdn_v_grouped", !s->gdn_ungrouped);
-+        if (s->tied_output) add_bool(f, "prism.hadamard.tied_output", true);
++        if (s->tied_output) {
++            add_bool(f, "prism.hadamard.tied_output", true);
++        } else if (s->tied_output_false) {
++            add_bool(f, "prism.hadamard.tied_output", false);
++        } else if (s->tied_output_scalar) {
++            add_u32(f, "prism.hadamard.tied_output", 0u);
++        }
 +    }
 +    fixture_finish(f);
 +}
@@ -1526,12 +1871,62 @@ index 00000000..4fdf79f3
 +    check_variant(&s, DS4_VARIANT_FLASH, "sign", "a sign value outside +1/-1 is refused");
 +
 +    s = bonsai_spec();
++    s.omit_block_size = true;
++    check_variant(&s, DS4_VARIANT_FLASH, "block_size", "a missing block size is refused");
++
++    s = bonsai_spec();
++    s.block_size = 512u;
++    check_variant(&s, DS4_VARIANT_FLASH, "1024", "a supported but uninventoried block size is refused");
++
++    s = bonsai_spec();
 +    s.token_embed_forward = true;
-+    check_variant(&s, DS4_VARIANT_FLASH, "inverse", "an embedding on the forward path is refused");
++    check_variant(&s, DS4_VARIANT_FLASH, "forward weight",
++                  "an embedding on the forward path reaches the direction guard");
 +
 +    s = bonsai_spec();
 +    s.tied_output = true;
-+    check_variant(&s, DS4_VARIANT_FLASH, "tied", "a tied Hadamard output is refused");
++    check_variant(&s, DS4_VARIANT_FLASH, "tied_output", "a tied Hadamard output is refused");
++
++    s = bonsai_spec();
++    s.tied_output_false = true;
++    check_variant(&s, DS4_VARIANT_BONSAI25, NULL,
++                  "an explicit untied tied_output is accepted");
++
++    s = bonsai_spec();
++    s.tied_output_scalar = true;
++    check_variant(&s, DS4_VARIANT_FLASH, "tied_output", "a non-boolean tied_output is refused");
++
++    s = bonsai_spec();
++    s.wrong_sign_widths = true;
++    check_variant(&s, DS4_VARIANT_FLASH, "sign_widths", "uninventoried sign widths are refused");
++
++    s = bonsai_spec();
++    s.with_sign_digest = true;
++    check_variant(&s, DS4_VARIANT_BONSAI25, NULL,
++                  "an optional digest key matching the canonical table is accepted");
++
++    s = bonsai_spec();
++    s.bad_sign_digest = true;
++    check_variant(&s, DS4_VARIANT_FLASH, "sign_table_sha256", "a wrong optional digest is refused");
++
++    s = bonsai_spec();
++    s.mutate_sign = true;
++    check_variant(&s, DS4_VARIANT_FLASH, "sign_values", "a mutated sign table is refused");
++
++    s = bonsai_spec();
++    s.omit_forward_output = true;
++    check_variant(&s, DS4_VARIANT_FLASH, "output.weight",
++                  "output.weight omitted from the forward names is refused");
++
++    s = bonsai_spec();
++    s.omit_forward_qkv = true;
++    check_variant(&s, DS4_VARIANT_FLASH, "blk.0.attn_qkv.weight",
++                  "blk.0.attn_qkv.weight omitted from the forward names is refused");
++
++    s = bonsai_spec();
++    s.omit_forward_down = true;
++    check_variant(&s, DS4_VARIANT_FLASH, "blk.0.ffn_down.weight",
++                  "blk.0.ffn_down.weight omitted from the forward names is refused");
 +
 +    s = bonsai_spec();
 +    s.gdn_ungrouped = true;
@@ -1692,6 +2087,7 @@ index 00000000..4fdf79f3
 +    check_signs();
 +    check_tiny_graphs();
 +    check_q2_0_layout();
++    check_fixture_table();
 +    check_fingerprint();
 +    check_context_limits();
 +    check_reasoning_effort_required();

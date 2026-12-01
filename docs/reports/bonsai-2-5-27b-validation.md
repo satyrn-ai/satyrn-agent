@@ -339,12 +339,20 @@ earlier 18 patches; their diffs are unchanged apart from those generated lines.
 * `DS4_VARIANT_BONSAI25 = 8` in `ds4.h` (the enum moved out of `ds4.c` so the
   public ABI has a declared return type) plus `ds4_engine_model_variant()` and
   `ds4_engine_has_reasoning_effort()`.
-* Stage 0 fingerprint in `ds4.c`: `prism.hadamard` version/block/transform/
-  axis/sign-mode/grouped-GDN validation, the inverse `token_embd` rule, sign
-  widths and values, every named folded Q2_0 tensor, the optional MTP block,
-  and the Q2_0 byte layout. Qwen3.5 packs (with and without MTP) stay
-  `DS4_VARIANT_QWEN35`; partial or differently packed Bonsai metadata is an
-  explicit load error.
+* Stage 0 fingerprint in `ds4.c`: `prism.hadamard` version 1, block 1024,
+  transform/axis/sign-mode/grouped-GDN validation, the exact sign widths
+  `[5120, 6144, 17408]`, the canonical sign-table SHA-256 recomputed over the
+  compact JSON sign list (with an optional GGUF digest key required to agree
+  when present), the inverse `token_embd` rule, forward `output.weight`,
+  `blk.0.attn_qkv.weight` and `blk.0.ffn_down.weight`, every named folded
+  Q2_0 tensor, the optional MTP block, and the Q2_0 byte layout. The shared
+  `ds4_sha256` helper moved to `ds4_image.h`. Qwen3.5 packs (with and without
+  MTP) stay `DS4_VARIANT_QWEN35`; partial or differently packed Bonsai
+  metadata is an explicit load error. The pinned artifact omits
+  `tied_output` and `sign_table_sha256`, so an absent `tied_output` means the
+  derived untied default; a present value must be boolean false.
+  (Controller ruling on fix round 1: both keys are canonical derived
+  fingerprint values, not mandatory serialized GGUF keys.)
 * Bonsai thinking defaults `1.0/0.95/20/0` in `ds4_engine_sampling_defaults`;
   Qwen defaults unchanged.
 * Bonsai model validation fails when its chat template has no
@@ -354,7 +362,9 @@ earlier 18 patches; their diffs are unchanged apart from those generated lines.
   `tests/test_bonsai25_host.c` host suite (FWHT 2/4/8/16, block 0/3 rejection,
   norm preservation, inverse round-trip, sign involution, one/two-token tiny
   graph, wrong-sign and wrong-direction fault injection, Q2_0 overflow/oversize
-  refusal, fingerprint matrix, context limit, ABI checks).
+  refusal, fingerprint matrix with one refusal per omitted/mutated contract
+  element, context limit, ABI checks). `tests/bonsai25_signs.h` packs the
+  reviewed sign table so every fixture carries the real 27B signs.
 * `tests/test_qwen35_oracle.c` gains inventoried block-1024 Bonsai rows and its
   wrong-sign/wrong-direction fault injections; `DS4_QWEN35_ORACLE_HOST_ONLY=1`
   keeps the host rows runnable when the device driver cannot initialize.
@@ -383,12 +393,30 @@ The live Q2_0 check reads the inventoried 7 912 178 944-byte artifact, detects
 `DS4_VARIANT_BONSAI25`, reports `context_length` 262 144 without a lower clamp,
 and confirms the template capability.
 
+### Fix round 1
+
+The review found the fingerprint too permissive and the RF1 wrong-direction
+fixture passing through the inverse-list error. Both are fixed in patch 0019
+(native `013d6c7c`, exported as patch `0019` in this commit): exact block/width/sign-digest contract,
+required forward directions, and a fixture that keeps `token_embd` in the
+inverse list while listing it forward. Each guard was disabled once to prove
+its fixture fails without it (block size, tied output, sign widths, sign
+digest, forward omissions, forward direction all reported "was accepted").
+
+Host verification is CPU-only. The Linux Makefile's `test-qwen35-host` and
+`test-qwen35-oracle` link the CUDA objects with `nvcc`, which is absent in
+this devenv; those two binaries were linked with `gcc -lcudart -lcublas`
+against the already-built, source-identical `ds4_cuda.o`/MMQ objects. No
+`nvcc`, no CUDA runtime call and no device initialisation occurred; the
+oracle ran with `DS4_QWEN35_ORACLE_HOST_ONLY=1`.
+
 ### Blockers and unadopted stages
 
-The NVIDIA driver remains wedged exactly as recorded in section 14. An earlier
-worker-owned `./tests/test_qwen35_oracle` without the host-only switch is still
-in uninterruptible (`D`) sleep at PIDs 2689988/2689989; it was not retried or
-waited on. CUDA initialization in this environment blocks, so
+The NVIDIA driver remains wedged exactly as recorded in section 14. Earlier
+worker-owned oracle attempts without the host-only switch remain in
+uninterruptible (`D`) sleep; PIDs 2689988/2689989 were left untouched and a
+later orphaned PID 2906872 is still `D` after the fix-round build attempts. It
+was not retried, waited on, or killed. CUDA initialization in this environment blocks, so
 `test-qwen35-graph`, the device half of `test-qwen35-oracle`, and every CUDA
 oracle/quant target were **not** run and are **not** claimed. Metal was not
 built or run on this Linux host. Q2_0 device transforms, PQ2_0/PTQ1_0 packing,
