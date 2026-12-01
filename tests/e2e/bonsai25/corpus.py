@@ -1271,10 +1271,6 @@ def is_packing_delta(value: object) -> TypeIs[PackingDelta]:  # noqa: C901, PLR0
     capture_backend = value.get("capture_backend")
     if capture_backend not in {"cpu", "cuda", "metal"}:
         return False
-    if value["kind"] == "packing" and capture_backend != "cuda":
-        return False
-    if value["kind"] == "runtime" and capture_backend != "cpu":
-        return False
     return mismatches == observed and _nonempty_string(value.get("expected_variation"))
 
 
@@ -1501,6 +1497,33 @@ def _tolerance_covers(tolerance: ToleranceSet, observed: tuple[float, float, int
     return allowed is None or mismatches <= allowed
 
 
+def _capture_backend_is_executed(backend: Device, builds: BuildIdentity, environment: BackendEnvironment) -> bool:
+    if backend == "cpu":
+        return builds["stock_cuda"]["executed"] is True
+    if backend == "cuda":
+        return environment["cuda"]["executed"] is True and builds["executed_prism_cuda"]["executed"] is True
+    return environment["metal"]["executed"] is True and builds["prism_metal"]["executed"] is True
+
+
+def _comparison_has_capture_identity(
+    record: PackingDelta, prompt_runs: list[ReferenceRun], runs: dict[str, ReferenceRun]
+) -> bool:
+    backend = record["capture_backend"]
+    if record["kind"] == "runtime":
+        candidate = runs.get(f"stock-q2_0-on-{record['prompt']}")
+        return candidate is not None and candidate["device"] == backend
+    if record["packing"] == "PTQ1_0":
+        candidate = runs.get(f"prism-cuda-on-{record['prompt']}")
+        return candidate is not None and candidate["device"] == backend
+    if backend != "metal":
+        # The retained PQ2_0 MTP-off CUDA capture is auxiliary and has no ReferenceRun.
+        return True
+    return any(
+        run["runtime"] == "prism" and run["model"] == "metal" and run["mtp"] == "off" and run["device"] == "metal"
+        for run in prompt_runs
+    )
+
+
 def is_reference(value: object) -> TypeIs[Reference]:  # noqa: C901, PLR0911, PLR0912 - Contract proof spans independent sections.
     if not _has_keys(value, frozenset(Reference.__annotations__)):
         return False
@@ -1541,6 +1564,7 @@ def is_reference(value: object) -> TypeIs[Reference]:  # noqa: C901, PLR0911, PL
     if set(prompt_ids) != _PROMPT_IDS or len(prompt_ids) != len(_PROMPT_IDS):
         return False
     runs = _run_index(prompts)
+    runs_by_prompt: dict[str, list[ReferenceRun]] = {prompt["id"]: prompt["runs"] for prompt in prompts}
     if len(runs) != sum(len(prompt["runs"]) for prompt in prompts):
         return False
     for prompt in prompts:
@@ -1641,10 +1665,14 @@ def is_reference(value: object) -> TypeIs[Reference]:  # noqa: C901, PLR0911, PL
         return False
     if builds_value["prism_cuda"]["executed"] is not False:
         return False
-    if environment_value["metal"]["executed"] is False:
-        if any(cell["backend"] == "metal" and cell["status"] != "blocked" for cell in cells):
+    if environment_value["metal"]["executed"] is False and any(
+        cell["backend"] == "metal" and cell["status"] != "blocked" for cell in cells
+    ):
+        return False
+    for record in [*comparisons, *runtime["comparisons"]]:
+        if not _capture_backend_is_executed(record["capture_backend"], builds_value, environment_value):
             return False
-        if any(record["capture_backend"] == "metal" for record in [*comparisons, *runtime["comparisons"]]):
+        if not _comparison_has_capture_identity(record, runs_by_prompt[record["prompt"]], runs):
             return False
     acceptance = value.get("reference_acceptance")
     if not is_reference_acceptance(acceptance):

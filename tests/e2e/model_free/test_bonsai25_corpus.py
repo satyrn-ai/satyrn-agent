@@ -168,11 +168,14 @@ def test_matrix_completion_counts_not_applicable_cells() -> None:
 
     cells[0]["status"] = "blocked"
     cells[0]["blocked_reason"] = "capture unavailable"
-    matrix["captured_cells"] = 2
+    matrix["captured_cells"] = 3
     matrix["blocked_cells"] = 1
-    matrix["not_applicable_cells"] = 9
-    matrix["complete"] = False
+    matrix["not_applicable_cells"] = 8
+    matrix["complete"] = True
     assert not bonsai.is_run_matrix(matrix)
+
+    matrix["complete"] = False
+    assert bonsai.is_run_matrix(matrix)
 
 
 def test_reference_rejects_cuda_capture_reclassified_as_metal() -> None:
@@ -184,6 +187,59 @@ def test_reference_rejects_cuda_capture_reclassified_as_metal() -> None:
     record["capture_backend"] = "metal"
 
     assert not bonsai.is_reference(document)
+
+
+def test_reference_accepts_coherent_executed_metal_comparison() -> None:
+    document = _document()
+    builds = _mapping(document, "build_identity")
+    metal_build = _mapping(builds, "prism_metal")
+    metal_build["executed"] = True
+    builds["prism_metal"] = metal_build
+    document["build_identity"] = builds
+
+    environment = _mapping(document, "backend_environment")
+    metal_environment = _mapping(environment, "metal")
+    metal_environment["executed"] = True
+    metal_environment["hardware"] = "Apple M3 Ultra"
+    metal_environment["os"] = "macOS 15"
+    metal_environment["driver"] = "Metal 3"
+    metal_environment["toolkit"] = "Xcode 16"
+    environment["metal"] = metal_environment
+    document["backend_environment"] = environment
+
+    prompt = _prompt(document)
+    metal_run = _run(prompt)
+    metal_run["id"] = "prism-metal-off-ordinary"
+    metal_run["model"] = "metal"
+    metal_run["packing"] = "PQ2_0"
+    metal_run["mtp"] = "off"
+    metal_run["device"] = "metal"
+    metal_run["mtp_drafts_offered"] = 0
+    metal_run["mtp_drafts_accepted"] = 0
+    prompt_runs = cast("list[object]", prompt["runs"])
+    prompt_runs.append(metal_run)
+    prompt["runs"] = prompt_runs
+
+    matrix = _mapping(document, "run_matrix")
+    cells = cast("list[dict[str, object]]", matrix["cells"])
+    metal_cell = next(
+        cell for cell in cells if (cell["runtime"], cell["model"], cell["mtp"]) == ("prism", "metal", "off")
+    )
+    metal_cell["status"] = "captured"
+    metal_cell["run_ids"] = ["prism-metal-off-ordinary"]
+    metal_cell["prompts_captured"] = ["ordinary"]
+    metal_cell["missing_prompts"] = []
+    metal_cell["blocked_reason"] = None
+    matrix["captured_cells"] = 4
+    matrix["blocked_cells"] = 4
+    document["run_matrix"] = matrix
+
+    packing = _mapping(document, "packing_comparison")
+    comparisons = cast("list[dict[str, object]]", packing["comparisons"])
+    record = next(record for record in comparisons if (record["prompt"], record["packing"]) == ("ordinary", "PQ2_0"))
+    record["capture_backend"] = "metal"
+
+    assert bonsai.is_reference(document)
 
 
 def test_checked_in_reference_keeps_blocked_gates_explicit() -> None:
