@@ -1515,11 +1515,11 @@ def _comparison_has_capture_identity(
     if record["packing"] == "PTQ1_0":
         candidate = runs.get(f"prism-cuda-on-{record['prompt']}")
         return candidate is not None and candidate["device"] == backend
-    if backend != "metal":
+    if backend == "cuda":
         # The retained PQ2_0 MTP-off CUDA capture is auxiliary and has no ReferenceRun.
         return True
     return any(
-        run["runtime"] == "prism" and run["model"] == "metal" and run["mtp"] == "off" and run["device"] == "metal"
+        run["runtime"] == "prism" and run["model"] == "metal" and run["mtp"] == "off" and run["device"] == backend
         for run in prompt_runs
     )
 

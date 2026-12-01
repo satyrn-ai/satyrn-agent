@@ -189,6 +189,40 @@ def test_reference_rejects_cuda_capture_reclassified_as_metal() -> None:
     assert not bonsai.is_reference(document)
 
 
+def test_reference_rejects_cuda_pq2_0_capture_reclassified_as_cpu() -> None:
+    document = _document()
+    packing = _mapping(document, "packing_comparison")
+    comparisons = cast("list[dict[str, object]]", packing["comparisons"])
+    record = next(record for record in comparisons if record["packing"] == "PQ2_0")
+    assert record["capture_backend"] == "cuda"
+    record["capture_backend"] = "cpu"
+
+    assert not bonsai.is_reference(document)
+
+
+def test_reference_accepts_pq2_0_capture_backed_by_a_cpu_run() -> None:
+    document = _document()
+    prompt = _prompt(document)
+    cpu_run = _run(prompt)
+    cpu_run["id"] = "prism-metal-off-cpu-ordinary"
+    cpu_run["model"] = "metal"
+    cpu_run["packing"] = "PQ2_0"
+    cpu_run["mtp"] = "off"
+    cpu_run["device"] = "cpu"
+    cpu_run["mtp_drafts_offered"] = 0
+    cpu_run["mtp_drafts_accepted"] = 0
+    prompt_runs = cast("list[object]", prompt["runs"])
+    prompt_runs.append(cpu_run)
+    prompt["runs"] = prompt_runs
+
+    packing = _mapping(document, "packing_comparison")
+    comparisons = cast("list[dict[str, object]]", packing["comparisons"])
+    record = next(record for record in comparisons if (record["prompt"], record["packing"]) == ("ordinary", "PQ2_0"))
+    record["capture_backend"] = "cpu"
+
+    assert bonsai.is_reference(document)
+
+
 def test_reference_accepts_coherent_executed_metal_comparison() -> None:
     document = _document()
     builds = _mapping(document, "build_identity")
