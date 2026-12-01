@@ -14,6 +14,44 @@ class DFlashMode(StrEnum):
     OFF = "off"
 
 
+class MTPMode(StrEnum):
+    """Built-in multi-token-prediction policy requested by the host."""
+
+    AUTO = "auto"
+    ON = "on"
+    OFF = "off"
+
+
+class ReasoningEffort(StrEnum):
+    """The reasoning-effort values exposed by Bonsai's chat template."""
+
+    XHIGH = "xhigh"
+    MEDIUM = "medium"
+
+
+class ModelFamily(StrEnum):
+    """Satyrn's model family, derived from the native variant identity."""
+
+    QWEN35 = "qwen35"
+    BONSAI25 = "bonsai25"
+
+    @classmethod
+    def from_variant(cls, variant: int) -> ModelFamily:
+        """Map ``DS4_VARIANT_QWEN35`` (7) and ``DS4_VARIANT_BONSAI25`` (8).
+
+        The native header deliberately retains its family-plus-variant
+        dispatch. Satyrn only needs to know which public controls apply, so any
+        other variant is an explicit configuration error rather than a guess.
+        """
+        match variant:
+            case 7:
+                return cls.QWEN35
+            case 8:
+                return cls.BONSAI25
+            case _:
+                raise ConfigurationError(f"unknown native model variant {variant}")
+
+
 class ThinkCloseMode(StrEnum):
     BIAS = "bias"
     FORCE = "force"
@@ -41,6 +79,12 @@ def validate_think_bias(value: float) -> None:
     _finite(value, "bias")
     if value <= 0:
         raise ConfigurationError("bias must be positive")
+
+
+def validate_mtp_p_min(value: float) -> None:
+    _finite(value, "mtp_p_min")
+    if not 0 <= value <= 1:
+        raise ConfigurationError("mtp_p_min must be between 0 and 1")
 
 
 @dataclass(frozen=True, slots=True)
@@ -88,6 +132,10 @@ class SatyrnConfig:
     draft_tokens: int = 0
     sampling: SamplingOverrides = SamplingOverrides()
     think_budget: ThinkBudgetConfig | None = None
+    mtp: MTPMode = MTPMode.AUTO
+    builtin_mtp_draft_tokens: int = 0
+    mtp_p_min: float | None = None
+    reasoning_effort: ReasoningEffort | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.dflash, DFlashMode):
@@ -97,3 +145,12 @@ class SatyrnConfig:
             raise TypeError("drafter_path must be a Path or None")
         if self.dflash is DFlashMode.ON and self.drafter_path is None:
             raise ConfigurationError("drafter_path is required when dflash is on")
+        if not isinstance(self.mtp, MTPMode):
+            raise ConfigurationError("mtp must be an MTPMode")
+        validate_integer(self.builtin_mtp_draft_tokens, "builtin_mtp_draft_tokens", minimum=0)
+        if self.mtp_p_min is not None:
+            validate_mtp_p_min(self.mtp_p_min)
+        if self.reasoning_effort is not None and not isinstance(self.reasoning_effort, ReasoningEffort):
+            raise ConfigurationError("reasoning_effort must be a ReasoningEffort")
+        if self.dflash is DFlashMode.ON and self.mtp is MTPMode.ON:
+            raise ConfigurationError("dflash and mtp cannot both be on")

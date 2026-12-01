@@ -6,6 +6,7 @@ from ds4py.engine.events import Event
 from ds4py.engine.sampling import SamplingPolicy
 
 from satyrn_agent.dflash import DFlashMetrics
+from satyrn_agent.mtp import MTPMetrics
 from tests.conftest import SampleMetadata
 
 
@@ -20,6 +21,7 @@ class RoundResult:
     error: Exception | None
     sampling: SamplingPolicy
     metrics: DFlashMetrics
+    mtp_metrics: MTPMetrics = field(default_factory=MTPMetrics)
     token_positions: list[int] = field(default_factory=list)
     metadata: list[SampleMetadata] = field(default_factory=list)
     native_calls: list[dict[str, object]] = field(default_factory=list)

@@ -53,6 +53,17 @@ def native_for_rounds(*texts: str) -> ScenarioFakeNative:
     return native_for(script)
 
 
+def native_for_mtp(text: str) -> ScenarioFakeNative:
+    answer = tokenize_rendered(text)
+    script = [*answer, FAKE_EOS, *answer, FAKE_EOS, *answer, FAKE_EOS]
+    native = native_for(script)
+    native.config["model_family"] = "bonsai25"
+    native.config["has_builtin_mtp"] = True
+    native.config["mtp_verify_rows"] = 2
+    native.responses["mtp_draft"] = [{"op": "mtp_draft", "tokens": [token]} for token in script[1::2] * 2]
+    return native
+
+
 def native_for_dflash(text: str) -> ScenarioFakeNative:
     answer = tokenize_rendered(text)
     script = [*answer, FAKE_EOS, *answer, FAKE_EOS, *answer, FAKE_EOS]

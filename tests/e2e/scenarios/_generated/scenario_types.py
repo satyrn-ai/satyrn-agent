@@ -20,31 +20,6 @@ class ThinkBudgetDocument(TypedDict, closed=True):
     until_first_write: NotRequired[bool]
 
 
-class NativeCall(TypedDict, closed=True):
-    op: Literal[
-        "draft",
-        "verify",
-        "select",
-        "commit",
-        "eval",
-        "sample",
-        "mode",
-        "has_dflash",
-        "verify_rows",
-        "sampling_defaults",
-    ]
-    tokens: NotRequired[list[int]]
-    index: NotRequired[int]
-    """Zero-based sample index for a sample fault."""
-    value: NotRequired[int]
-    values: NotRequired[list[float]]
-    nonfinite: NotRequired[bool]
-    status: NotRequired[int]
-    count: NotRequired[int]
-    error: NotRequired[str | None]
-    side_effect: NotRequired[bool]
-
-
 class SamplingDefaults(TypedDict, closed=True):
     temperature: float
     top_k: int
@@ -63,16 +38,6 @@ class EventExpectation(TypedDict, closed=True):
     payload: dict[str, object]
 
 
-class NativeCallExpectation(TypedDict, closed=True):
-    op: str
-    anchor: NotRequired[int]
-    drafts: NotRequired[list[int]]
-    maximum: NotRequired[int]
-    row: NotRequired[int]
-    rows: NotRequired[int]
-    token: NotRequired[int]
-
-
 class Metrics(TypedDict, closed=True):
     committed_blocks: int
     drafts_offered: int
@@ -89,6 +54,14 @@ class SampleMetadata(TypedDict, closed=True):
     parser_state: NotRequired[str | None]
 
 
+class MTPMetrics(TypedDict, closed=True):
+    committed_blocks: int
+    drafts_offered: int
+    drafts_accepted: int
+    discarded_tails: int
+    acceptance_rate: NotRequired[float]
+
+
 class ConfigDocument(TypedDict, closed=True):
     """External JSON configuration for the Satyrn agent."""
 
@@ -97,6 +70,66 @@ class ConfigDocument(TypedDict, closed=True):
     draft_tokens: NotRequired[int]
     sampling: NotRequired[SamplingOverridesDocument]
     think_budget: NotRequired[ThinkBudgetDocument | None]
+    mtp: NotRequired[Literal["auto", "on", "off"]]
+    builtin_mtp_draft_tokens: NotRequired[int]
+    mtp_p_min: NotRequired[float | None]
+    reasoning_effort: NotRequired[Literal["xhigh", "medium"] | None]
+
+
+class NativeCall(TypedDict, closed=True):
+    op: Literal[
+        "draft",
+        "verify",
+        "select",
+        "commit",
+        "eval",
+        "sample",
+        "mode",
+        "has_dflash",
+        "verify_rows",
+        "sampling_defaults",
+        "model_family",
+        "has_builtin_mtp",
+        "has_reasoning_effort",
+        "mtp_verify_rows",
+        "configure_mtp",
+        "mtp_draft",
+        "mtp_verify",
+        "mtp_select",
+        "mtp_commit",
+        "mtp_metrics",
+    ]
+    tokens: NotRequired[list[int]]
+    index: NotRequired[int]
+    """Zero-based sample index for a sample fault."""
+    value: NotRequired[int]
+    values: NotRequired[list[float]]
+    nonfinite: NotRequired[bool]
+    status: NotRequired[int]
+    count: NotRequired[int]
+    error: NotRequired[str | None]
+    side_effect: NotRequired[bool]
+    family: NotRequired[Literal["qwen35", "bonsai25"]]
+    mode: NotRequired[int]
+    draft_tokens: NotRequired[int]
+    p_min: NotRequired[float]
+    metrics: NotRequired[MTPMetrics]
+
+
+class NativeCallExpectation(TypedDict, closed=True):
+    op: str
+    anchor: NotRequired[int]
+    drafts: NotRequired[list[int]]
+    maximum: NotRequired[int]
+    row: NotRequired[int]
+    rows: NotRequired[int]
+    token: NotRequired[int]
+    family: NotRequired[Literal["qwen35", "bonsai25"]]
+    value: NotRequired[int]
+    mode: NotRequired[int]
+    draft_tokens: NotRequired[int]
+    p_min: NotRequired[float]
+    metrics: NotRequired[MTPMetrics]
 
 
 class Native(TypedDict, closed=True):
@@ -108,6 +141,11 @@ class Native(TypedDict, closed=True):
     missing: NotRequired[set[str]]
     sampling_defaults: NotRequired[SamplingDefaults | None]
     end_think_tokens: NotRequired[list[int]]
+    model_family: NotRequired[Literal["qwen35", "bonsai25"]]
+    has_builtin_mtp: NotRequired[bool]
+    mtp_verify_rows: NotRequired[int]
+    has_reasoning_effort: NotRequired[bool]
+    mtp_metrics: NotRequired[MTPMetrics]
 
 
 class Expectation(TypedDict, closed=True):
@@ -123,6 +161,7 @@ class Expectation(TypedDict, closed=True):
     events: NotRequired[list[EventExpectation]]
     native_calls: NotRequired[list[NativeCallExpectation]]
     token_positions: NotRequired[list[int]]
+    mtp_metrics: NotRequired[MTPMetrics]
 
 
 class Round(TypedDict, closed=True):
@@ -155,7 +194,7 @@ class Scenario(TypedDict, closed=True):
     """ds4 ThinkMode used by public open; zero disables thinking."""
     raw_config: NotRequired[dict[str, object]]
     """Optional raw Python config mapping for public constructor validation scenarios."""
-    backend: Literal["metal", "cpu"]
+    backend: Literal["metal", "cuda", "cpu"]
     native: Native
     config: ConfigDocument
     rounds: list[Round]

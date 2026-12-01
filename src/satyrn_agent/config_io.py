@@ -2,22 +2,42 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from pathlib import Path
 from typing import TYPE_CHECKING, TypeIs, cast
 
-from .config import DFlashMode, SamplingOverrides, SatyrnConfig, ThinkBudgetConfig, ThinkCloseMode
+from .config import (
+    DFlashMode,
+    MTPMode,
+    ReasoningEffort,
+    SamplingOverrides,
+    SatyrnConfig,
+    ThinkBudgetConfig,
+    ThinkCloseMode,
+)
 from .errors import ConfigurationError, MissingDrafterPath
 
 if TYPE_CHECKING:
     from ._generated.config import ConfigDocument, SamplingOverridesDocument, ThinkBudgetDocument
 
-_CONFIG_FIELDS = {"dflash", "drafter_path", "draft_tokens", "sampling", "think_budget"}
+_CONFIG_FIELDS = {
+    "dflash",
+    "drafter_path",
+    "draft_tokens",
+    "sampling",
+    "think_budget",
+    "mtp",
+    "builtin_mtp_draft_tokens",
+    "mtp_p_min",
+    "reasoning_effort",
+}
 _SAMPLING_FIELDS = {"temperature", "top_k", "top_p", "min_p"}
 _DFLASH_MODES = {"auto", "on", "off"}
 _REQUIRED_DRAFTER_MESSAGE = "drafter_path is required and must be non-empty when dflash is on"
 _THINK_BUDGET_FIELDS = {"max_tokens", "bias", "close", "until_first_write"}
 _THINK_CLOSE_MODES = {"bias", "force"}
+_MTP_MODES = {"auto", "on", "off"}
+_REASONING_EFFORTS = {"xhigh", "medium"}
 
 
 def is_mapping(value: object) -> TypeIs[Mapping[str, object]]:
@@ -52,17 +72,22 @@ def validate_think_budget_document(value: object) -> TypeIs[ThinkBudgetDocument]
     return True
 
 
+def _mode_field(value: Mapping[str, object], field: str, allowed: Collection[str], message: str) -> None:
+    if field not in value:
+        return
+    mode = value[field]
+    if not isinstance(mode, str):
+        raise TypeError(f"{field} must be a string")
+    if mode not in allowed:
+        raise ConfigurationError(message)
+
+
 def _document(value: object) -> ConfigDocument:
     if not is_mapping(value):
         raise TypeError("config must be an object")
     if unknown := set(value) - _CONFIG_FIELDS:
         raise ConfigurationError(f"unknown config fields: {', '.join(sorted(unknown))}")
-    if "dflash" in value:
-        mode = value["dflash"]
-        if not isinstance(mode, str):
-            raise TypeError("dflash must be a string")
-        if mode not in _DFLASH_MODES:
-            raise ConfigurationError("dflash must be auto, on, or off")
+    _mode_field(value, "dflash", _DFLASH_MODES, "dflash must be auto, on, or off")
     path = value.get("drafter_path")
     if path is not None and not isinstance(path, str):
         raise TypeError("drafter_path must be a string or None")
@@ -71,6 +96,8 @@ def _document(value: object) -> ConfigDocument:
         raise MissingDrafterPath(message)
     if value.get("dflash") == "on" and path is None:
         raise MissingDrafterPath(_REQUIRED_DRAFTER_MESSAGE)
+    _mode_field(value, "mtp", _MTP_MODES, "mtp must be auto, on, or off")
+    _mode_field(value, "reasoning_effort", _REASONING_EFFORTS, "reasoning_effort must be xhigh or medium")
     if "sampling" in value:
         _sampling(value["sampling"])
     if (budget := value.get("think_budget")) is not None:
@@ -98,4 +125,8 @@ def config_from_dict(data: object) -> SatyrnConfig:
                 until_first_write=budget.get("until_first_write", False),
             )
         ),
+        mtp=MTPMode(data.get("mtp", "auto")),
+        builtin_mtp_draft_tokens=data.get("builtin_mtp_draft_tokens", 0),
+        mtp_p_min=data.get("mtp_p_min"),
+        reasoning_effort=(None if (effort := data.get("reasoning_effort")) is None else ReasoningEffort(effort)),
     )
