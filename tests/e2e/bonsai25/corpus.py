@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 from collections.abc import Mapping
@@ -35,6 +36,7 @@ __all__ = [
     "is_reference",
     "load_bonsai_corpus",
     "load_reference",
+    "matches_bonsai_fingerprint",
     "nonnegative_int",
     "optional_int",
     "probability",
@@ -45,7 +47,8 @@ REFERENCE_PATH = Path(__file__).with_name("reference.json")
 CORPUS_PATH = Path(__file__).with_name("corpus.json")
 
 type Backend = Literal["metal", "cuda"]
-type BuildName = Literal["stock_cuda", "prism_cuda", "prism_metal"]
+type BuildName = Literal["stock_cuda", "prism_cuda", "prism_metal", "executed_prism_cuda"]
+type Device = Literal["cpu", "cuda", "metal"]
 type MetadataKind = Literal["bool", "int", "float", "string", "int-list", "string-list", "float-list"]
 type MTPMode = Literal["auto", "on", "off"]
 type ModelRole = Literal["q2_0", "metal", "cuda"]
@@ -109,7 +112,9 @@ _HADAMARD_KEYS = frozenset(
 _TENSOR_KEYS = frozenset({"dtype", "higher_precision", "mtp_only", "name", "shape", "transform"})
 _TRANSFORM_KEYS = frozenset({"block_size", "direction", "kind", "sign_tensor"})
 _METADATA_KEYS = frozenset({"key", "value", "value_type"})
-_FINGERPRINT_KEYS = frozenset({"architecture", "mtp_independent", "required_metadata", "required_tensors", "variant"})
+_FINGERPRINT_KEYS = frozenset(
+    {"architecture", "mtp_independent", "required_metadata", "required_mtp_tensors", "required_tensors", "variant"}
+)
 _DRAFT_VOCABULARY_KEYS = frozenset({"mapping", "shared_with_target", "size"})
 _INVENTORY_KEYS = frozenset(
     {
@@ -129,11 +134,24 @@ _MODEL_KEYS = frozenset({"filename", "repository", "revision", "size_bytes", "ta
 _RUNTIME_PIN_KEYS = frozenset({"commit", "release", "repository"})
 _MESSAGE_KEYS = frozenset({"content", "role"})
 _TOOL_KEYS = frozenset({"description", "name", "parameters_json"})
-_PROMPT_KEYS = frozenset({"id", "messages", "rendered", "runs", "token_ids", "tools"})
+_PROMPT_KEYS = frozenset(
+    {
+        "chat_template_kwargs",
+        "id",
+        "messages",
+        "reasoning_effort",
+        "render_request",
+        "rendered",
+        "runs",
+        "token_ids",
+        "tools",
+    }
+)
 _RUN_KEYS = frozenset(
     {
-        "command",
         "decode_tokens_per_second",
+        "device",
+        "id",
         "max_tokens",
         "model",
         "mtp",
@@ -142,25 +160,64 @@ _RUN_KEYS = frozenset(
         "oracle",
         "packing",
         "prefill_tokens_per_second",
+        "request",
         "runtime",
         "seed",
         "selected_logits",
+        "selected_logprobs",
+        "selected_position",
+        "selected_token_ids",
+        "server_command",
         "temperature",
         "token_ids",
     }
 )
-_TOLERANCE_KEYS = frozenset({"max_abs_logit_delta", "max_rel_logit_delta", "max_token_mismatches", "rationale"})
+_TOLERANCE_KEYS = frozenset(
+    {"blocked_reason", "max_abs_logprob_delta", "max_rel_logprob_delta", "max_token_mismatches", "rationale"}
+)
 _PACKING_DELTA_KEYS = frozenset(
     {
+        "baseline_logprobs",
+        "baseline_text",
+        "baseline_token_ids",
+        "candidate_logprobs",
+        "candidate_text",
+        "candidate_token_ids",
+        "common_token_ids",
         "expected_variation",
-        "max_abs_logit_delta",
-        "mean_abs_logit_delta",
+        "kind",
+        "max_abs_logprob_delta",
+        "mean_abs_logprob_delta",
         "packing",
         "position",
         "prompt",
+        "token_comparison",
         "token_mismatches",
     }
 )
+_REQUEST_KEYS = frozenset({"endpoint", "payload"})
+_REQUEST_PAYLOAD_KEYS = frozenset(
+    {"cache_prompt", "n_predict", "n_probs", "prompt", "return_tokens", "seed", "temperature"}
+)
+_REQUIRED_TENSOR_KEYS = frozenset({"dtype", "name", "shape", "transform"})
+_MATRIX_CELL_KEYS = frozenset(
+    {
+        "backend",
+        "blocked_reason",
+        "evidence",
+        "missing_prompts",
+        "model",
+        "mtp",
+        "prompts_captured",
+        "run_ids",
+        "runtime",
+        "status",
+    }
+)
+_RUN_MATRIX_KEYS = frozenset(
+    {"blocked_cells", "captured_cells", "cells", "complete", "not_applicable_cells", "partial_cells"}
+)
+_RUNTIME_COMPARISON_KEYS = frozenset({"baseline", "comparisons", "conclusion", "equivalent"})
 _CUDA_FLAG_KEYS = frozenset(
     {
         "GGML_CUDA",
@@ -177,8 +234,11 @@ _METAL_FLAG_KEYS = frozenset({"GGML_METAL_PQ2_COEF", "GGML_METAL_SSM_CONV_ROWS",
 _STOCK_BUILD_KEYS = frozenset({"backend", "cccl_version", "cmake_flags", "commit", "compiler", "executed", "runtime"})
 _PRISM_CUDA_BUILD_KEYS = _STOCK_BUILD_KEYS | {"flags"}
 _PRISM_METAL_BUILD_KEYS = frozenset({"backend", "cmake_flags", "commit", "compiler", "executed", "flags", "runtime"})
+_EXECUTED_BUILD_KEYS = _PRISM_CUDA_BUILD_KEYS
 _BACKEND_ENVIRONMENT_KEYS = frozenset({"backend", "driver", "executed", "hardware", "notes", "os", "toolkit"})
-_ACCEPTANCE_KEYS = frozenset({"blocked_gates", "commands", "model_hashes_match", "required_prompts"})
+_ACCEPTANCE_KEYS = frozenset(
+    {"blocked_gates", "commands", "complete", "matrix_complete", "model_hashes_match", "required_prompts"}
+)
 
 
 # --- Reference document types -------------------------------------------------
@@ -248,11 +308,19 @@ class TensorEntry(TypedDict, closed=True):
     higher_precision: bool
 
 
+class RequiredTensor(TypedDict, closed=True):
+    name: str
+    shape: list[int]
+    dtype: str
+    transform: Transform | None
+
+
 class Fingerprint(TypedDict, closed=True):
     architecture: str
     variant: Literal["bonsai25"]
     required_metadata: list[MetadataEntry]
-    required_tensors: list[str]
+    required_tensors: list[RequiredTensor]
+    required_mtp_tensors: list[RequiredTensor]
     mtp_independent: bool
 
 
@@ -311,39 +379,83 @@ class ToolSpec(TypedDict, closed=True):
     parameters_json: str
 
 
+class RequestPayload(TypedDict, closed=True):
+    prompt: str
+    temperature: float
+    seed: int
+    n_predict: int
+    n_probs: int
+    cache_prompt: bool
+    return_tokens: bool
+
+
+class RequestSpec(TypedDict, closed=True):
+    endpoint: Literal["/completion"]
+    payload: RequestPayload
+
+
+class RenderPayload(TypedDict, closed=True):
+    messages: list[ChatMessage]
+    tools: list[ToolSpec]
+    chat_template_kwargs: dict[str, str]
+
+
+class RenderRequest(TypedDict, closed=True):
+    endpoint: Literal["/apply-template"]
+    payload: RenderPayload
+
+
 class ReferenceRun(TypedDict, closed=True):
+    id: str
     runtime: RuntimeName
     model: ModelRole
     packing: Packing
     mtp: MTPMode
+    device: Device
     oracle: bool
     seed: int
     temperature: float
     max_tokens: int
     token_ids: list[int]
-    selected_logits: list[float]
+    selected_logits: list[float] | None
+    selected_logprobs: list[float]
+    selected_token_ids: list[int]
+    selected_position: int
     prefill_tokens_per_second: float
     decode_tokens_per_second: float
     mtp_drafts_offered: int
     mtp_drafts_accepted: int
-    command: str
+    server_command: str
+    request: RequestSpec
 
 
 class PromptSpec(TypedDict, closed=True):
     id: PromptID
     messages: list[ChatMessage]
     tools: list[ToolSpec]
+    reasoning_effort: Literal["xhigh", "medium"] | None
+    chat_template_kwargs: dict[str, str]
+    render_request: RenderRequest
     rendered: str
     token_ids: list[int]
     runs: list[ReferenceRun]
 
 
 class PackingDelta(TypedDict, closed=True):
-    packing: Literal["PQ2_0", "PTQ1_0"]
+    kind: Literal["packing", "runtime"]
+    packing: Packing
     prompt: str
     position: int
-    max_abs_logit_delta: float
-    mean_abs_logit_delta: float
+    common_token_ids: list[int]
+    baseline_logprobs: list[float]
+    candidate_logprobs: list[float]
+    max_abs_logprob_delta: float
+    mean_abs_logprob_delta: float
+    baseline_token_ids: list[int]
+    candidate_token_ids: list[int]
+    baseline_text: str
+    candidate_text: str
+    token_comparison: Literal["token_ids", "text"]
     token_mismatches: int
     expected_variation: str
 
@@ -356,9 +468,10 @@ class PackingComparison(TypedDict, closed=True):
 
 
 class ToleranceSet(TypedDict, closed=True):
-    max_abs_logit_delta: float
-    max_rel_logit_delta: float
-    max_token_mismatches: int
+    max_abs_logprob_delta: float
+    max_rel_logprob_delta: float
+    max_token_mismatches: int | None
+    blocked_reason: str | None
     rationale: str
 
 
@@ -420,6 +533,7 @@ class BuildIdentity(TypedDict, closed=True):
     stock_cuda: StockCudaBuildIdentity
     prism_cuda: PrismCudaBuildIdentity
     prism_metal: PrismMetalBuildIdentity
+    executed_prism_cuda: PrismCudaBuildIdentity
 
 
 class BackendEnvironmentEntry(TypedDict, closed=True):
@@ -437,20 +551,59 @@ class BackendEnvironment(TypedDict, closed=True):
     metal: BackendEnvironmentEntry
 
 
+class RunMatrixCell(TypedDict, closed=True):
+    runtime: RuntimeName
+    model: ModelRole
+    backend: Backend
+    mtp: MTPMode
+    status: Literal["captured", "partial", "blocked", "not-applicable"]
+    run_ids: list[str]
+    prompts_captured: list[str]
+    missing_prompts: list[str]
+    evidence: str
+    blocked_reason: str | None
+
+
+class RunMatrix(TypedDict, closed=True):
+    complete: bool
+    captured_cells: int
+    partial_cells: int
+    blocked_cells: int
+    not_applicable_cells: int
+    cells: list[RunMatrixCell]
+
+
+class RuntimeComparison(TypedDict, closed=True):
+    baseline: Literal["prism_q2_0"]
+    comparisons: list[PackingDelta]
+    equivalent: bool
+    conclusion: str
+
+
 class ReferenceAcceptance(TypedDict, closed=True):
+    complete: bool
+    matrix_complete: bool
     model_hashes_match: bool
     required_prompts: list[PromptID]
     commands: list[str]
     blocked_gates: list[str]
 
 
+class ChatTemplate(TypedDict, closed=True):
+    sha256: str
+    text: str
+
+
 class Reference(TypedDict, closed=True):
     format_version: int
     runtime_pins: RuntimePins
     models: Models
+    chat_template: ChatTemplate
     tensor_inventory: TensorInventories
+    run_matrix: RunMatrix
     prompts: list[PromptSpec]
     packing_comparison: PackingComparison
+    runtime_comparison: RuntimeComparison
     numerical_tolerances: NumericalTolerances
     build_identity: BuildIdentity
     backend_environment: BackendEnvironment
@@ -630,6 +783,17 @@ def is_tensor_entry(value: object) -> TypeIs[TensorEntry]:
     )
 
 
+def is_required_tensor(value: object) -> TypeIs[RequiredTensor]:
+    return (
+        _has_keys(value, _REQUIRED_TENSOR_KEYS)
+        and _nonempty_string(value.get("name"))
+        and _positive_int_list(value.get("shape"))
+        and bool(value.get("shape"))
+        and _nonempty_string(value.get("dtype"))
+        and (value.get("transform") is None or is_transform(value.get("transform")))
+    )
+
+
 def is_fingerprint(value: object) -> TypeIs[Fingerprint]:
     if not _has_keys(value, _FINGERPRINT_KEYS):
         return False
@@ -640,9 +804,70 @@ def is_fingerprint(value: object) -> TypeIs[Fingerprint]:
         return False
     if not all(is_metadata_entry(entry) for entry in required_metadata):
         return False
-    if not string_list(value.get("required_tensors")) or not value.get("required_tensors"):
-        return False
+    for key in ("required_tensors", "required_mtp_tensors"):
+        entries = value.get(key)
+        if not isinstance(entries, list) or not entries or not all(is_required_tensor(entry) for entry in entries):
+            return False
     return value.get("mtp_independent") is True
+
+
+def _sign_table_sha256(sign_values: list[int]) -> str:
+    return hashlib.sha256(json.dumps(sign_values, separators=(",", ":")).encode()).hexdigest()
+
+
+def _tensor_matches(required: RequiredTensor, tensor: TensorEntry) -> bool:
+    return (
+        tensor["name"] == required["name"]
+        and tensor["shape"] == required["shape"]
+        and tensor["dtype"] == required["dtype"]
+        and tensor["transform"] == required["transform"]
+    )
+
+
+def matches_bonsai_fingerprint(inventory: object) -> bool:  # noqa: PLR0911 - Independent contract fields.
+    if not _has_keys(inventory, _INVENTORY_KEYS):
+        return False
+    if inventory.get("architecture") != "qwen35":
+        return False
+    hadamard = inventory.get("hadamard")
+    fingerprint = inventory.get("fingerprint")
+    if not is_hadamard_metadata(hadamard) or not is_fingerprint(fingerprint):
+        return False
+    entries = {entry["key"]: entry["value"] for entry in fingerprint["required_metadata"]}
+    expected = {
+        "prism.hadamard.version": hadamard["version"],
+        "prism.hadamard.block_size": hadamard["block_size"],
+        "prism.hadamard.transform": hadamard["transform"],
+        "prism.hadamard.axis": hadamard["axis"],
+        "prism.hadamard.sign_mode": hadamard["sign_mode"],
+        "prism.hadamard.sign_widths": hadamard["sign_widths"],
+        "prism.hadamard.sign_table_sha256": _sign_table_sha256(hadamard["sign_values"]),
+        "prism.hadamard.gdn_v_grouped": hadamard["gdn_v_grouped"],
+        "prism.hadamard.tied_output": hadamard["tied_output"],
+    }
+    if entries != expected:
+        return False
+    tensor_values = inventory.get("tensors")
+    if not isinstance(tensor_values, list) or not all(is_tensor_entry(tensor) for tensor in tensor_values):
+        return False
+    tensors = cast("list[TensorEntry]", tensor_values)
+    by_name = {tensor["name"]: tensor for tensor in tensors}
+    if len(by_name) != len(tensors):
+        return False
+    for required in fingerprint["required_tensors"]:
+        tensor = by_name.get(required["name"])
+        if tensor is None or not _tensor_matches(required, tensor):
+            return False
+    required_mtp = fingerprint["required_mtp_tensors"]
+    present_mtp = [tensor for tensor in tensors if tensor["mtp_only"]]
+    if not present_mtp:
+        return True
+    if any(
+        required["name"] not in by_name or not _tensor_matches(required, by_name[required["name"]])
+        for required in required_mtp
+    ):
+        return False
+    return {tensor["name"] for tensor in present_mtp} == {required["name"] for required in required_mtp}
 
 
 def is_model_inventory(value: object) -> TypeIs[ModelInventory]:  # noqa: PLR0911, PLR0912 - Each field needs an independent runtime proof.
@@ -669,7 +894,7 @@ def is_model_inventory(value: object) -> TypeIs[ModelInventory]:  # noqa: PLR091
         return False
     mtp_only = value.get("mtp_only_tensors")
     higher_precision = value.get("higher_precision_tensors")
-    if not string_list(mtp_only) or not mtp_only or not set(mtp_only) <= set(names):
+    if not string_list(mtp_only) or not set(mtp_only) <= set(names):
         return False
     if not string_list(higher_precision) or not set(higher_precision) <= set(names):
         return False
@@ -680,8 +905,7 @@ def is_model_inventory(value: object) -> TypeIs[ModelInventory]:  # noqa: PLR091
     tied_output = value.get("tied_output")
     if not isinstance(tied_output, bool) or tied_output is not hadamard["tied_output"]:
         return False
-    fingerprint = value.get("fingerprint")
-    return is_fingerprint(fingerprint) and fingerprint["architecture"] == value.get("architecture")
+    return matches_bonsai_fingerprint(value)
 
 
 def is_runtime_pin(value: object) -> TypeIs[RuntimePin]:
@@ -771,21 +995,69 @@ def is_tool_spec(value: object) -> TypeIs[ToolSpec]:
     )
 
 
-def is_reference_run(value: object) -> TypeIs[ReferenceRun]:  # noqa: PLR0911, PLR0912 - Runtime proof spans independent fields.
+def _string_mapping(value: object) -> TypeIs[dict[str, str]]:
+    return is_string_key_mapping(value) and all(isinstance(item, str) for item in value.values())
+
+
+def is_request_payload(value: object) -> TypeIs[RequestPayload]:
+    if not _has_keys(value, _REQUEST_PAYLOAD_KEYS):
+        return False
+    if not _nonempty_string(value.get("prompt")):
+        return False
+    temperature = value.get("temperature")
+    n_predict = value.get("n_predict")
+    if not finite_number(temperature) or temperature < 0:
+        return False
+    if type(value.get("seed")) is not int or not nonnegative_int(n_predict) or n_predict == 0:
+        return False
+    if not nonnegative_int(value.get("n_probs")):
+        return False
+    return isinstance(value.get("cache_prompt"), bool) and isinstance(value.get("return_tokens"), bool)
+
+
+def is_request_spec(value: object) -> TypeIs[RequestSpec]:
+    return (
+        _has_keys(value, _REQUEST_KEYS)
+        and value.get("endpoint") == "/completion"
+        and is_request_payload(value.get("payload"))
+    )
+
+
+def is_render_request(value: object) -> TypeIs[RenderRequest]:
+    if not _has_keys(value, _REQUEST_KEYS) or value.get("endpoint") != "/apply-template":
+        return False
+    payload = value.get("payload")
+    if not _has_keys(payload, frozenset({"chat_template_kwargs", "messages", "tools"})):
+        return False
+    messages = payload.get("messages")
+    tools = payload.get("tools")
+    return (
+        isinstance(messages, list)
+        and bool(messages)
+        and all(is_chat_message(message) for message in messages)
+        and isinstance(tools, list)
+        and all(is_tool_spec(tool) for tool in tools)
+        and _string_mapping(payload.get("chat_template_kwargs"))
+    )
+
+
+def is_reference_run(value: object) -> TypeIs[ReferenceRun]:  # noqa: C901, PLR0911, PLR0912 - Runtime proof spans independent fields.
     if not _has_keys(value, _RUN_KEYS):
+        return False
+    if not _nonempty_string(value.get("id")):
         return False
     if (
         value.get("runtime") not in {"stock", "prism"}
         or value.get("model") not in _MODEL_PACKINGS
         or value.get("packing") not in {"Q2_0", "PQ2_0", "PTQ1_0"}
         or value.get("mtp") not in {"auto", "on", "off"}
+        or value.get("device") not in {"cpu", "cuda", "metal"}
         or not isinstance(value.get("oracle"), bool)
     ):
         return False
-    if value.get("model") != value.get("packing"):
-        packing_roles = {packing: role for role, packing in _MODEL_PACKINGS.items()}
-        if packing_roles.get(value.get("packing")) != value.get("model"):
-            return False
+    packing_roles = {packing: role for role, packing in _MODEL_PACKINGS.items()}
+    if packing_roles.get(value.get("packing")) != value.get("model"):
+        return False
     if type(value.get("seed")) is not int:
         return False
     temperature = value.get("temperature")
@@ -797,8 +1069,19 @@ def is_reference_run(value: object) -> TypeIs[ReferenceRun]:  # noqa: PLR0911, P
     token_ids = value.get("token_ids")
     if not _int_list(token_ids) or not token_ids or not all(token >= 0 for token in token_ids):
         return False
+    logprobs = value.get("selected_logprobs")
+    selected_ids = value.get("selected_token_ids")
+    if not _float_list(logprobs) or not logprobs or not _int_list(selected_ids):
+        return False
+    if len(logprobs) != len(selected_ids) or len(set(selected_ids)) != len(selected_ids):
+        return False
+    if any(token < 0 for token in selected_ids):
+        return False
+    position = value.get("selected_position")
+    if not nonnegative_int(position) or position >= len(token_ids):
+        return False
     selected_logits = value.get("selected_logits")
-    if not _float_list(selected_logits) or not selected_logits:
+    if selected_logits is not None and (not _float_list(selected_logits) or len(selected_logits) != len(selected_ids)):
         return False
     for key in ("prefill_tokens_per_second", "decode_tokens_per_second"):
         rate = value.get(key)
@@ -807,6 +1090,8 @@ def is_reference_run(value: object) -> TypeIs[ReferenceRun]:  # noqa: PLR0911, P
     offered = value.get("mtp_drafts_offered")
     accepted = value.get("mtp_drafts_accepted")
     if not nonnegative_int(offered) or not nonnegative_int(accepted) or accepted > offered:
+        return False
+    if not _nonempty_string(value.get("server_command")) or not is_request_spec(value.get("request")):
         return False
     if value.get("mtp") == "off":
         return offered == 0 and accepted == 0
@@ -826,6 +1111,21 @@ def is_prompt_spec(value: object) -> TypeIs[PromptSpec]:  # noqa: PLR0911 - Each
     tools = value.get("tools")
     if not isinstance(tools, list) or not all(is_tool_spec(tool) for tool in tools):
         return False
+    effort = value.get("reasoning_effort")
+    if effort is not None and effort not in {"xhigh", "medium"}:
+        return False
+    kwargs = value.get("chat_template_kwargs")
+    if not _string_mapping(kwargs):
+        return False
+    if effort is not None and kwargs.get("reasoning_effort") != effort:
+        return False
+    if effort is None and "reasoning_effort" in kwargs:
+        return False
+    render = value.get("render_request")
+    if not is_render_request(render) or render["payload"]["messages"] != messages:
+        return False
+    if render["payload"]["tools"] != tools or render["payload"]["chat_template_kwargs"] != kwargs:
+        return False
     if not _nonempty_string(value.get("rendered")):
         return False
     token_ids = value.get("token_ids")
@@ -838,11 +1138,15 @@ def is_prompt_spec(value: object) -> TypeIs[PromptSpec]:  # noqa: PLR0911 - Each
 def is_tolerance_set(value: object) -> TypeIs[ToleranceSet]:
     if not _has_keys(value, _TOLERANCE_KEYS):
         return False
-    for key in ("max_abs_logit_delta", "max_rel_logit_delta"):
+    for key in ("max_abs_logprob_delta", "max_rel_logprob_delta"):
         tolerance = value.get(key)
         if not finite_number(tolerance) or tolerance < 0:
             return False
-    if not nonnegative_int(value.get("max_token_mismatches")):
+    mismatches = value.get("max_token_mismatches")
+    blocked = value.get("blocked_reason")
+    if mismatches is not None and (not nonnegative_int(mismatches) or blocked is not None):
+        return False
+    if mismatches is None and not _nonempty_string(blocked):
         return False
     return _nonempty_string(value.get("rationale"))
 
@@ -856,18 +1160,65 @@ def is_numerical_tolerances(value: object) -> TypeIs[NumericalTolerances]:
     )
 
 
-def is_packing_delta(value: object) -> TypeIs[PackingDelta]:
+def _delta_matches(a: list[float], b: list[float]) -> bool:
+    return all(abs(left - right) <= 1e-9 for left, right in zip(a, b, strict=True))
+
+
+def is_packing_delta(value: object) -> TypeIs[PackingDelta]:  # noqa: C901, PLR0911, PLR0912 - Independent comparison fields.
     if not _has_keys(value, _PACKING_DELTA_KEYS):
         return False
-    if value.get("packing") not in {"PQ2_0", "PTQ1_0"} or not _nonempty_string(value.get("prompt")):
+    if value.get("kind") not in {"packing", "runtime"}:
         return False
-    if not nonnegative_int(value.get("position")):
+    if value.get("packing") not in {"Q2_0", "PQ2_0", "PTQ1_0"} or value.get("prompt") not in _PROMPT_IDS:
         return False
-    for key in ("max_abs_logit_delta", "mean_abs_logit_delta"):
-        delta = value.get(key)
-        if not finite_number(delta) or delta < 0:
+    if value.get("position") != 0:
+        return False
+    common = value.get("common_token_ids")
+    baseline = value.get("baseline_logprobs")
+    candidate = value.get("candidate_logprobs")
+    if not _int_list(common) or not common or len(set(common)) != len(common):
+        return False
+    if (
+        not _float_list(baseline)
+        or not _float_list(candidate)
+        or len(baseline) != len(common)
+        or len(candidate) != len(common)
+    ):
+        return False
+    if any(token < 0 for token in common):
+        return False
+    deltas = [abs(left - right) for left, right in zip(baseline, candidate, strict=True)]
+    max_abs = value.get("max_abs_logprob_delta")
+    mean_abs = value.get("mean_abs_logprob_delta")
+    if not finite_number(max_abs) or abs(max_abs - max(deltas)) > 1e-9:
+        return False
+    if not finite_number(mean_abs) or abs(mean_abs - sum(deltas) / len(deltas)) > 1e-9:
+        return False
+    baseline_ids = value.get("baseline_token_ids")
+    candidate_ids = value.get("candidate_token_ids")
+    if not _int_list(baseline_ids) or not baseline_ids or any(token < 0 for token in baseline_ids):
+        return False
+    if not _int_list(candidate_ids) or any(token < 0 for token in candidate_ids):
+        return False
+    baseline_text = value.get("baseline_text")
+    candidate_text = value.get("candidate_text")
+    if not isinstance(baseline_text, str) or not isinstance(candidate_text, str):
+        return False
+    mismatches = value.get("token_mismatches")
+    if not nonnegative_int(mismatches):
+        return False
+    comparison = value.get("token_comparison")
+    if comparison == "token_ids":
+        if len(candidate_ids) != len(baseline_ids):
             return False
-    return nonnegative_int(value.get("token_mismatches")) and _nonempty_string(value.get("expected_variation"))
+        observed = sum(1 for left, right in zip(baseline_ids, candidate_ids, strict=True) if left != right)
+    elif comparison == "text":
+        if candidate_ids or not baseline_text or baseline_text != candidate_text:
+            return False
+        observed = 0
+    else:
+        return False
+    return mismatches == observed and _nonempty_string(value.get("expected_variation"))
 
 
 def is_packing_comparison(value: object) -> TypeIs[PackingComparison]:
@@ -881,6 +1232,19 @@ def is_packing_comparison(value: object) -> TypeIs[PackingComparison]:
     comparisons = cast("list[PackingDelta]", comparison_values)
     packings = {delta["packing"] for delta in comparisons}
     return packings == {"PQ2_0", "PTQ1_0"} and _nonempty_string(value.get("conclusion"))
+
+
+def is_runtime_comparison(value: object) -> TypeIs[RuntimeComparison]:
+    if not _has_keys(value, _RUNTIME_COMPARISON_KEYS) or value.get("baseline") != "prism_q2_0":
+        return False
+    if not isinstance(value.get("equivalent"), bool) or not _nonempty_string(value.get("conclusion")):
+        return False
+    comparison_values = value.get("comparisons")
+    return (
+        isinstance(comparison_values, list)
+        and bool(comparison_values)
+        and all(is_packing_delta(delta) and delta["kind"] == "runtime" for delta in comparison_values)
+    )
 
 
 def _flag_value(value: object) -> bool:
@@ -944,12 +1308,22 @@ def is_prism_metal_build(value: object) -> TypeIs[PrismMetalBuildIdentity]:
     )
 
 
+def is_executed_prism_cuda_build(value: object) -> TypeIs[PrismCudaBuildIdentity]:
+    if not _has_keys(value, _EXECUTED_BUILD_KEYS) or not _is_build_common(value, "cuda", "prism"):
+        return False
+    if value.get("executed") is not True or not _nonempty_string(value.get("cccl_version")):
+        return False
+    flags = value.get("flags")
+    return is_cuda_build_flags(flags) and flags["GGML_CUDA_CCCL_VERSION"] == value.get("cccl_version")
+
+
 def is_build_identity(value: object) -> TypeIs[BuildIdentity]:
     return (
-        _has_keys(value, frozenset({"stock_cuda", "prism_cuda", "prism_metal"}))
+        _has_keys(value, frozenset({"executed_prism_cuda", "prism_cuda", "prism_metal", "stock_cuda"}))
         and is_stock_cuda_build(value.get("stock_cuda"))
         and is_prism_cuda_build(value.get("prism_cuda"))
         and is_prism_metal_build(value.get("prism_metal"))
+        and is_executed_prism_cuda_build(value.get("executed_prism_cuda"))
     )
 
 
@@ -978,8 +1352,57 @@ def is_backend_environment(value: object) -> TypeIs[BackendEnvironment]:
     )
 
 
-def is_reference_acceptance(value: object) -> TypeIs[ReferenceAcceptance]:
+def is_run_matrix_cell(value: object) -> TypeIs[RunMatrixCell]:  # noqa: PLR0911 - One return per status branch.
+    if not _has_keys(value, _MATRIX_CELL_KEYS):
+        return False
+    if (
+        value.get("runtime") not in {"stock", "prism"}
+        or value.get("model") not in _MODEL_PACKINGS
+        or value.get("backend") not in {"cuda", "metal"}
+        or value.get("mtp") not in {"auto", "on", "off"}
+        or value.get("status") not in {"captured", "partial", "blocked", "not-applicable"}
+    ):
+        return False
+    for key in ("run_ids", "prompts_captured", "missing_prompts"):
+        if not string_list(value.get(key)):
+            return False
+    if not _nonempty_string(value.get("evidence")):
+        return False
+    blocked = value.get("blocked_reason")
+    if blocked is not None and not _nonempty_string(blocked):
+        return False
+    status = value.get("status")
+    if status == "captured":
+        return bool(value.get("run_ids")) and blocked is None
+    if status in {"partial", "blocked"}:
+        return bool(blocked)
+    return not value.get("run_ids") and blocked is not None
+
+
+def is_run_matrix(value: object) -> TypeIs[RunMatrix]:
+    if not _has_keys(value, _RUN_MATRIX_KEYS) or not isinstance(value.get("complete"), bool):
+        return False
+    cells = value.get("cells")
+    if not isinstance(cells, list) or not cells or not all(is_run_matrix_cell(cell) for cell in cells):
+        return False
+    statuses = [cell["status"] for cell in cast("list[RunMatrixCell]", cells)]
+    counts = {
+        "captured_cells": statuses.count("captured"),
+        "partial_cells": statuses.count("partial"),
+        "blocked_cells": statuses.count("blocked"),
+        "not_applicable_cells": statuses.count("not-applicable"),
+    }
+    if any(value.get(key) != count for key, count in counts.items()):
+        return False
+    return value.get("complete") is (counts["captured_cells"] == len(cells))
+
+
+def is_reference_acceptance(value: object) -> TypeIs[ReferenceAcceptance]:  # noqa: PLR0911 - One return per acceptance branch.
     if not _has_keys(value, _ACCEPTANCE_KEYS) or value.get("model_hashes_match") is not True:
+        return False
+    complete = value.get("complete")
+    matrix_complete = value.get("matrix_complete")
+    if not isinstance(complete, bool) or not isinstance(matrix_complete, bool):
         return False
     required_prompts = value.get("required_prompts")
     if not isinstance(required_prompts, list) or not required_prompts:
@@ -992,13 +1415,39 @@ def is_reference_acceptance(value: object) -> TypeIs[ReferenceAcceptance]:
     if not string_list(commands) or not commands or not all(commands):
         return False
     blocked = value.get("blocked_gates")
-    return string_list(blocked)
+    if not string_list(blocked):
+        return False
+    if complete:
+        return matrix_complete and not blocked
+    return True
+
+
+def _run_index(prompts: list[PromptSpec]) -> dict[str, ReferenceRun]:
+    return {run["id"]: run for prompt in prompts for run in prompt["runs"]}
+
+
+def _observed_delta(comparisons: list[PackingDelta]) -> tuple[float, float, int]:
+    max_abs = max(record["max_abs_logprob_delta"] for record in comparisons)
+    max_rel = max(
+        abs(record["baseline_logprobs"][0] - record["candidate_logprobs"][0]) / abs(record["baseline_logprobs"][0])
+        for record in comparisons
+    )
+    mismatches = max(record["token_mismatches"] for record in comparisons)
+    return max_abs, max_rel, mismatches
+
+
+def _tolerance_covers(tolerance: ToleranceSet, observed: tuple[float, float, int]) -> bool:
+    max_abs, max_rel, mismatches = observed
+    if max_abs > tolerance["max_abs_logprob_delta"] or max_rel > tolerance["max_rel_logprob_delta"]:
+        return False
+    allowed = tolerance["max_token_mismatches"]
+    return allowed is None or mismatches <= allowed
 
 
 def is_reference(value: object) -> TypeIs[Reference]:  # noqa: C901, PLR0911, PLR0912 - Contract proof spans independent sections.
     if not _has_keys(value, frozenset(Reference.__annotations__)):
         return False
-    if value.get("format_version") != 1:
+    if value.get("format_version") != 2:
         return False
     runtime_pins_value = value.get("runtime_pins")
     models_value = value.get("models")
@@ -1006,24 +1455,119 @@ def is_reference(value: object) -> TypeIs[Reference]:  # noqa: C901, PLR0911, PL
         return False
     if not is_models(models_value):
         return False
+    template = value.get("chat_template")
+    if not _has_keys(template, frozenset({"sha256", "text"})):
+        return False
+    text = template.get("text")
+    digest = template.get("sha256")
+    if not is_sha256(digest) or not _nonempty_string(text):
+        return False
+    if hashlib.sha256(text.encode()).hexdigest() != digest:
+        return False
     inventory = value.get("tensor_inventory")
     if not _has_keys(inventory, frozenset({"q2_0", "metal", "cuda"})):
         return False
     for role in _MODEL_PACKINGS:
-        if not is_model_inventory(inventory.get(role)):
+        model_inventory = inventory.get(role)
+        if not is_model_inventory(model_inventory):
             return False
+        if model_inventory["chat_template_sha256"] != template["sha256"]:
+            return False
+    matrix = value.get("run_matrix")
+    if not is_run_matrix(matrix):
+        return False
     prompt_values = value.get("prompts")
     if not isinstance(prompt_values, list) or not all(is_prompt_spec(prompt) for prompt in prompt_values):
         return False
     prompts = cast("list[PromptSpec]", prompt_values)
-    prompt_ids = {prompt["id"] for prompt in prompts}
-    if prompt_ids != _PROMPT_IDS or len(prompts) != len(_PROMPT_IDS):
+    prompt_ids = [prompt["id"] for prompt in prompts]
+    if set(prompt_ids) != _PROMPT_IDS or len(prompt_ids) != len(_PROMPT_IDS):
         return False
-    if not all(any(run["oracle"] for run in prompt["runs"]) for prompt in prompts):
+    runs = _run_index(prompts)
+    if len(runs) != sum(len(prompt["runs"]) for prompt in prompts):
         return False
-    if not is_packing_comparison(value.get("packing_comparison")):
+    for prompt in prompts:
+        if not all(run["request"]["payload"]["prompt"] == prompt["rendered"] for run in prompt["runs"]):
+            return False
+        if not any(run["oracle"] for run in prompt["runs"]):
+            return False
+        if not all(run["selected_logits"] is None for run in prompt["runs"]):
+            return False
+    cells = matrix["cells"]
+    if len(cells) != len({"stock", "prism"}) * len(_MODEL_PACKINGS) * len({"off", "on"}):
         return False
-    if not is_numerical_tolerances(value.get("numerical_tolerances")):
+    seen: set[tuple[str, str, str]] = set()
+    for cell in cells:
+        key = (cell["runtime"], cell["model"], cell["mtp"])
+        if key in seen:
+            return False
+        seen.add(key)
+        expected_backend = "metal" if cell["model"] == "metal" and cell["runtime"] == "prism" else "cuda"
+        if cell["backend"] != expected_backend:
+            return False
+        matching = {
+            run["id"]
+            for run in runs.values()
+            if run["runtime"] == cell["runtime"] and run["model"] == cell["model"] and run["mtp"] == cell["mtp"]
+        }
+        if cell["status"] == "captured":
+            if set(cell["run_ids"]) != matching:
+                return False
+        elif cell["run_ids"]:
+            return False
+    packing = value.get("packing_comparison")
+    if not is_packing_comparison(packing):
+        return False
+    comparisons = packing["comparisons"]
+    if len(comparisons) != len(_PROMPT_IDS) * 2:
+        return False
+    for prompt_id in _PROMPT_IDS:
+        records = [record for record in comparisons if record["prompt"] == prompt_id]
+        if {record["packing"] for record in records} != {"PQ2_0", "PTQ1_0"}:
+            return False
+        baseline_id = f"prism-q2_0-on-{prompt_id}"
+        ptq_id = f"prism-cuda-on-{prompt_id}"
+        if baseline_id not in runs or ptq_id not in runs:
+            return False
+        baseline_run = runs[baseline_id]
+        ptq_run = runs[ptq_id]
+        for record in records:
+            if record["baseline_logprobs"] != baseline_run["selected_logprobs"]:
+                return False
+            if record["baseline_token_ids"] != baseline_run["token_ids"]:
+                return False
+            if record["packing"] == "PTQ1_0":
+                if record["candidate_logprobs"] != ptq_run["selected_logprobs"]:
+                    return False
+                if record["candidate_token_ids"] != ptq_run["token_ids"]:
+                    return False
+            elif record["token_comparison"] != "text":
+                return False
+    runtime = value.get("runtime_comparison")
+    if not is_runtime_comparison(runtime):
+        return False
+    if len(runtime["comparisons"]) != len(_PROMPT_IDS):
+        return False
+    for record in runtime["comparisons"]:
+        baseline_id = f"prism-q2_0-on-{record['prompt']}"
+        stock_id = f"stock-q2_0-on-{record['prompt']}"
+        if baseline_id not in runs or stock_id not in runs:
+            return False
+        if record["baseline_logprobs"] != runs[baseline_id]["selected_logprobs"]:
+            return False
+        if record["candidate_logprobs"] != runs[stock_id]["selected_logprobs"]:
+            return False
+        if record["candidate_token_ids"] != runs[stock_id]["token_ids"]:
+            return False
+    tolerances = value.get("numerical_tolerances")
+    if not is_numerical_tolerances(tolerances):
+        return False
+    if not _tolerance_covers(tolerances["stock_vs_prism_q2_0"], _observed_delta(runtime["comparisons"])):
+        return False
+    packing_tolerance = tolerances["q2_0_vs_default_packing"]
+    if not _tolerance_covers(packing_tolerance, _observed_delta(comparisons)):
+        return False
+    if packing_tolerance["max_token_mismatches"] is not None:
         return False
     builds_value = value.get("build_identity")
     if not is_build_identity(builds_value):
@@ -1033,14 +1577,34 @@ def is_reference(value: object) -> TypeIs[Reference]:  # noqa: C901, PLR0911, PL
         return False
     if builds_value["stock_cuda"]["commit"] != runtime_pins_value["stock"]["commit"]:
         return False
-    if builds_value["prism_cuda"]["commit"] != runtime_pins_value["prism"]["commit"]:
+    for name in ("prism_cuda", "prism_metal", "executed_prism_cuda"):
+        if builds_value[name]["commit"] != runtime_pins_value["prism"]["commit"]:
+            return False
+    if builds_value["executed_prism_cuda"]["executed"] is not True:
         return False
-    if builds_value["prism_metal"]["commit"] != runtime_pins_value["prism"]["commit"]:
+    if builds_value["prism_cuda"]["executed"] is not False:
         return False
     acceptance = value.get("reference_acceptance")
-    return is_reference_acceptance(acceptance) and acceptance["required_prompts"] == [
-        prompt["id"] for prompt in prompts
-    ]
+    if not is_reference_acceptance(acceptance):
+        return False
+    if acceptance["matrix_complete"] is not matrix["complete"]:
+        return False
+    if acceptance["complete"] is not (matrix["complete"] and not acceptance["blocked_gates"]):
+        return False
+    if acceptance["required_prompts"] != prompt_ids:
+        return False
+    gates = " ".join(acceptance["blocked_gates"])
+    for gate in (
+        "raw-selected-logits-unavailable",
+        "metal-live-reference",
+        "pq2-mtp-off-token-ids",
+        "pq2-mtp-on-run",
+        "prism-cccl-v3.4.3-testing-build",
+        "packing-token-equivalence",
+    ):
+        if gate not in gates:
+            return False
+    return True
 
 
 # --- Loaders and live corpus validation --------------------------------------

@@ -1,5 +1,5 @@
 {
-  "format_version": 1,
+  "format_version": 2,
   "runtime_pins": {
     "stock": {
       "repository": "ggml-org/llama.cpp",
@@ -67,6 +67,10 @@
         }
       }
     }
+  },
+  "chat_template": {
+    "sha256": "c3cf9e34abf4f9e36c2d72165aa9c132d3e2a725b6c2586aaa3a8af9d7a81041",
+    "text": "{%- set image_count = namespace(value=0) %}\n{%- set video_count = namespace(value=0) %}\n{%- macro render_content(content, do_vision_count, is_system_content=false) %}\n    {%- if content is string %}\n        {{- content }}\n    {%- elif content is iterable and content is not mapping %}\n        {%- for item in content %}\n            {%- if 'image' in item or 'image_url' in item or item.type == 'image' %}\n                {%- if is_system_content %}\n                    {{- raise_exception('System message cannot contain images.') }}\n                {%- endif %}\n                {%- if do_vision_count %}\n                    {%- set image_count.value = image_count.value + 1 %}\n                {%- endif %}\n                {%- if add_vision_id %}\n                    {{- 'Picture ' ~ image_count.value ~ ': ' }}\n                {%- endif %}\n                {{- '<|vision_start|><|image_pad|><|vision_end|>' }}\n            {%- elif 'video' in item or item.type == 'video' %}\n                {%- if is_system_content %}\n                    {{- raise_exception('System message cannot contain videos.') }}\n                {%- endif %}\n                {%- if do_vision_count %}\n                    {%- set video_count.value = video_count.value + 1 %}\n                {%- endif %}\n                {%- if add_vision_id %}\n                    {{- 'Video ' ~ video_count.value ~ ': ' }}\n                {%- endif %}\n                {{- '<|vision_start|><|video_pad|><|vision_end|>' }}\n            {%- elif 'text' in item %}\n                {{- item.text }}\n            {%- else %}\n                {{- raise_exception('Unexpected item type in content.') }}\n            {%- endif %}\n        {%- endfor %}\n    {%- elif content is none or content is undefined %}\n        {{- '' }}\n    {%- else %}\n        {{- raise_exception('Unexpected content type.') }}\n    {%- endif %}\n{%- endmacro %}\n{%- if not messages %}\n    {{- raise_exception('No messages provided.') }}\n{%- endif %}\n{%- set reasoning_instructions = '' %}\n{%- if enable_thinking is undefined or enable_thinking is true %}\n    {%- set resolved_reasoning_effort = reasoning_effort|default('xhigh') %}\n    {%- if resolved_reasoning_effort not in ('xhigh', 'medium', 'low') %}\n        {{- raise_exception('Unexpected reasoning effort ' ~ reasoning_effort ~ '. Supported types are xhigh (default), medium, and low.') }}\n    {%- endif %}\n    {%- if resolved_reasoning_effort == 'xhigh' %}\n        {%- set reasoning_instructions = 'Reasoning effort is set to xhigh. Please think carefully through the task, validate key assumptions, consider plausible alternatives, and prioritize correctness, consistency, and clarity in the final answer.' %}\n    {%- elif resolved_reasoning_effort == 'low' %}\n        {%- set reasoning_instructions = 'Reasoning effort is set to low. Keep your thinking brief and focused, moving directly to the conclusion without unnecessary elaboration.' %}\n    {%- endif %}\n{%- endif %}\n{%- if tools and tools is iterable and tools is not mapping %}\n    {{- '<|im_start|>system\\n' }}\n    {%- if reasoning_instructions %}\n        {{- reasoning_instructions + '\\n\\n' }}\n    {%- endif %}\n    {{- \"# Tools\\n\\nYou have access to the following functions:\\n\\n<tools>\" }}\n    {%- for tool in tools %}\n        {{- \"\\n\" }}\n        {{- tool | tojson }}\n    {%- endfor %}\n    {{- \"\\n</tools>\" }}\n    {{- '\\n\\nIf you choose to call a function ONLY reply in the following format with NO suffix:\\n\\n<tool_call>\\n<function=example_function_name>\\n<parameter=example_parameter_1>\\nvalue_1\\n</parameter>\\n<parameter=example_parameter_2>\\nThis is the value for the second parameter\\nthat can span\\nmultiple lines\\n</parameter>\\n</function>\\n</tool_call>\\n\\n<IMPORTANT>\\nReminder:\\n- Function calls MUST follow the specified format: an inner <function=...></function> block must be nested within <tool_call></tool_call> XML tags\\n- Required parameters MUST be specified\\n- You may provide optional reasoning for your function call in natural language BEFORE the function call, but NOT after\\n- If there is no function call available, answer the question like normal with your current knowledge and do not tell the user about function calls\\n</IMPORTANT>' }}\n    {%- if messages[0].role == 'system' %}\n        {%- set content = render_content(messages[0].content, false, true)|trim %}\n        {%- if content %}\n            {{- '\\n\\n' + content }}\n        {%- endif %}\n    {%- endif %}\n    {{- '<|im_end|>\\n' }}\n{%- else %}\n    {%- if messages[0].role == 'system' %}\n        {%- set content = render_content(messages[0].content, false, true)|trim %}\n        {%- if content %}\n            {{- '<|im_start|>system\\n' + (reasoning_instructions + '\\n\\n' if reasoning_instructions else '')  + content + '<|im_end|>\\n' }}\n        {%- elif reasoning_instructions %}\n            {{- '<|im_start|>system\\n' + reasoning_instructions + '<|im_end|>\\n' }}\n        {%- endif %}\n    {%- elif reasoning_instructions %}\n        {{- '<|im_start|>system\\n' + reasoning_instructions + '<|im_end|>\\n' }}\n    {%- endif %}\n{%- endif %}\n{%- set ns = namespace(multi_step_tool=true, last_query_index=messages|length - 1) %}\n{%- for message in messages[::-1] %}\n    {%- set index = (messages|length - 1) - loop.index0 %}\n    {%- if ns.multi_step_tool and message.role == \"user\" %}\n        {%- set content = render_content(message.content, false)|trim %}\n        {%- if not(content.startswith('<tool_response>') and content.endswith('</tool_response>')) %}\n            {%- set ns.multi_step_tool = false %}\n            {%- set ns.last_query_index = index %}\n        {%- endif %}\n    {%- endif %}\n{%- endfor %}\n{%- if ns.multi_step_tool %}\n    {{- raise_exception('No user query found in messages.') }}\n{%- endif %}\n{%- for message in messages %}\n    {%- set content = render_content(message.content, true)|trim %}\n    {%- if message.role == \"system\" %}\n        {%- if not loop.first %}\n            {{- raise_exception('System message must be at the beginning.') }}\n        {%- endif %}\n    {%- elif message.role == \"user\" %}\n        {{- '<|im_start|>' + message.role + '\\n' + content + '<|im_end|>' + '\\n' }}\n    {%- elif message.role == \"assistant\" %}\n        {%- set reasoning_content = '' %}\n        {%- if message.reasoning_content is string %}\n            {%- set reasoning_content = message.reasoning_content %}\n        {%- endif %}\n        {%- set reasoning_content = reasoning_content|trim %}\n        {%- if preserve_thinking is undefined or preserve_thinking is true or loop.index0 > ns.last_query_index %}\n            {{- '<|im_start|>' + message.role + '\\n<think>\\n' + reasoning_content + '\\n</think>\\n\\n' + content }}\n        {%- else %}\n            {{- '<|im_start|>' + message.role + '\\n' + content }}\n        {%- endif %}\n        {%- if message.tool_calls and message.tool_calls is iterable and message.tool_calls is not mapping %}\n            {%- for tool_call in message.tool_calls %}\n                {%- if tool_call.function is defined %}\n                    {%- set tool_call = tool_call.function %}\n                {%- endif %}\n                {%- if loop.first %}\n                    {%- if content|trim %}\n                        {{- '\\n\\n<tool_call>\\n<function=' + tool_call.name + '>\\n' }}\n                    {%- else %}\n                        {{- '<tool_call>\\n<function=' + tool_call.name + '>\\n' }}\n                    {%- endif %}\n                {%- else %}\n                    {{- '\\n<tool_call>\\n<function=' + tool_call.name + '>\\n' }}\n                {%- endif %}\n                {%- if tool_call.arguments is defined and tool_call.arguments != '' %}\n                    {%- for args_name, args_value in tool_call.arguments|items %}\n                        {{- '<parameter=' + args_name + '>\\n' }}\n                        {%- set args_value = args_value | string if args_value is string else args_value | tojson | safe %}\n                        {{- args_value }}\n                        {{- '\\n</parameter>\\n' }}\n                    {%- endfor %}\n                {%- endif %}\n                {{- '</function>\\n</tool_call>' }}\n            {%- endfor %}\n        {%- endif %}\n        {{- '<|im_end|>\\n' }}\n    {%- elif message.role == \"tool\" %}\n        {%- if loop.previtem and loop.previtem.role != \"tool\" %}\n            {{- '<|im_start|>user' }}\n        {%- endif %}\n        {{- '\\n<tool_response>\\n' }}\n        {{- content }}\n        {{- '\\n</tool_response>' }}\n        {%- if not loop.last and loop.nextitem.role != \"tool\" %}\n            {{- '<|im_end|>\\n' }}\n        {%- elif loop.last %}\n            {{- '<|im_end|>\\n' }}\n        {%- endif %}\n    {%- else %}\n        {{- raise_exception('Unexpected message role.') }}\n    {%- endif %}\n{%- endfor %}\n{%- if add_generation_prompt %}\n    {{- '<|im_start|>assistant\\n' }}\n    {%- if enable_thinking is defined and enable_thinking is false %}\n        {{- '<think>\\n\\n</think>\\n\\n' }}\n    {%- else %}\n        {{- '<think>\\n' }}\n    {%- endif %}\n{%- endif %}"
   },
   "tensor_inventory": {
     "q2_0": {
@@ -40925,13 +40929,229 @@
             "key": "prism.hadamard.transform",
             "value_type": "string",
             "value": "normalized-sylvester-walsh-hadamard"
+          },
+          {
+            "key": "prism.hadamard.axis",
+            "value_type": "string",
+            "value": "input-last-dimension"
+          },
+          {
+            "key": "prism.hadamard.sign_mode",
+            "value_type": "string",
+            "value": "explicit"
+          },
+          {
+            "key": "prism.hadamard.sign_widths",
+            "value_type": "int-list",
+            "value": [
+              5120,
+              6144,
+              17408
+            ]
+          },
+          {
+            "key": "prism.hadamard.sign_table_sha256",
+            "value_type": "string",
+            "value": "939b15735899a3cd7f34fcf0dd80930b636c6c8b2ff99276c0290a8fe67fa645"
+          },
+          {
+            "key": "prism.hadamard.gdn_v_grouped",
+            "value_type": "bool",
+            "value": true
+          },
+          {
+            "key": "prism.hadamard.tied_output",
+            "value_type": "bool",
+            "value": false
           }
         ],
         "required_tensors": [
-          "token_embd.weight",
-          "output.weight",
-          "blk.0.attn_qkv.weight",
-          "blk.0.ffn_down.weight"
+          {
+            "name": "token_embd.weight",
+            "shape": [
+              5120,
+              248320
+            ],
+            "dtype": "Q2_0",
+            "transform": {
+              "kind": "hadamard",
+              "direction": "inverse",
+              "block_size": 1024,
+              "sign_tensor": null
+            }
+          },
+          {
+            "name": "output.weight",
+            "shape": [
+              5120,
+              248320
+            ],
+            "dtype": "Q2_0",
+            "transform": {
+              "kind": "hadamard",
+              "direction": "forward",
+              "block_size": 1024,
+              "sign_tensor": null
+            }
+          },
+          {
+            "name": "blk.0.attn_qkv.weight",
+            "shape": [
+              5120,
+              10240
+            ],
+            "dtype": "Q2_0",
+            "transform": {
+              "kind": "hadamard",
+              "direction": "forward",
+              "block_size": 1024,
+              "sign_tensor": null
+            }
+          },
+          {
+            "name": "blk.0.ffn_down.weight",
+            "shape": [
+              17408,
+              5120
+            ],
+            "dtype": "Q2_0",
+            "transform": {
+              "kind": "hadamard",
+              "direction": "forward",
+              "block_size": 1024,
+              "sign_tensor": null
+            }
+          }
+        ],
+        "required_mtp_tensors": [
+          {
+            "name": "blk.64.attn_k.weight",
+            "shape": [
+              5120,
+              1024
+            ],
+            "dtype": "Q4_0",
+            "transform": null
+          },
+          {
+            "name": "blk.64.attn_k_norm.weight",
+            "shape": [
+              256
+            ],
+            "dtype": "F32",
+            "transform": null
+          },
+          {
+            "name": "blk.64.attn_norm.weight",
+            "shape": [
+              5120
+            ],
+            "dtype": "F32",
+            "transform": null
+          },
+          {
+            "name": "blk.64.attn_output.weight",
+            "shape": [
+              6144,
+              5120
+            ],
+            "dtype": "Q4_0",
+            "transform": null
+          },
+          {
+            "name": "blk.64.attn_q.weight",
+            "shape": [
+              5120,
+              12288
+            ],
+            "dtype": "Q4_0",
+            "transform": null
+          },
+          {
+            "name": "blk.64.attn_q_norm.weight",
+            "shape": [
+              256
+            ],
+            "dtype": "F32",
+            "transform": null
+          },
+          {
+            "name": "blk.64.attn_v.weight",
+            "shape": [
+              5120,
+              1024
+            ],
+            "dtype": "Q4_0",
+            "transform": null
+          },
+          {
+            "name": "blk.64.ffn_down.weight",
+            "shape": [
+              17408,
+              5120
+            ],
+            "dtype": "Q4_0",
+            "transform": null
+          },
+          {
+            "name": "blk.64.ffn_gate.weight",
+            "shape": [
+              5120,
+              17408
+            ],
+            "dtype": "Q4_0",
+            "transform": null
+          },
+          {
+            "name": "blk.64.ffn_up.weight",
+            "shape": [
+              5120,
+              17408
+            ],
+            "dtype": "Q4_0",
+            "transform": null
+          },
+          {
+            "name": "blk.64.nextn.eh_proj.weight",
+            "shape": [
+              10240,
+              5120
+            ],
+            "dtype": "Q4_0",
+            "transform": null
+          },
+          {
+            "name": "blk.64.nextn.enorm.weight",
+            "shape": [
+              5120
+            ],
+            "dtype": "F32",
+            "transform": null
+          },
+          {
+            "name": "blk.64.nextn.hnorm.weight",
+            "shape": [
+              5120
+            ],
+            "dtype": "F32",
+            "transform": null
+          },
+          {
+            "name": "blk.64.nextn.shared_head_norm.weight",
+            "shape": [
+              5120
+            ],
+            "dtype": "F32",
+            "transform": null
+          },
+          {
+            "name": "blk.64.post_attention_norm.weight",
+            "shape": [
+              5120
+            ],
+            "dtype": "F32",
+            "transform": null
+          }
         ],
         "mtp_independent": true
       }
@@ -81792,13 +82012,229 @@
             "key": "prism.hadamard.transform",
             "value_type": "string",
             "value": "normalized-sylvester-walsh-hadamard"
+          },
+          {
+            "key": "prism.hadamard.axis",
+            "value_type": "string",
+            "value": "input-last-dimension"
+          },
+          {
+            "key": "prism.hadamard.sign_mode",
+            "value_type": "string",
+            "value": "explicit"
+          },
+          {
+            "key": "prism.hadamard.sign_widths",
+            "value_type": "int-list",
+            "value": [
+              5120,
+              6144,
+              17408
+            ]
+          },
+          {
+            "key": "prism.hadamard.sign_table_sha256",
+            "value_type": "string",
+            "value": "939b15735899a3cd7f34fcf0dd80930b636c6c8b2ff99276c0290a8fe67fa645"
+          },
+          {
+            "key": "prism.hadamard.gdn_v_grouped",
+            "value_type": "bool",
+            "value": true
+          },
+          {
+            "key": "prism.hadamard.tied_output",
+            "value_type": "bool",
+            "value": false
           }
         ],
         "required_tensors": [
-          "token_embd.weight",
-          "output.weight",
-          "blk.0.attn_qkv.weight",
-          "blk.0.ffn_down.weight"
+          {
+            "name": "token_embd.weight",
+            "shape": [
+              5120,
+              248320
+            ],
+            "dtype": "PQ2_0",
+            "transform": {
+              "kind": "hadamard",
+              "direction": "inverse",
+              "block_size": 1024,
+              "sign_tensor": null
+            }
+          },
+          {
+            "name": "output.weight",
+            "shape": [
+              5120,
+              248320
+            ],
+            "dtype": "PQ2_0",
+            "transform": {
+              "kind": "hadamard",
+              "direction": "forward",
+              "block_size": 1024,
+              "sign_tensor": null
+            }
+          },
+          {
+            "name": "blk.0.attn_qkv.weight",
+            "shape": [
+              5120,
+              10240
+            ],
+            "dtype": "PQ2_0",
+            "transform": {
+              "kind": "hadamard",
+              "direction": "forward",
+              "block_size": 1024,
+              "sign_tensor": null
+            }
+          },
+          {
+            "name": "blk.0.ffn_down.weight",
+            "shape": [
+              17408,
+              5120
+            ],
+            "dtype": "PQ2_0",
+            "transform": {
+              "kind": "hadamard",
+              "direction": "forward",
+              "block_size": 1024,
+              "sign_tensor": null
+            }
+          }
+        ],
+        "required_mtp_tensors": [
+          {
+            "name": "blk.64.attn_k.weight",
+            "shape": [
+              5120,
+              1024
+            ],
+            "dtype": "Q4_0",
+            "transform": null
+          },
+          {
+            "name": "blk.64.attn_k_norm.weight",
+            "shape": [
+              256
+            ],
+            "dtype": "F32",
+            "transform": null
+          },
+          {
+            "name": "blk.64.attn_norm.weight",
+            "shape": [
+              5120
+            ],
+            "dtype": "F32",
+            "transform": null
+          },
+          {
+            "name": "blk.64.attn_output.weight",
+            "shape": [
+              6144,
+              5120
+            ],
+            "dtype": "Q4_0",
+            "transform": null
+          },
+          {
+            "name": "blk.64.attn_q.weight",
+            "shape": [
+              5120,
+              12288
+            ],
+            "dtype": "Q4_0",
+            "transform": null
+          },
+          {
+            "name": "blk.64.attn_q_norm.weight",
+            "shape": [
+              256
+            ],
+            "dtype": "F32",
+            "transform": null
+          },
+          {
+            "name": "blk.64.attn_v.weight",
+            "shape": [
+              5120,
+              1024
+            ],
+            "dtype": "Q4_0",
+            "transform": null
+          },
+          {
+            "name": "blk.64.ffn_down.weight",
+            "shape": [
+              17408,
+              5120
+            ],
+            "dtype": "Q4_0",
+            "transform": null
+          },
+          {
+            "name": "blk.64.ffn_gate.weight",
+            "shape": [
+              5120,
+              17408
+            ],
+            "dtype": "Q4_0",
+            "transform": null
+          },
+          {
+            "name": "blk.64.ffn_up.weight",
+            "shape": [
+              5120,
+              17408
+            ],
+            "dtype": "Q4_0",
+            "transform": null
+          },
+          {
+            "name": "blk.64.nextn.eh_proj.weight",
+            "shape": [
+              10240,
+              5120
+            ],
+            "dtype": "Q4_0",
+            "transform": null
+          },
+          {
+            "name": "blk.64.nextn.enorm.weight",
+            "shape": [
+              5120
+            ],
+            "dtype": "F32",
+            "transform": null
+          },
+          {
+            "name": "blk.64.nextn.hnorm.weight",
+            "shape": [
+              5120
+            ],
+            "dtype": "F32",
+            "transform": null
+          },
+          {
+            "name": "blk.64.nextn.shared_head_norm.weight",
+            "shape": [
+              5120
+            ],
+            "dtype": "F32",
+            "transform": null
+          },
+          {
+            "name": "blk.64.post_attention_norm.weight",
+            "shape": [
+              5120
+            ],
+            "dtype": "F32",
+            "transform": null
+          }
         ],
         "mtp_independent": true
       }
@@ -122659,17 +123095,476 @@
             "key": "prism.hadamard.transform",
             "value_type": "string",
             "value": "normalized-sylvester-walsh-hadamard"
+          },
+          {
+            "key": "prism.hadamard.axis",
+            "value_type": "string",
+            "value": "input-last-dimension"
+          },
+          {
+            "key": "prism.hadamard.sign_mode",
+            "value_type": "string",
+            "value": "explicit"
+          },
+          {
+            "key": "prism.hadamard.sign_widths",
+            "value_type": "int-list",
+            "value": [
+              5120,
+              6144,
+              17408
+            ]
+          },
+          {
+            "key": "prism.hadamard.sign_table_sha256",
+            "value_type": "string",
+            "value": "939b15735899a3cd7f34fcf0dd80930b636c6c8b2ff99276c0290a8fe67fa645"
+          },
+          {
+            "key": "prism.hadamard.gdn_v_grouped",
+            "value_type": "bool",
+            "value": true
+          },
+          {
+            "key": "prism.hadamard.tied_output",
+            "value_type": "bool",
+            "value": false
           }
         ],
         "required_tensors": [
-          "token_embd.weight",
-          "output.weight",
-          "blk.0.attn_qkv.weight",
-          "blk.0.ffn_down.weight"
+          {
+            "name": "token_embd.weight",
+            "shape": [
+              5120,
+              248320
+            ],
+            "dtype": "PTQ1_0",
+            "transform": {
+              "kind": "hadamard",
+              "direction": "inverse",
+              "block_size": 1024,
+              "sign_tensor": null
+            }
+          },
+          {
+            "name": "output.weight",
+            "shape": [
+              5120,
+              248320
+            ],
+            "dtype": "PTQ1_0",
+            "transform": {
+              "kind": "hadamard",
+              "direction": "forward",
+              "block_size": 1024,
+              "sign_tensor": null
+            }
+          },
+          {
+            "name": "blk.0.attn_qkv.weight",
+            "shape": [
+              5120,
+              10240
+            ],
+            "dtype": "PTQ1_0",
+            "transform": {
+              "kind": "hadamard",
+              "direction": "forward",
+              "block_size": 1024,
+              "sign_tensor": null
+            }
+          },
+          {
+            "name": "blk.0.ffn_down.weight",
+            "shape": [
+              17408,
+              5120
+            ],
+            "dtype": "PTQ1_0",
+            "transform": {
+              "kind": "hadamard",
+              "direction": "forward",
+              "block_size": 1024,
+              "sign_tensor": null
+            }
+          }
+        ],
+        "required_mtp_tensors": [
+          {
+            "name": "blk.64.attn_k.weight",
+            "shape": [
+              5120,
+              1024
+            ],
+            "dtype": "Q4_0",
+            "transform": null
+          },
+          {
+            "name": "blk.64.attn_k_norm.weight",
+            "shape": [
+              256
+            ],
+            "dtype": "F32",
+            "transform": null
+          },
+          {
+            "name": "blk.64.attn_norm.weight",
+            "shape": [
+              5120
+            ],
+            "dtype": "F32",
+            "transform": null
+          },
+          {
+            "name": "blk.64.attn_output.weight",
+            "shape": [
+              6144,
+              5120
+            ],
+            "dtype": "Q4_0",
+            "transform": null
+          },
+          {
+            "name": "blk.64.attn_q.weight",
+            "shape": [
+              5120,
+              12288
+            ],
+            "dtype": "Q4_0",
+            "transform": null
+          },
+          {
+            "name": "blk.64.attn_q_norm.weight",
+            "shape": [
+              256
+            ],
+            "dtype": "F32",
+            "transform": null
+          },
+          {
+            "name": "blk.64.attn_v.weight",
+            "shape": [
+              5120,
+              1024
+            ],
+            "dtype": "Q4_0",
+            "transform": null
+          },
+          {
+            "name": "blk.64.ffn_down.weight",
+            "shape": [
+              17408,
+              5120
+            ],
+            "dtype": "Q4_0",
+            "transform": null
+          },
+          {
+            "name": "blk.64.ffn_gate.weight",
+            "shape": [
+              5120,
+              17408
+            ],
+            "dtype": "Q4_0",
+            "transform": null
+          },
+          {
+            "name": "blk.64.ffn_up.weight",
+            "shape": [
+              5120,
+              17408
+            ],
+            "dtype": "Q4_0",
+            "transform": null
+          },
+          {
+            "name": "blk.64.nextn.eh_proj.weight",
+            "shape": [
+              10240,
+              5120
+            ],
+            "dtype": "Q4_0",
+            "transform": null
+          },
+          {
+            "name": "blk.64.nextn.enorm.weight",
+            "shape": [
+              5120
+            ],
+            "dtype": "F32",
+            "transform": null
+          },
+          {
+            "name": "blk.64.nextn.hnorm.weight",
+            "shape": [
+              5120
+            ],
+            "dtype": "F32",
+            "transform": null
+          },
+          {
+            "name": "blk.64.nextn.shared_head_norm.weight",
+            "shape": [
+              5120
+            ],
+            "dtype": "F32",
+            "transform": null
+          },
+          {
+            "name": "blk.64.post_attention_norm.weight",
+            "shape": [
+              5120
+            ],
+            "dtype": "F32",
+            "transform": null
+          }
         ],
         "mtp_independent": true
       }
     }
+  },
+  "run_matrix": {
+    "complete": false,
+    "captured_cells": 3,
+    "partial_cells": 1,
+    "blocked_cells": 4,
+    "not_applicable_cells": 4,
+    "cells": [
+      {
+        "runtime": "stock",
+        "model": "q2_0",
+        "backend": "cuda",
+        "mtp": "off",
+        "status": "blocked",
+        "run_ids": [],
+        "prompts_captured": [],
+        "missing_prompts": [
+          "ordinary",
+          "xhigh",
+          "medium",
+          "native-tool",
+          "multi-turn"
+        ],
+        "evidence": "none",
+        "blocked_reason": "no stock Q2_0 MTP-off capture was recorded"
+      },
+      {
+        "runtime": "stock",
+        "model": "q2_0",
+        "backend": "cuda",
+        "mtp": "on",
+        "status": "captured",
+        "run_ids": [
+          "stock-q2_0-on-ordinary",
+          "stock-q2_0-on-xhigh",
+          "stock-q2_0-on-medium",
+          "stock-q2_0-on-native-tool",
+          "stock-q2_0-on-multi-turn"
+        ],
+        "prompts_captured": [
+          "ordinary",
+          "xhigh",
+          "medium",
+          "native-tool",
+          "multi-turn"
+        ],
+        "missing_prompts": [],
+        "evidence": "ReferenceRun entries",
+        "blocked_reason": null
+      },
+      {
+        "runtime": "stock",
+        "model": "metal",
+        "backend": "cuda",
+        "mtp": "off",
+        "status": "not-applicable",
+        "run_ids": [],
+        "prompts_captured": [],
+        "missing_prompts": [
+          "ordinary",
+          "xhigh",
+          "medium",
+          "native-tool",
+          "multi-turn"
+        ],
+        "evidence": "stock b11556 supports only Q2_0",
+        "blocked_reason": "stock runtime has no PQ2_0/PTQ1_0 support"
+      },
+      {
+        "runtime": "stock",
+        "model": "metal",
+        "backend": "cuda",
+        "mtp": "on",
+        "status": "not-applicable",
+        "run_ids": [],
+        "prompts_captured": [],
+        "missing_prompts": [
+          "ordinary",
+          "xhigh",
+          "medium",
+          "native-tool",
+          "multi-turn"
+        ],
+        "evidence": "stock b11556 supports only Q2_0",
+        "blocked_reason": "stock runtime has no PQ2_0/PTQ1_0 support"
+      },
+      {
+        "runtime": "stock",
+        "model": "cuda",
+        "backend": "cuda",
+        "mtp": "off",
+        "status": "not-applicable",
+        "run_ids": [],
+        "prompts_captured": [],
+        "missing_prompts": [
+          "ordinary",
+          "xhigh",
+          "medium",
+          "native-tool",
+          "multi-turn"
+        ],
+        "evidence": "stock b11556 supports only Q2_0",
+        "blocked_reason": "stock runtime has no PQ2_0/PTQ1_0 support"
+      },
+      {
+        "runtime": "stock",
+        "model": "cuda",
+        "backend": "cuda",
+        "mtp": "on",
+        "status": "not-applicable",
+        "run_ids": [],
+        "prompts_captured": [],
+        "missing_prompts": [
+          "ordinary",
+          "xhigh",
+          "medium",
+          "native-tool",
+          "multi-turn"
+        ],
+        "evidence": "stock b11556 supports only Q2_0",
+        "blocked_reason": "stock runtime has no PQ2_0/PTQ1_0 support"
+      },
+      {
+        "runtime": "prism",
+        "model": "q2_0",
+        "backend": "cuda",
+        "mtp": "off",
+        "status": "blocked",
+        "run_ids": [],
+        "prompts_captured": [],
+        "missing_prompts": [
+          "ordinary",
+          "xhigh",
+          "medium",
+          "native-tool",
+          "multi-turn"
+        ],
+        "evidence": "none",
+        "blocked_reason": "no PrismML Q2_0 MTP-off capture was recorded"
+      },
+      {
+        "runtime": "prism",
+        "model": "q2_0",
+        "backend": "cuda",
+        "mtp": "on",
+        "status": "captured",
+        "run_ids": [
+          "prism-q2_0-on-ordinary",
+          "prism-q2_0-on-xhigh",
+          "prism-q2_0-on-medium",
+          "prism-q2_0-on-native-tool",
+          "prism-q2_0-on-multi-turn"
+        ],
+        "prompts_captured": [
+          "ordinary",
+          "xhigh",
+          "medium",
+          "native-tool",
+          "multi-turn"
+        ],
+        "missing_prompts": [],
+        "evidence": "ReferenceRun entries",
+        "blocked_reason": null
+      },
+      {
+        "runtime": "prism",
+        "model": "metal",
+        "backend": "metal",
+        "mtp": "off",
+        "status": "partial",
+        "run_ids": [],
+        "prompts_captured": [
+          "ordinary",
+          "xhigh",
+          "medium",
+          "native-tool",
+          "multi-turn"
+        ],
+        "missing_prompts": [],
+        "evidence": "packing_comparison PQ2_0 candidate log-probabilities and text",
+        "blocked_reason": "PQ2_0 MTP-off capture did not return token ids"
+      },
+      {
+        "runtime": "prism",
+        "model": "metal",
+        "backend": "metal",
+        "mtp": "on",
+        "status": "blocked",
+        "run_ids": [],
+        "prompts_captured": [],
+        "missing_prompts": [
+          "ordinary",
+          "xhigh",
+          "medium",
+          "native-tool",
+          "multi-turn"
+        ],
+        "evidence": "none",
+        "blocked_reason": "only server-log counters survive; no response payload"
+      },
+      {
+        "runtime": "prism",
+        "model": "cuda",
+        "backend": "cuda",
+        "mtp": "off",
+        "status": "blocked",
+        "run_ids": [],
+        "prompts_captured": [],
+        "missing_prompts": [
+          "ordinary",
+          "xhigh",
+          "medium",
+          "native-tool",
+          "multi-turn"
+        ],
+        "evidence": "none",
+        "blocked_reason": "no PrismML PTQ1_0 MTP-off capture was recorded"
+      },
+      {
+        "runtime": "prism",
+        "model": "cuda",
+        "backend": "cuda",
+        "mtp": "on",
+        "status": "captured",
+        "run_ids": [
+          "prism-cuda-on-ordinary",
+          "prism-cuda-on-xhigh",
+          "prism-cuda-on-medium",
+          "prism-cuda-on-native-tool",
+          "prism-cuda-on-multi-turn"
+        ],
+        "prompts_captured": [
+          "ordinary",
+          "xhigh",
+          "medium",
+          "native-tool",
+          "multi-turn"
+        ],
+        "missing_prompts": [],
+        "evidence": "ReferenceRun entries",
+        "blocked_reason": null
+      }
+    ]
   },
   "prompts": [
     {
@@ -122685,6 +123580,25 @@
         }
       ],
       "tools": [],
+      "reasoning_effort": null,
+      "chat_template_kwargs": {},
+      "render_request": {
+        "endpoint": "/apply-template",
+        "payload": {
+          "messages": [
+            {
+              "role": "system",
+              "content": "You are a helpful assistant."
+            },
+            {
+              "role": "user",
+              "content": "Reply with exactly: OK"
+            }
+          ],
+          "tools": [],
+          "chat_template_kwargs": {}
+        }
+      },
       "rendered": "<|im_start|>system\nReasoning effort is set to xhigh. Please think carefully through the task, validate key assumptions, consider plausible alternatives, and prioritize correctness, consistency, and clarity in the final answer.\n\nYou are a helpful assistant.<|im_end|>\n<|im_start|>user\nReply with exactly: OK<|im_end|>\n<|im_start|>assistant\n<think>\n",
       "token_ids": [
         248045,
@@ -122754,10 +123668,12 @@
       ],
       "runs": [
         {
+          "id": "prism-q2_0-on-ordinary",
           "runtime": "prism",
           "model": "q2_0",
           "packing": "Q2_0",
           "mtp": "on",
+          "device": "cuda",
           "oracle": true,
           "seed": 1,
           "temperature": 0.0,
@@ -122788,24 +123704,47 @@
             3793,
             1
           ],
-          "selected_logits": [
+          "selected_logprobs": [
             -0.08394196629524231,
             -3.340440273284912,
             -3.493527889251709,
             -4.880692958831787,
             -5.790002346038818
           ],
+          "selected_token_ids": [
+            760,
+            90700,
+            1421,
+            40,
+            1596
+          ],
+          "selected_position": 0,
+          "selected_logits": null,
           "prefill_tokens_per_second": 10.424339007322772,
           "decode_tokens_per_second": 5.017280167324112,
           "mtp_drafts_offered": 13,
           "mtp_drafts_accepted": 10,
-          "command": "cd /home/roche/projects/satyrn/Bonsai-demo && LD_LIBRARY_PATH=/home/roche/projects/satyrn/Bonsai-demo/bin/cuda:/nix/store/skgbjcnihdrajvrkz55hd4p8hdpz6yrw-cuda12.9-cuda_cudart-12.9.79/lib:/run/opengl-driver/lib bin/cuda/llama-server -m /tmp/Q2-copy.gguf --host 127.0.0.1 --port 18102 -ngl 99 -fa on -c 4096 --jinja --spec-type draft-mtp --spec-draft-n-max 1 -np 1"
+          "server_command": "cd /home/roche/projects/satyrn/Bonsai-demo && LD_LIBRARY_PATH=/home/roche/projects/satyrn/Bonsai-demo/bin/cuda:/nix/store/skgbjcnihdrajvrkz55hd4p8hdpz6yrw-cuda12.9-cuda_cudart-12.9.79/lib:/run/opengl-driver/lib bin/cuda/llama-server -m /tmp/Q2-copy.gguf --host 127.0.0.1 --port 18102 -ngl 99 -fa on -c 4096 --jinja --spec-type draft-mtp --spec-draft-n-max 1 -np 1",
+          "request": {
+            "endpoint": "/completion",
+            "payload": {
+              "prompt": "<|im_start|>system\nReasoning effort is set to xhigh. Please think carefully through the task, validate key assumptions, consider plausible alternatives, and prioritize correctness, consistency, and clarity in the final answer.\n\nYou are a helpful assistant.<|im_end|>\n<|im_start|>user\nReply with exactly: OK<|im_end|>\n<|im_start|>assistant\n<think>\n",
+              "temperature": 0,
+              "seed": 1,
+              "n_predict": 24,
+              "n_probs": 5,
+              "cache_prompt": false,
+              "return_tokens": true
+            }
+          }
         },
         {
+          "id": "prism-cuda-on-ordinary",
           "runtime": "prism",
           "model": "cuda",
           "packing": "PTQ1_0",
           "mtp": "on",
+          "device": "cuda",
           "oracle": true,
           "seed": 1,
           "temperature": 0.0,
@@ -122836,24 +123775,47 @@
             3793,
             1
           ],
-          "selected_logits": [
+          "selected_logprobs": [
             -0.08286316692829132,
             -3.324280261993408,
             -3.5489161014556885,
             -4.866905689239502,
             -5.768707752227783
           ],
+          "selected_token_ids": [
+            760,
+            90700,
+            1421,
+            40,
+            1596
+          ],
+          "selected_position": 0,
+          "selected_logits": null,
           "prefill_tokens_per_second": 7.823471195934925,
           "decode_tokens_per_second": 5.00702398386258,
           "mtp_drafts_offered": 13,
           "mtp_drafts_accepted": 10,
-          "command": "cd /home/roche/projects/satyrn/Bonsai-demo && LD_LIBRARY_PATH=/home/roche/projects/satyrn/Bonsai-demo/bin/cuda:/nix/store/skgbjcnihdrajvrkz55hd4p8hdpz6yrw-cuda12.9-cuda_cudart-12.9.79/lib:/run/opengl-driver/lib bin/cuda/llama-server -m /tmp/PTQ-copy.gguf --host 127.0.0.1 --port 18101 -ngl 99 -fa on -c 4096 --jinja --spec-type draft-mtp --spec-draft-n-max 1 -np 1"
+          "server_command": "cd /home/roche/projects/satyrn/Bonsai-demo && LD_LIBRARY_PATH=/home/roche/projects/satyrn/Bonsai-demo/bin/cuda:/nix/store/skgbjcnihdrajvrkz55hd4p8hdpz6yrw-cuda12.9-cuda_cudart-12.9.79/lib:/run/opengl-driver/lib bin/cuda/llama-server -m /tmp/PTQ-copy.gguf --host 127.0.0.1 --port 18101 -ngl 99 -fa on -c 4096 --jinja --spec-type draft-mtp --spec-draft-n-max 1 -np 1",
+          "request": {
+            "endpoint": "/completion",
+            "payload": {
+              "prompt": "<|im_start|>system\nReasoning effort is set to xhigh. Please think carefully through the task, validate key assumptions, consider plausible alternatives, and prioritize correctness, consistency, and clarity in the final answer.\n\nYou are a helpful assistant.<|im_end|>\n<|im_start|>user\nReply with exactly: OK<|im_end|>\n<|im_start|>assistant\n<think>\n",
+              "temperature": 0,
+              "seed": 1,
+              "n_predict": 24,
+              "n_probs": 5,
+              "cache_prompt": false,
+              "return_tokens": true
+            }
+          }
         },
         {
+          "id": "stock-q2_0-on-ordinary",
           "runtime": "stock",
           "model": "q2_0",
           "packing": "Q2_0",
           "mtp": "on",
+          "device": "cpu",
           "oracle": true,
           "seed": 1,
           "temperature": 0.0,
@@ -122884,18 +123846,39 @@
             3793,
             1
           ],
-          "selected_logits": [
+          "selected_logprobs": [
             -0.08100108057260513,
             -3.356811285018921,
             -3.5579259395599365,
             -4.905641555786133,
             -5.769826889038086
           ],
+          "selected_token_ids": [
+            760,
+            90700,
+            1421,
+            40,
+            1596
+          ],
+          "selected_position": 0,
+          "selected_logits": null,
           "prefill_tokens_per_second": 1.1827120029745206,
           "decode_tokens_per_second": 0.9086637293914079,
           "mtp_drafts_offered": 13,
           "mtp_drafts_accepted": 10,
-          "command": "LD_LIBRARY_PATH=/tmp/bonsai25-stock-build/bin:/nix/store/skgbjcnihdrajvrkz55hd4p8hdpz6yrw-cuda12.9-cuda_cudart-12.9.79/lib /tmp/bonsai25-stock-build/bin/llama-server -m /tmp/Q2-copy.gguf --host 127.0.0.1 --port 18103 -ngl 99 -fa on -c 4096 --jinja --spec-type draft-mtp --spec-draft-n-max 1 -np 1"
+          "server_command": "LD_LIBRARY_PATH=/tmp/bonsai25-stock-build/bin:/nix/store/skgbjcnihdrajvrkz55hd4p8hdpz6yrw-cuda12.9-cuda_cudart-12.9.79/lib /tmp/bonsai25-stock-build/bin/llama-server -m /tmp/Q2-copy.gguf --host 127.0.0.1 --port 18103 -ngl 99 -fa on -c 4096 --jinja --spec-type draft-mtp --spec-draft-n-max 1 -np 1",
+          "request": {
+            "endpoint": "/completion",
+            "payload": {
+              "prompt": "<|im_start|>system\nReasoning effort is set to xhigh. Please think carefully through the task, validate key assumptions, consider plausible alternatives, and prioritize correctness, consistency, and clarity in the final answer.\n\nYou are a helpful assistant.<|im_end|>\n<|im_start|>user\nReply with exactly: OK<|im_end|>\n<|im_start|>assistant\n<think>\n",
+              "temperature": 0,
+              "seed": 1,
+              "n_predict": 24,
+              "n_probs": 5,
+              "cache_prompt": false,
+              "return_tokens": true
+            }
+          }
         }
       ]
     },
@@ -122912,6 +123895,29 @@
         }
       ],
       "tools": [],
+      "reasoning_effort": "xhigh",
+      "chat_template_kwargs": {
+        "reasoning_effort": "xhigh"
+      },
+      "render_request": {
+        "endpoint": "/apply-template",
+        "payload": {
+          "messages": [
+            {
+              "role": "system",
+              "content": "You are a helpful assistant."
+            },
+            {
+              "role": "user",
+              "content": "A train leaves at 14:35 and travels 2.5 hours. What time does it arrive? Think carefully."
+            }
+          ],
+          "tools": [],
+          "chat_template_kwargs": {
+            "reasoning_effort": "xhigh"
+          }
+        }
+      },
       "rendered": "<|im_start|>system\nReasoning effort is set to xhigh. Please think carefully through the task, validate key assumptions, consider plausible alternatives, and prioritize correctness, consistency, and clarity in the final answer.\n\nYou are a helpful assistant.<|im_end|>\n<|im_start|>user\nA train leaves at 14:35 and travels 2.5 hours. What time does it arrive? Think carefully.<|im_end|>\n<|im_start|>assistant\n<think>\n",
       "token_ids": [
         248045,
@@ -123003,10 +124009,12 @@
       ],
       "runs": [
         {
+          "id": "prism-q2_0-on-xhigh",
           "runtime": "prism",
           "model": "q2_0",
           "packing": "Q2_0",
           "mtp": "on",
+          "device": "cuda",
           "oracle": true,
           "seed": 1,
           "temperature": 0.0,
@@ -123037,24 +124045,47 @@
             20,
             321
           ],
-          "selected_logits": [
+          "selected_logprobs": [
             -0.011180262081325054,
             -5.181926250457764,
             -5.972615718841553,
             -6.291615962982178,
             -7.741897106170654
           ],
+          "selected_token_ids": [
+            1596,
+            22916,
+            1421,
+            760,
+            40
+          ],
+          "selected_position": 0,
+          "selected_logits": null,
           "prefill_tokens_per_second": 10.474826312763698,
           "decode_tokens_per_second": 5.0548361815503755,
           "mtp_drafts_offered": 13,
           "mtp_drafts_accepted": 10,
-          "command": "cd /home/roche/projects/satyrn/Bonsai-demo && LD_LIBRARY_PATH=/home/roche/projects/satyrn/Bonsai-demo/bin/cuda:/nix/store/skgbjcnihdrajvrkz55hd4p8hdpz6yrw-cuda12.9-cuda_cudart-12.9.79/lib:/run/opengl-driver/lib bin/cuda/llama-server -m /tmp/Q2-copy.gguf --host 127.0.0.1 --port 18102 -ngl 99 -fa on -c 4096 --jinja --spec-type draft-mtp --spec-draft-n-max 1 -np 1"
+          "server_command": "cd /home/roche/projects/satyrn/Bonsai-demo && LD_LIBRARY_PATH=/home/roche/projects/satyrn/Bonsai-demo/bin/cuda:/nix/store/skgbjcnihdrajvrkz55hd4p8hdpz6yrw-cuda12.9-cuda_cudart-12.9.79/lib:/run/opengl-driver/lib bin/cuda/llama-server -m /tmp/Q2-copy.gguf --host 127.0.0.1 --port 18102 -ngl 99 -fa on -c 4096 --jinja --spec-type draft-mtp --spec-draft-n-max 1 -np 1",
+          "request": {
+            "endpoint": "/completion",
+            "payload": {
+              "prompt": "<|im_start|>system\nReasoning effort is set to xhigh. Please think carefully through the task, validate key assumptions, consider plausible alternatives, and prioritize correctness, consistency, and clarity in the final answer.\n\nYou are a helpful assistant.<|im_end|>\n<|im_start|>user\nA train leaves at 14:35 and travels 2.5 hours. What time does it arrive? Think carefully.<|im_end|>\n<|im_start|>assistant\n<think>\n",
+              "temperature": 0,
+              "seed": 1,
+              "n_predict": 24,
+              "n_probs": 5,
+              "cache_prompt": false,
+              "return_tokens": true
+            }
+          }
         },
         {
+          "id": "prism-cuda-on-xhigh",
           "runtime": "prism",
           "model": "cuda",
           "packing": "PTQ1_0",
           "mtp": "on",
+          "device": "cuda",
           "oracle": true,
           "seed": 1,
           "temperature": 0.0,
@@ -123085,24 +124116,47 @@
             20,
             321
           ],
-          "selected_logits": [
+          "selected_logprobs": [
             -0.011020124889910221,
             -5.199122905731201,
             -5.982064723968506,
             -6.294955730438232,
             -7.787574291229248
           ],
+          "selected_token_ids": [
+            1596,
+            22916,
+            1421,
+            760,
+            40
+          ],
+          "selected_position": 0,
+          "selected_logits": null,
           "prefill_tokens_per_second": 7.940712791620369,
           "decode_tokens_per_second": 4.9697085460404615,
           "mtp_drafts_offered": 13,
           "mtp_drafts_accepted": 10,
-          "command": "cd /home/roche/projects/satyrn/Bonsai-demo && LD_LIBRARY_PATH=/home/roche/projects/satyrn/Bonsai-demo/bin/cuda:/nix/store/skgbjcnihdrajvrkz55hd4p8hdpz6yrw-cuda12.9-cuda_cudart-12.9.79/lib:/run/opengl-driver/lib bin/cuda/llama-server -m /tmp/PTQ-copy.gguf --host 127.0.0.1 --port 18101 -ngl 99 -fa on -c 4096 --jinja --spec-type draft-mtp --spec-draft-n-max 1 -np 1"
+          "server_command": "cd /home/roche/projects/satyrn/Bonsai-demo && LD_LIBRARY_PATH=/home/roche/projects/satyrn/Bonsai-demo/bin/cuda:/nix/store/skgbjcnihdrajvrkz55hd4p8hdpz6yrw-cuda12.9-cuda_cudart-12.9.79/lib:/run/opengl-driver/lib bin/cuda/llama-server -m /tmp/PTQ-copy.gguf --host 127.0.0.1 --port 18101 -ngl 99 -fa on -c 4096 --jinja --spec-type draft-mtp --spec-draft-n-max 1 -np 1",
+          "request": {
+            "endpoint": "/completion",
+            "payload": {
+              "prompt": "<|im_start|>system\nReasoning effort is set to xhigh. Please think carefully through the task, validate key assumptions, consider plausible alternatives, and prioritize correctness, consistency, and clarity in the final answer.\n\nYou are a helpful assistant.<|im_end|>\n<|im_start|>user\nA train leaves at 14:35 and travels 2.5 hours. What time does it arrive? Think carefully.<|im_end|>\n<|im_start|>assistant\n<think>\n",
+              "temperature": 0,
+              "seed": 1,
+              "n_predict": 24,
+              "n_probs": 5,
+              "cache_prompt": false,
+              "return_tokens": true
+            }
+          }
         },
         {
+          "id": "stock-q2_0-on-xhigh",
           "runtime": "stock",
           "model": "q2_0",
           "packing": "Q2_0",
           "mtp": "on",
+          "device": "cpu",
           "oracle": true,
           "seed": 1,
           "temperature": 0.0,
@@ -123133,18 +124187,39 @@
             20,
             321
           ],
-          "selected_logits": [
+          "selected_logprobs": [
             -0.011197018437087536,
             -5.195319175720215,
             -5.967246055603027,
             -6.244872093200684,
             -7.771910667419434
           ],
+          "selected_token_ids": [
+            1596,
+            22916,
+            1421,
+            760,
+            40
+          ],
+          "selected_position": 0,
+          "selected_logits": null,
           "prefill_tokens_per_second": 1.1751895191242006,
           "decode_tokens_per_second": 0.9188006344038746,
           "mtp_drafts_offered": 13,
           "mtp_drafts_accepted": 10,
-          "command": "LD_LIBRARY_PATH=/tmp/bonsai25-stock-build/bin:/nix/store/skgbjcnihdrajvrkz55hd4p8hdpz6yrw-cuda12.9-cuda_cudart-12.9.79/lib /tmp/bonsai25-stock-build/bin/llama-server -m /tmp/Q2-copy.gguf --host 127.0.0.1 --port 18103 -ngl 99 -fa on -c 4096 --jinja --spec-type draft-mtp --spec-draft-n-max 1 -np 1"
+          "server_command": "LD_LIBRARY_PATH=/tmp/bonsai25-stock-build/bin:/nix/store/skgbjcnihdrajvrkz55hd4p8hdpz6yrw-cuda12.9-cuda_cudart-12.9.79/lib /tmp/bonsai25-stock-build/bin/llama-server -m /tmp/Q2-copy.gguf --host 127.0.0.1 --port 18103 -ngl 99 -fa on -c 4096 --jinja --spec-type draft-mtp --spec-draft-n-max 1 -np 1",
+          "request": {
+            "endpoint": "/completion",
+            "payload": {
+              "prompt": "<|im_start|>system\nReasoning effort is set to xhigh. Please think carefully through the task, validate key assumptions, consider plausible alternatives, and prioritize correctness, consistency, and clarity in the final answer.\n\nYou are a helpful assistant.<|im_end|>\n<|im_start|>user\nA train leaves at 14:35 and travels 2.5 hours. What time does it arrive? Think carefully.<|im_end|>\n<|im_start|>assistant\n<think>\n",
+              "temperature": 0,
+              "seed": 1,
+              "n_predict": 24,
+              "n_probs": 5,
+              "cache_prompt": false,
+              "return_tokens": true
+            }
+          }
         }
       ]
     },
@@ -123161,6 +124236,29 @@
         }
       ],
       "tools": [],
+      "reasoning_effort": "medium",
+      "chat_template_kwargs": {
+        "reasoning_effort": "medium"
+      },
+      "render_request": {
+        "endpoint": "/apply-template",
+        "payload": {
+          "messages": [
+            {
+              "role": "system",
+              "content": "You are a helpful assistant."
+            },
+            {
+              "role": "user",
+              "content": "A train leaves at 14:35 and travels 2.5 hours. What time does it arrive? Think carefully."
+            }
+          ],
+          "tools": [],
+          "chat_template_kwargs": {
+            "reasoning_effort": "medium"
+          }
+        }
+      },
       "rendered": "<|im_start|>system\nYou are a helpful assistant.<|im_end|>\n<|im_start|>user\nA train leaves at 14:35 and travels 2.5 hours. What time does it arrive? Think carefully.<|im_end|>\n<|im_start|>assistant\n<think>\n",
       "token_ids": [
         248045,
@@ -123214,10 +124312,12 @@
       ],
       "runs": [
         {
+          "id": "prism-q2_0-on-medium",
           "runtime": "prism",
           "model": "q2_0",
           "packing": "Q2_0",
           "mtp": "on",
+          "device": "cuda",
           "oracle": true,
           "seed": 1,
           "temperature": 0.0,
@@ -123248,24 +124348,47 @@
             33060,
             364
           ],
-          "selected_logits": [
+          "selected_logprobs": [
             -0.19089235365390778,
             -2.107844591140747,
             -3.025630235671997,
             -5.903159141540527,
             -8.504338264465332
           ],
+          "selected_token_ids": [
+            760,
+            9764,
+            40,
+            1596,
+            32
+          ],
+          "selected_position": 0,
+          "selected_logits": null,
           "prefill_tokens_per_second": 10.377435995001534,
           "decode_tokens_per_second": 5.2039166033900575,
           "mtp_drafts_offered": 12,
           "mtp_drafts_accepted": 10,
-          "command": "cd /home/roche/projects/satyrn/Bonsai-demo && LD_LIBRARY_PATH=/home/roche/projects/satyrn/Bonsai-demo/bin/cuda:/nix/store/skgbjcnihdrajvrkz55hd4p8hdpz6yrw-cuda12.9-cuda_cudart-12.9.79/lib:/run/opengl-driver/lib bin/cuda/llama-server -m /tmp/Q2-copy.gguf --host 127.0.0.1 --port 18102 -ngl 99 -fa on -c 4096 --jinja --spec-type draft-mtp --spec-draft-n-max 1 -np 1"
+          "server_command": "cd /home/roche/projects/satyrn/Bonsai-demo && LD_LIBRARY_PATH=/home/roche/projects/satyrn/Bonsai-demo/bin/cuda:/nix/store/skgbjcnihdrajvrkz55hd4p8hdpz6yrw-cuda12.9-cuda_cudart-12.9.79/lib:/run/opengl-driver/lib bin/cuda/llama-server -m /tmp/Q2-copy.gguf --host 127.0.0.1 --port 18102 -ngl 99 -fa on -c 4096 --jinja --spec-type draft-mtp --spec-draft-n-max 1 -np 1",
+          "request": {
+            "endpoint": "/completion",
+            "payload": {
+              "prompt": "<|im_start|>system\nYou are a helpful assistant.<|im_end|>\n<|im_start|>user\nA train leaves at 14:35 and travels 2.5 hours. What time does it arrive? Think carefully.<|im_end|>\n<|im_start|>assistant\n<think>\n",
+              "temperature": 0,
+              "seed": 1,
+              "n_predict": 24,
+              "n_probs": 5,
+              "cache_prompt": false,
+              "return_tokens": true
+            }
+          }
         },
         {
+          "id": "prism-cuda-on-medium",
           "runtime": "prism",
           "model": "cuda",
           "packing": "PTQ1_0",
           "mtp": "on",
+          "device": "cuda",
           "oracle": true,
           "seed": 1,
           "temperature": 0.0,
@@ -123296,24 +124419,47 @@
             33060,
             364
           ],
-          "selected_logits": [
+          "selected_logprobs": [
             -0.18874643743038177,
             -2.115445137023926,
             -3.043583869934082,
             -5.902308464050293,
             -8.484822273254395
           ],
+          "selected_token_ids": [
+            760,
+            9764,
+            40,
+            1596,
+            32
+          ],
+          "selected_position": 0,
+          "selected_logits": null,
           "prefill_tokens_per_second": 7.560226655595136,
           "decode_tokens_per_second": 5.174705947334543,
           "mtp_drafts_offered": 12,
           "mtp_drafts_accepted": 10,
-          "command": "cd /home/roche/projects/satyrn/Bonsai-demo && LD_LIBRARY_PATH=/home/roche/projects/satyrn/Bonsai-demo/bin/cuda:/nix/store/skgbjcnihdrajvrkz55hd4p8hdpz6yrw-cuda12.9-cuda_cudart-12.9.79/lib:/run/opengl-driver/lib bin/cuda/llama-server -m /tmp/PTQ-copy.gguf --host 127.0.0.1 --port 18101 -ngl 99 -fa on -c 4096 --jinja --spec-type draft-mtp --spec-draft-n-max 1 -np 1"
+          "server_command": "cd /home/roche/projects/satyrn/Bonsai-demo && LD_LIBRARY_PATH=/home/roche/projects/satyrn/Bonsai-demo/bin/cuda:/nix/store/skgbjcnihdrajvrkz55hd4p8hdpz6yrw-cuda12.9-cuda_cudart-12.9.79/lib:/run/opengl-driver/lib bin/cuda/llama-server -m /tmp/PTQ-copy.gguf --host 127.0.0.1 --port 18101 -ngl 99 -fa on -c 4096 --jinja --spec-type draft-mtp --spec-draft-n-max 1 -np 1",
+          "request": {
+            "endpoint": "/completion",
+            "payload": {
+              "prompt": "<|im_start|>system\nYou are a helpful assistant.<|im_end|>\n<|im_start|>user\nA train leaves at 14:35 and travels 2.5 hours. What time does it arrive? Think carefully.<|im_end|>\n<|im_start|>assistant\n<think>\n",
+              "temperature": 0,
+              "seed": 1,
+              "n_predict": 24,
+              "n_probs": 5,
+              "cache_prompt": false,
+              "return_tokens": true
+            }
+          }
         },
         {
+          "id": "stock-q2_0-on-medium",
           "runtime": "stock",
           "model": "q2_0",
           "packing": "Q2_0",
           "mtp": "on",
+          "device": "cpu",
           "oracle": true,
           "seed": 1,
           "temperature": 0.0,
@@ -123344,18 +124490,39 @@
             33060,
             364
           ],
-          "selected_logits": [
+          "selected_logprobs": [
             -0.1914236694574356,
             -2.1023924350738525,
             -3.029930353164673,
             -5.911606311798096,
             -8.476883888244629
           ],
+          "selected_token_ids": [
+            760,
+            9764,
+            40,
+            1596,
+            32
+          ],
+          "selected_position": 0,
+          "selected_logits": null,
           "prefill_tokens_per_second": 1.1672013502574285,
           "decode_tokens_per_second": 0.9529552904452352,
           "mtp_drafts_offered": 12,
           "mtp_drafts_accepted": 10,
-          "command": "LD_LIBRARY_PATH=/tmp/bonsai25-stock-build/bin:/nix/store/skgbjcnihdrajvrkz55hd4p8hdpz6yrw-cuda12.9-cuda_cudart-12.9.79/lib /tmp/bonsai25-stock-build/bin/llama-server -m /tmp/Q2-copy.gguf --host 127.0.0.1 --port 18103 -ngl 99 -fa on -c 4096 --jinja --spec-type draft-mtp --spec-draft-n-max 1 -np 1"
+          "server_command": "LD_LIBRARY_PATH=/tmp/bonsai25-stock-build/bin:/nix/store/skgbjcnihdrajvrkz55hd4p8hdpz6yrw-cuda12.9-cuda_cudart-12.9.79/lib /tmp/bonsai25-stock-build/bin/llama-server -m /tmp/Q2-copy.gguf --host 127.0.0.1 --port 18103 -ngl 99 -fa on -c 4096 --jinja --spec-type draft-mtp --spec-draft-n-max 1 -np 1",
+          "request": {
+            "endpoint": "/completion",
+            "payload": {
+              "prompt": "<|im_start|>system\nYou are a helpful assistant.<|im_end|>\n<|im_start|>user\nA train leaves at 14:35 and travels 2.5 hours. What time does it arrive? Think carefully.<|im_end|>\n<|im_start|>assistant\n<think>\n",
+              "temperature": 0,
+              "seed": 1,
+              "n_predict": 24,
+              "n_probs": 5,
+              "cache_prompt": false,
+              "return_tokens": true
+            }
+          }
         }
       ]
     },
@@ -123374,6 +124541,27 @@
           "parameters_json": "{\"type\":\"object\",\"properties\":{\"city\":{\"type\":\"string\"}},\"required\":[\"city\"]}"
         }
       ],
+      "reasoning_effort": null,
+      "chat_template_kwargs": {},
+      "render_request": {
+        "endpoint": "/apply-template",
+        "payload": {
+          "messages": [
+            {
+              "role": "user",
+              "content": "What is the weather in Cape Town? Use the weather tool."
+            }
+          ],
+          "tools": [
+            {
+              "name": "weather",
+              "description": "Get current weather for a city",
+              "parameters_json": "{\"type\":\"object\",\"properties\":{\"city\":{\"type\":\"string\"}},\"required\":[\"city\"]}"
+            }
+          ],
+          "chat_template_kwargs": {}
+        }
+      },
       "rendered": "<|im_start|>system\nReasoning effort is set to xhigh. Please think carefully through the task, validate key assumptions, consider plausible alternatives, and prioritize correctness, consistency, and clarity in the final answer.\n\n# Tools\n\nYou have access to the following functions:\n\n<tools>\n{\"type\": \"function\", \"function\": {\"name\": \"weather\", \"description\": \"Get current weather for a city\", \"parameters\": {\"type\": \"object\", \"properties\": {\"city\": {\"type\": \"string\"}}, \"required\": [\"city\"]}}}\n</tools>\n\nIf you choose to call a function ONLY reply in the following format with NO suffix:\n\n<tool_call>\n<function=example_function_name>\n<parameter=example_parameter_1>\nvalue_1\n</parameter>\n<parameter=example_parameter_2>\nThis is the value for the second parameter\nthat can span\nmultiple lines\n</parameter>\n</function>\n</tool_call>\n\n<IMPORTANT>\nReminder:\n- Function calls MUST follow the specified format: an inner <function=...></function> block must be nested within <tool_call></tool_call> XML tags\n- Required parameters MUST be specified\n- You may provide optional reasoning for your function call in natural language BEFORE the function call, but NOT after\n- If there is no function call available, answer the question like normal with your current knowledge and do not tell the user about function calls\n</IMPORTANT><|im_end|>\n<|im_start|>user\nWhat is the weather in Cape Town? Use the weather tool.<|im_end|>\n<|im_start|>assistant\n<think>\n",
       "token_ids": [
         248045,
@@ -123697,10 +124885,12 @@
       ],
       "runs": [
         {
+          "id": "prism-q2_0-on-native-tool",
           "runtime": "prism",
           "model": "q2_0",
           "packing": "Q2_0",
           "mtp": "on",
+          "device": "cuda",
           "oracle": true,
           "seed": 1,
           "temperature": 0.0,
@@ -123731,24 +124921,47 @@
             328,
             34
           ],
-          "selected_logits": [
+          "selected_logprobs": [
             -0.014548537321388721,
             -4.524752616882324,
             -6.546699047088623,
             -6.631129264831543,
             -8.536276817321777
           ],
+          "selected_token_ids": [
+            760,
+            1421,
+            40,
+            90700,
+            1596
+          ],
+          "selected_position": 0,
+          "selected_logits": null,
           "prefill_tokens_per_second": 10.523699321231323,
           "decode_tokens_per_second": 5.670108175802937,
           "mtp_drafts_offered": 11,
           "mtp_drafts_accepted": 11,
-          "command": "cd /home/roche/projects/satyrn/Bonsai-demo && LD_LIBRARY_PATH=/home/roche/projects/satyrn/Bonsai-demo/bin/cuda:/nix/store/skgbjcnihdrajvrkz55hd4p8hdpz6yrw-cuda12.9-cuda_cudart-12.9.79/lib:/run/opengl-driver/lib bin/cuda/llama-server -m /tmp/Q2-copy.gguf --host 127.0.0.1 --port 18102 -ngl 99 -fa on -c 4096 --jinja --spec-type draft-mtp --spec-draft-n-max 1 -np 1"
+          "server_command": "cd /home/roche/projects/satyrn/Bonsai-demo && LD_LIBRARY_PATH=/home/roche/projects/satyrn/Bonsai-demo/bin/cuda:/nix/store/skgbjcnihdrajvrkz55hd4p8hdpz6yrw-cuda12.9-cuda_cudart-12.9.79/lib:/run/opengl-driver/lib bin/cuda/llama-server -m /tmp/Q2-copy.gguf --host 127.0.0.1 --port 18102 -ngl 99 -fa on -c 4096 --jinja --spec-type draft-mtp --spec-draft-n-max 1 -np 1",
+          "request": {
+            "endpoint": "/completion",
+            "payload": {
+              "prompt": "<|im_start|>system\nReasoning effort is set to xhigh. Please think carefully through the task, validate key assumptions, consider plausible alternatives, and prioritize correctness, consistency, and clarity in the final answer.\n\n# Tools\n\nYou have access to the following functions:\n\n<tools>\n{\"type\": \"function\", \"function\": {\"name\": \"weather\", \"description\": \"Get current weather for a city\", \"parameters\": {\"type\": \"object\", \"properties\": {\"city\": {\"type\": \"string\"}}, \"required\": [\"city\"]}}}\n</tools>\n\nIf you choose to call a function ONLY reply in the following format with NO suffix:\n\n<tool_call>\n<function=example_function_name>\n<parameter=example_parameter_1>\nvalue_1\n</parameter>\n<parameter=example_parameter_2>\nThis is the value for the second parameter\nthat can span\nmultiple lines\n</parameter>\n</function>\n</tool_call>\n\n<IMPORTANT>\nReminder:\n- Function calls MUST follow the specified format: an inner <function=...></function> block must be nested within <tool_call></tool_call> XML tags\n- Required parameters MUST be specified\n- You may provide optional reasoning for your function call in natural language BEFORE the function call, but NOT after\n- If there is no function call available, answer the question like normal with your current knowledge and do not tell the user about function calls\n</IMPORTANT><|im_end|>\n<|im_start|>user\nWhat is the weather in Cape Town? Use the weather tool.<|im_end|>\n<|im_start|>assistant\n<think>\n",
+              "temperature": 0,
+              "seed": 1,
+              "n_predict": 24,
+              "n_probs": 5,
+              "cache_prompt": false,
+              "return_tokens": true
+            }
+          }
         },
         {
+          "id": "prism-cuda-on-native-tool",
           "runtime": "prism",
           "model": "cuda",
           "packing": "PTQ1_0",
           "mtp": "on",
+          "device": "cuda",
           "oracle": true,
           "seed": 1,
           "temperature": 0.0,
@@ -123779,24 +124992,47 @@
             328,
             34
           ],
-          "selected_logits": [
+          "selected_logprobs": [
             -0.014354662969708443,
             -4.541168212890625,
             -6.568286895751953,
             -6.626903533935547,
             -8.525043487548828
           ],
+          "selected_token_ids": [
+            760,
+            1421,
+            40,
+            90700,
+            1596
+          ],
+          "selected_position": 0,
+          "selected_logits": null,
           "prefill_tokens_per_second": 7.967241109761524,
           "decode_tokens_per_second": 5.593972907659559,
           "mtp_drafts_offered": 11,
           "mtp_drafts_accepted": 11,
-          "command": "cd /home/roche/projects/satyrn/Bonsai-demo && LD_LIBRARY_PATH=/home/roche/projects/satyrn/Bonsai-demo/bin/cuda:/nix/store/skgbjcnihdrajvrkz55hd4p8hdpz6yrw-cuda12.9-cuda_cudart-12.9.79/lib:/run/opengl-driver/lib bin/cuda/llama-server -m /tmp/PTQ-copy.gguf --host 127.0.0.1 --port 18101 -ngl 99 -fa on -c 4096 --jinja --spec-type draft-mtp --spec-draft-n-max 1 -np 1"
+          "server_command": "cd /home/roche/projects/satyrn/Bonsai-demo && LD_LIBRARY_PATH=/home/roche/projects/satyrn/Bonsai-demo/bin/cuda:/nix/store/skgbjcnihdrajvrkz55hd4p8hdpz6yrw-cuda12.9-cuda_cudart-12.9.79/lib:/run/opengl-driver/lib bin/cuda/llama-server -m /tmp/PTQ-copy.gguf --host 127.0.0.1 --port 18101 -ngl 99 -fa on -c 4096 --jinja --spec-type draft-mtp --spec-draft-n-max 1 -np 1",
+          "request": {
+            "endpoint": "/completion",
+            "payload": {
+              "prompt": "<|im_start|>system\nReasoning effort is set to xhigh. Please think carefully through the task, validate key assumptions, consider plausible alternatives, and prioritize correctness, consistency, and clarity in the final answer.\n\n# Tools\n\nYou have access to the following functions:\n\n<tools>\n{\"type\": \"function\", \"function\": {\"name\": \"weather\", \"description\": \"Get current weather for a city\", \"parameters\": {\"type\": \"object\", \"properties\": {\"city\": {\"type\": \"string\"}}, \"required\": [\"city\"]}}}\n</tools>\n\nIf you choose to call a function ONLY reply in the following format with NO suffix:\n\n<tool_call>\n<function=example_function_name>\n<parameter=example_parameter_1>\nvalue_1\n</parameter>\n<parameter=example_parameter_2>\nThis is the value for the second parameter\nthat can span\nmultiple lines\n</parameter>\n</function>\n</tool_call>\n\n<IMPORTANT>\nReminder:\n- Function calls MUST follow the specified format: an inner <function=...></function> block must be nested within <tool_call></tool_call> XML tags\n- Required parameters MUST be specified\n- You may provide optional reasoning for your function call in natural language BEFORE the function call, but NOT after\n- If there is no function call available, answer the question like normal with your current knowledge and do not tell the user about function calls\n</IMPORTANT><|im_end|>\n<|im_start|>user\nWhat is the weather in Cape Town? Use the weather tool.<|im_end|>\n<|im_start|>assistant\n<think>\n",
+              "temperature": 0,
+              "seed": 1,
+              "n_predict": 24,
+              "n_probs": 5,
+              "cache_prompt": false,
+              "return_tokens": true
+            }
+          }
         },
         {
+          "id": "stock-q2_0-on-native-tool",
           "runtime": "stock",
           "model": "q2_0",
           "packing": "Q2_0",
           "mtp": "on",
+          "device": "cpu",
           "oracle": true,
           "seed": 1,
           "temperature": 0.0,
@@ -123827,18 +125063,39 @@
             328,
             34
           ],
-          "selected_logits": [
+          "selected_logprobs": [
             -0.014213060960173607,
             -4.559459209442139,
             -6.521907329559326,
             -6.637538433074951,
             -8.533783912658691
           ],
+          "selected_token_ids": [
+            760,
+            1421,
+            40,
+            90700,
+            1596
+          ],
+          "selected_position": 0,
+          "selected_logits": null,
           "prefill_tokens_per_second": 1.0913198951656145,
           "decode_tokens_per_second": 0.9557352864241002,
           "mtp_drafts_offered": 11,
           "mtp_drafts_accepted": 11,
-          "command": "LD_LIBRARY_PATH=/tmp/bonsai25-stock-build/bin:/nix/store/skgbjcnihdrajvrkz55hd4p8hdpz6yrw-cuda12.9-cuda_cudart-12.9.79/lib /tmp/bonsai25-stock-build/bin/llama-server -m /tmp/Q2-copy.gguf --host 127.0.0.1 --port 18103 -ngl 0 --spec-draft-ngl 0 -fa on -c 4096 --jinja --spec-type draft-mtp --spec-draft-n-max 1 -np 1"
+          "server_command": "LD_LIBRARY_PATH=/tmp/bonsai25-stock-build/bin:/nix/store/skgbjcnihdrajvrkz55hd4p8hdpz6yrw-cuda12.9-cuda_cudart-12.9.79/lib /tmp/bonsai25-stock-build/bin/llama-server -m /tmp/Q2-copy.gguf --host 127.0.0.1 --port 18103 -ngl 0 --spec-draft-ngl 0 -fa on -c 4096 --jinja --spec-type draft-mtp --spec-draft-n-max 1 -np 1",
+          "request": {
+            "endpoint": "/completion",
+            "payload": {
+              "prompt": "<|im_start|>system\nReasoning effort is set to xhigh. Please think carefully through the task, validate key assumptions, consider plausible alternatives, and prioritize correctness, consistency, and clarity in the final answer.\n\n# Tools\n\nYou have access to the following functions:\n\n<tools>\n{\"type\": \"function\", \"function\": {\"name\": \"weather\", \"description\": \"Get current weather for a city\", \"parameters\": {\"type\": \"object\", \"properties\": {\"city\": {\"type\": \"string\"}}, \"required\": [\"city\"]}}}\n</tools>\n\nIf you choose to call a function ONLY reply in the following format with NO suffix:\n\n<tool_call>\n<function=example_function_name>\n<parameter=example_parameter_1>\nvalue_1\n</parameter>\n<parameter=example_parameter_2>\nThis is the value for the second parameter\nthat can span\nmultiple lines\n</parameter>\n</function>\n</tool_call>\n\n<IMPORTANT>\nReminder:\n- Function calls MUST follow the specified format: an inner <function=...></function> block must be nested within <tool_call></tool_call> XML tags\n- Required parameters MUST be specified\n- You may provide optional reasoning for your function call in natural language BEFORE the function call, but NOT after\n- If there is no function call available, answer the question like normal with your current knowledge and do not tell the user about function calls\n</IMPORTANT><|im_end|>\n<|im_start|>user\nWhat is the weather in Cape Town? Use the weather tool.<|im_end|>\n<|im_start|>assistant\n<think>\n",
+              "temperature": 0,
+              "seed": 1,
+              "n_predict": 24,
+              "n_probs": 5,
+              "cache_prompt": false,
+              "return_tokens": true
+            }
+          }
         }
       ]
     },
@@ -123863,6 +125120,33 @@
         }
       ],
       "tools": [],
+      "reasoning_effort": null,
+      "chat_template_kwargs": {},
+      "render_request": {
+        "endpoint": "/apply-template",
+        "payload": {
+          "messages": [
+            {
+              "role": "system",
+              "content": "You are a helpful assistant."
+            },
+            {
+              "role": "user",
+              "content": "Name the capital of France."
+            },
+            {
+              "role": "assistant",
+              "content": "Paris."
+            },
+            {
+              "role": "user",
+              "content": "And which river runs through it?"
+            }
+          ],
+          "tools": [],
+          "chat_template_kwargs": {}
+        }
+      },
       "rendered": "<|im_start|>system\nReasoning effort is set to xhigh. Please think carefully through the task, validate key assumptions, consider plausible alternatives, and prioritize correctness, consistency, and clarity in the final answer.\n\nYou are a helpful assistant.<|im_end|>\n<|im_start|>user\nName the capital of France.<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\nParis.<|im_end|>\n<|im_start|>user\nAnd which river runs through it?<|im_end|>\n<|im_start|>assistant\n<think>\n",
       "token_ids": [
         248045,
@@ -123956,10 +125240,12 @@
       ],
       "runs": [
         {
+          "id": "prism-q2_0-on-multi-turn",
           "runtime": "prism",
           "model": "q2_0",
           "packing": "Q2_0",
           "mtp": "on",
+          "device": "cuda",
           "oracle": true,
           "seed": 1,
           "temperature": 0.0,
@@ -123990,24 +125276,47 @@
             14367,
             421
           ],
-          "selected_logits": [
+          "selected_logprobs": [
             -0.03605051711201668,
             -3.6323964595794678,
             -5.2314677238464355,
             -7.188721179962158,
             -7.482703685760498
           ],
+          "selected_token_ids": [
+            760,
+            90700,
+            1421,
+            40,
+            1596
+          ],
+          "selected_position": 0,
+          "selected_logits": null,
           "prefill_tokens_per_second": 10.60925964125512,
           "decode_tokens_per_second": 5.577393611216866,
           "mtp_drafts_offered": 11,
           "mtp_drafts_accepted": 11,
-          "command": "cd /home/roche/projects/satyrn/Bonsai-demo && LD_LIBRARY_PATH=/home/roche/projects/satyrn/Bonsai-demo/bin/cuda:/nix/store/skgbjcnihdrajvrkz55hd4p8hdpz6yrw-cuda12.9-cuda_cudart-12.9.79/lib:/run/opengl-driver/lib bin/cuda/llama-server -m /tmp/Q2-copy.gguf --host 127.0.0.1 --port 18102 -ngl 99 -fa on -c 4096 --jinja --spec-type draft-mtp --spec-draft-n-max 1 -np 1"
+          "server_command": "cd /home/roche/projects/satyrn/Bonsai-demo && LD_LIBRARY_PATH=/home/roche/projects/satyrn/Bonsai-demo/bin/cuda:/nix/store/skgbjcnihdrajvrkz55hd4p8hdpz6yrw-cuda12.9-cuda_cudart-12.9.79/lib:/run/opengl-driver/lib bin/cuda/llama-server -m /tmp/Q2-copy.gguf --host 127.0.0.1 --port 18102 -ngl 99 -fa on -c 4096 --jinja --spec-type draft-mtp --spec-draft-n-max 1 -np 1",
+          "request": {
+            "endpoint": "/completion",
+            "payload": {
+              "prompt": "<|im_start|>system\nReasoning effort is set to xhigh. Please think carefully through the task, validate key assumptions, consider plausible alternatives, and prioritize correctness, consistency, and clarity in the final answer.\n\nYou are a helpful assistant.<|im_end|>\n<|im_start|>user\nName the capital of France.<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\nParis.<|im_end|>\n<|im_start|>user\nAnd which river runs through it?<|im_end|>\n<|im_start|>assistant\n<think>\n",
+              "temperature": 0,
+              "seed": 1,
+              "n_predict": 24,
+              "n_probs": 5,
+              "cache_prompt": false,
+              "return_tokens": true
+            }
+          }
         },
         {
+          "id": "prism-cuda-on-multi-turn",
           "runtime": "prism",
           "model": "cuda",
           "packing": "PTQ1_0",
           "mtp": "on",
+          "device": "cuda",
           "oracle": true,
           "seed": 1,
           "temperature": 0.0,
@@ -124038,24 +125347,47 @@
             14367,
             421
           ],
-          "selected_logits": [
+          "selected_logprobs": [
             -0.03447697311639786,
             -3.674916982650757,
             -5.280635356903076,
             -7.268500804901123,
             -7.507582187652588
           ],
+          "selected_token_ids": [
+            760,
+            90700,
+            1421,
+            40,
+            1596
+          ],
+          "selected_position": 0,
+          "selected_logits": null,
           "prefill_tokens_per_second": 7.947682573170611,
           "decode_tokens_per_second": 5.762407904821056,
           "mtp_drafts_offered": 11,
           "mtp_drafts_accepted": 11,
-          "command": "cd /home/roche/projects/satyrn/Bonsai-demo && LD_LIBRARY_PATH=/home/roche/projects/satyrn/Bonsai-demo/bin/cuda:/nix/store/skgbjcnihdrajvrkz55hd4p8hdpz6yrw-cuda12.9-cuda_cudart-12.9.79/lib:/run/opengl-driver/lib bin/cuda/llama-server -m /tmp/PTQ-copy.gguf --host 127.0.0.1 --port 18101 -ngl 99 -fa on -c 4096 --jinja --spec-type draft-mtp --spec-draft-n-max 1 -np 1"
+          "server_command": "cd /home/roche/projects/satyrn/Bonsai-demo && LD_LIBRARY_PATH=/home/roche/projects/satyrn/Bonsai-demo/bin/cuda:/nix/store/skgbjcnihdrajvrkz55hd4p8hdpz6yrw-cuda12.9-cuda_cudart-12.9.79/lib:/run/opengl-driver/lib bin/cuda/llama-server -m /tmp/PTQ-copy.gguf --host 127.0.0.1 --port 18101 -ngl 99 -fa on -c 4096 --jinja --spec-type draft-mtp --spec-draft-n-max 1 -np 1",
+          "request": {
+            "endpoint": "/completion",
+            "payload": {
+              "prompt": "<|im_start|>system\nReasoning effort is set to xhigh. Please think carefully through the task, validate key assumptions, consider plausible alternatives, and prioritize correctness, consistency, and clarity in the final answer.\n\nYou are a helpful assistant.<|im_end|>\n<|im_start|>user\nName the capital of France.<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\nParis.<|im_end|>\n<|im_start|>user\nAnd which river runs through it?<|im_end|>\n<|im_start|>assistant\n<think>\n",
+              "temperature": 0,
+              "seed": 1,
+              "n_predict": 24,
+              "n_probs": 5,
+              "cache_prompt": false,
+              "return_tokens": true
+            }
+          }
         },
         {
+          "id": "stock-q2_0-on-multi-turn",
           "runtime": "stock",
           "model": "q2_0",
           "packing": "Q2_0",
           "mtp": "on",
+          "device": "cpu",
           "oracle": true,
           "seed": 1,
           "temperature": 0.0,
@@ -124086,18 +125418,39 @@
             14367,
             421
           ],
-          "selected_logits": [
+          "selected_logprobs": [
             -0.03571151942014694,
             -3.6460154056549072,
             -5.216341018676758,
             -7.232529640197754,
             -7.479942321777344
           ],
+          "selected_token_ids": [
+            760,
+            90700,
+            1421,
+            40,
+            1596
+          ],
+          "selected_position": 0,
+          "selected_logits": null,
           "prefill_tokens_per_second": 1.1054248725620985,
           "decode_tokens_per_second": 0.9618048879258945,
           "mtp_drafts_offered": 11,
           "mtp_drafts_accepted": 11,
-          "command": "LD_LIBRARY_PATH=/tmp/bonsai25-stock-build/bin:/nix/store/skgbjcnihdrajvrkz55hd4p8hdpz6yrw-cuda12.9-cuda_cudart-12.9.79/lib /tmp/bonsai25-stock-build/bin/llama-server -m /tmp/Q2-copy.gguf --host 127.0.0.1 --port 18103 -ngl 0 --spec-draft-ngl 0 -fa on -c 4096 --jinja --spec-type draft-mtp --spec-draft-n-max 1 -np 1"
+          "server_command": "LD_LIBRARY_PATH=/tmp/bonsai25-stock-build/bin:/nix/store/skgbjcnihdrajvrkz55hd4p8hdpz6yrw-cuda12.9-cuda_cudart-12.9.79/lib /tmp/bonsai25-stock-build/bin/llama-server -m /tmp/Q2-copy.gguf --host 127.0.0.1 --port 18103 -ngl 0 --spec-draft-ngl 0 -fa on -c 4096 --jinja --spec-type draft-mtp --spec-draft-n-max 1 -np 1",
+          "request": {
+            "endpoint": "/completion",
+            "payload": {
+              "prompt": "<|im_start|>system\nReasoning effort is set to xhigh. Please think carefully through the task, validate key assumptions, consider plausible alternatives, and prioritize correctness, consistency, and clarity in the final answer.\n\nYou are a helpful assistant.<|im_end|>\n<|im_start|>user\nName the capital of France.<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\nParis.<|im_end|>\n<|im_start|>user\nAnd which river runs through it?<|im_end|>\n<|im_start|>assistant\n<think>\n",
+              "temperature": 0,
+              "seed": 1,
+              "n_predict": 24,
+              "n_probs": 5,
+              "cache_prompt": false,
+              "return_tokens": true
+            }
+          }
         }
       ]
     }
@@ -124106,113 +125459,1197 @@
     "baseline": "Q2_0",
     "comparisons": [
       {
+        "kind": "packing",
         "packing": "PQ2_0",
         "prompt": "ordinary",
         "position": 0,
-        "max_abs_logit_delta": 0.04415631294250488,
-        "mean_abs_logit_delta": 0.02095714807510376,
+        "common_token_ids": [
+          760,
+          90700,
+          1421,
+          40,
+          1596
+        ],
+        "baseline_logprobs": [
+          -0.08394196629524231,
+          -3.340440273284912,
+          -3.493527889251709,
+          -4.880692958831787,
+          -5.790002346038818
+        ],
+        "candidate_logprobs": [
+          -0.08122894167900085,
+          -3.363875150680542,
+          -3.537684202194214,
+          -4.911494255065918,
+          -5.786322116851807
+        ],
+        "max_abs_logprob_delta": 0.04415631294250488,
+        "mean_abs_logprob_delta": 0.02095714807510376,
+        "baseline_token_ids": [
+          760,
+          1156,
+          6587,
+          728,
+          310,
+          9559,
+          440,
+          6681,
+          328,
+          3793,
+          3158,
+          1061,
+          369,
+          264,
+          4145,
+          1622,
+          471,
+          353,
+          1220,
+          2468,
+          1132,
+          328,
+          3793,
+          1
+        ],
+        "candidate_token_ids": [],
+        "baseline_text": "The user wants me to reply with exactly \"OK\". This is a simple request - I should output only \"OK\"",
+        "candidate_text": "The user wants me to reply with exactly \"OK\". This is a simple request - I should output only \"OK\"",
+        "token_comparison": "text",
         "token_mismatches": 0,
-        "expected_variation": "PQ2_0 group-128 transform grouping and fused backend ordering. Selected log-probabilities at position 0; the MTP-off capture did not return token ids, so the generated text was compared byte-for-byte and was identical (mismatch count 0 is a text-equality check)."
+        "expected_variation": "PQ2_0 group-128 transform grouping and fused Metal backend ordering. The MTP-off capture returned first-position selected-token log-probabilities and text but not token ids."
       },
       {
+        "kind": "packing",
         "packing": "PTQ1_0",
         "prompt": "ordinary",
         "position": 0,
-        "max_abs_logit_delta": 0.05538821220397949,
-        "mean_abs_logit_delta": 0.02154177725315094,
+        "common_token_ids": [
+          760,
+          90700,
+          1421,
+          40,
+          1596
+        ],
+        "baseline_logprobs": [
+          -0.08394196629524231,
+          -3.340440273284912,
+          -3.493527889251709,
+          -4.880692958831787,
+          -5.790002346038818
+        ],
+        "candidate_logprobs": [
+          -0.08286316692829132,
+          -3.324280261993408,
+          -3.5489161014556885,
+          -4.866905689239502,
+          -5.768707752227783
+        ],
+        "max_abs_logprob_delta": 0.05538821220397949,
+        "mean_abs_logprob_delta": 0.02154177725315094,
+        "baseline_token_ids": [
+          760,
+          1156,
+          6587,
+          728,
+          310,
+          9559,
+          440,
+          6681,
+          328,
+          3793,
+          3158,
+          1061,
+          369,
+          264,
+          4145,
+          1622,
+          471,
+          353,
+          1220,
+          2468,
+          1132,
+          328,
+          3793,
+          1
+        ],
+        "candidate_token_ids": [
+          760,
+          1156,
+          6587,
+          728,
+          310,
+          9559,
+          440,
+          6681,
+          328,
+          3793,
+          3158,
+          1061,
+          369,
+          264,
+          4145,
+          1622,
+          471,
+          353,
+          1220,
+          2468,
+          1132,
+          328,
+          3793,
+          1
+        ],
+        "baseline_text": "The user wants me to reply with exactly \"OK\". This is a simple request - I should output only \"OK\"",
+        "candidate_text": "The user wants me to reply with exactly \"OK\". This is a simple request - I should output only \"OK\"",
+        "token_comparison": "token_ids",
         "token_mismatches": 0,
-        "expected_variation": "PTQ1_0 dense trit decoding and backend accumulation order. Greedy token ids matched."
+        "expected_variation": "PTQ1_0 dense trit decoding and CUDA accumulation order. Greedy token ids matched."
       },
       {
+        "kind": "packing",
         "packing": "PQ2_0",
         "prompt": "xhigh",
         "position": 0,
-        "max_abs_logit_delta": 0.051198482513427734,
-        "mean_abs_logit_delta": 0.017936542630195618,
+        "common_token_ids": [
+          1596,
+          22916,
+          1421,
+          760,
+          40
+        ],
+        "baseline_logprobs": [
+          -0.011180262081325054,
+          -5.181926250457764,
+          -5.972615718841553,
+          -6.291615962982178,
+          -7.741897106170654
+        ],
+        "candidate_logprobs": [
+          -0.010956968180835247,
+          -5.214982032775879,
+          -5.977812767028809,
+          -6.291607856750488,
+          -7.793095588684082
+        ],
+        "max_abs_logprob_delta": 0.051198482513427734,
+        "mean_abs_logprob_delta": 0.017936542630195618,
+        "baseline_token_ids": [
+          1596,
+          1144,
+          4087,
+          4145,
+          854,
+          5089,
+          13,
+          14235,
+          1683,
+          15060,
+          13,
+          2570,
+          25,
+          357,
+          5257,
+          10583,
+          506,
+          220,
+          16,
+          19,
+          25,
+          18,
+          20,
+          321
+        ],
+        "candidate_token_ids": [],
+        "baseline_text": "We need answer simple time addition. Need think carefully. User: A train leaves at 14:35 and",
+        "candidate_text": "We need answer simple time addition. Need think carefully. User: A train leaves at 14:35 and",
+        "token_comparison": "text",
         "token_mismatches": 0,
-        "expected_variation": "PQ2_0 group-128 transform grouping and fused backend ordering. Selected log-probabilities at position 0; the MTP-off capture did not return token ids, so the generated text was compared byte-for-byte and was identical (mismatch count 0 is a text-equality check)."
+        "expected_variation": "PQ2_0 group-128 transform grouping and fused Metal backend ordering. The MTP-off capture returned first-position selected-token log-probabilities and text but not token ids."
       },
       {
+        "kind": "packing",
         "packing": "PTQ1_0",
         "prompt": "xhigh",
         "position": 0,
-        "max_abs_logit_delta": 0.04567718505859375,
-        "mean_abs_logit_delta": 0.015164550021290779,
+        "common_token_ids": [
+          1596,
+          22916,
+          1421,
+          760,
+          40
+        ],
+        "baseline_logprobs": [
+          -0.011180262081325054,
+          -5.181926250457764,
+          -5.972615718841553,
+          -6.291615962982178,
+          -7.741897106170654
+        ],
+        "candidate_logprobs": [
+          -0.011020124889910221,
+          -5.199122905731201,
+          -5.982064723968506,
+          -6.294955730438232,
+          -7.787574291229248
+        ],
+        "max_abs_logprob_delta": 0.04567718505859375,
+        "mean_abs_logprob_delta": 0.015164550021290779,
+        "baseline_token_ids": [
+          1596,
+          1144,
+          4087,
+          4145,
+          854,
+          5089,
+          13,
+          14235,
+          1683,
+          15060,
+          13,
+          2570,
+          25,
+          357,
+          5257,
+          10583,
+          506,
+          220,
+          16,
+          19,
+          25,
+          18,
+          20,
+          321
+        ],
+        "candidate_token_ids": [
+          1596,
+          1144,
+          4087,
+          4145,
+          854,
+          5089,
+          13,
+          14235,
+          1683,
+          15060,
+          13,
+          2570,
+          25,
+          357,
+          5257,
+          10583,
+          506,
+          220,
+          16,
+          19,
+          25,
+          18,
+          20,
+          321
+        ],
+        "baseline_text": "We need answer simple time addition. Need think carefully. User: A train leaves at 14:35 and",
+        "candidate_text": "We need answer simple time addition. Need think carefully. User: A train leaves at 14:35 and",
+        "token_comparison": "token_ids",
         "token_mismatches": 0,
-        "expected_variation": "PTQ1_0 dense trit decoding and backend accumulation order. Greedy token ids matched."
+        "expected_variation": "PTQ1_0 dense trit decoding and CUDA accumulation order. Greedy token ids matched."
       },
       {
+        "kind": "packing",
         "packing": "PQ2_0",
         "prompt": "medium",
         "position": 0,
-        "max_abs_logit_delta": 0.019136428833007812,
-        "mean_abs_logit_delta": 0.011027088761329651,
+        "common_token_ids": [
+          760,
+          9764,
+          40,
+          1596,
+          32
+        ],
+        "baseline_logprobs": [
+          -0.19089235365390778,
+          -2.107844591140747,
+          -3.025630235671997,
+          -5.903159141540527,
+          -8.504338264465332
+        ],
+        "candidate_logprobs": [
+          -0.19390568137168884,
+          -2.090000867843628,
+          -3.020869016647339,
+          -5.8840227127075195,
+          -8.49395751953125
+        ],
+        "max_abs_logprob_delta": 0.019136428833007812,
+        "mean_abs_logprob_delta": 0.011027088761329651,
+        "baseline_token_ids": [
+          760,
+          1156,
+          16561,
+          728,
+          310,
+          10724,
+          279,
+          18085,
+          854,
+          314,
+          264,
+          5257,
+          421,
+          10583,
+          506,
+          220,
+          16,
+          19,
+          25,
+          18,
+          20,
+          321,
+          33060,
+          364
+        ],
+        "candidate_token_ids": [],
+        "baseline_text": "The user asks me to calculate the arrival time of a train that leaves at 14:35 and travels for",
+        "candidate_text": "The user asks me to calculate the arrival time of a train that leaves at 14:35 and travels for",
+        "token_comparison": "text",
         "token_mismatches": 0,
-        "expected_variation": "PQ2_0 group-128 transform grouping and fused backend ordering. Selected log-probabilities at position 0; the MTP-off capture did not return token ids, so the generated text was compared byte-for-byte and was identical (mismatch count 0 is a text-equality check)."
+        "expected_variation": "PQ2_0 group-128 transform grouping and fused Metal backend ordering. The MTP-off capture returned first-position selected-token log-probabilities and text but not token ids."
       },
       {
+        "kind": "packing",
         "packing": "PTQ1_0",
         "prompt": "medium",
         "position": 0,
-        "max_abs_logit_delta": 0.0195159912109375,
-        "mean_abs_logit_delta": 0.009613353013992309,
+        "common_token_ids": [
+          760,
+          9764,
+          40,
+          1596,
+          32
+        ],
+        "baseline_logprobs": [
+          -0.19089235365390778,
+          -2.107844591140747,
+          -3.025630235671997,
+          -5.903159141540527,
+          -8.504338264465332
+        ],
+        "candidate_logprobs": [
+          -0.18874643743038177,
+          -2.115445137023926,
+          -3.043583869934082,
+          -5.902308464050293,
+          -8.484822273254395
+        ],
+        "max_abs_logprob_delta": 0.0195159912109375,
+        "mean_abs_logprob_delta": 0.009613353013992309,
+        "baseline_token_ids": [
+          760,
+          1156,
+          16561,
+          728,
+          310,
+          10724,
+          279,
+          18085,
+          854,
+          314,
+          264,
+          5257,
+          421,
+          10583,
+          506,
+          220,
+          16,
+          19,
+          25,
+          18,
+          20,
+          321,
+          33060,
+          364
+        ],
+        "candidate_token_ids": [
+          760,
+          1156,
+          16561,
+          728,
+          310,
+          10724,
+          279,
+          18085,
+          854,
+          314,
+          264,
+          5257,
+          421,
+          10583,
+          506,
+          220,
+          16,
+          19,
+          25,
+          18,
+          20,
+          321,
+          33060,
+          364
+        ],
+        "baseline_text": "The user asks me to calculate the arrival time of a train that leaves at 14:35 and travels for",
+        "candidate_text": "The user asks me to calculate the arrival time of a train that leaves at 14:35 and travels for",
+        "token_comparison": "token_ids",
         "token_mismatches": 0,
-        "expected_variation": "PTQ1_0 dense trit decoding and backend accumulation order. Greedy token ids matched."
+        "expected_variation": "PTQ1_0 dense trit decoding and CUDA accumulation order. Greedy token ids matched."
       },
       {
+        "kind": "packing",
         "packing": "PQ2_0",
         "prompt": "native-tool",
         "position": 0,
-        "max_abs_logit_delta": 0.030501365661621094,
-        "mean_abs_logit_delta": 0.013657589070498943,
+        "common_token_ids": [
+          760,
+          1421,
+          40,
+          90700,
+          1596
+        ],
+        "baseline_logprobs": [
+          -0.014548537321388721,
+          -4.524752616882324,
+          -6.546699047088623,
+          -6.631129264831543,
+          -8.536276817321777
+        ],
+        "candidate_logprobs": [
+          -0.014629218727350235,
+          -4.519886016845703,
+          -6.574382781982422,
+          -6.600627899169922,
+          -8.54143238067627
+        ],
+        "max_abs_logprob_delta": 0.030501365661621094,
+        "mean_abs_logprob_delta": 0.013657589070498943,
+        "baseline_token_ids": [
+          760,
+          1156,
+          369,
+          9859,
+          883,
+          279,
+          8831,
+          303,
+          27680,
+          13570,
+          13,
+          353,
+          1220,
+          958,
+          279,
+          8831,
+          5224,
+          440,
+          279,
+          3177,
+          716,
+          310,
+          328,
+          34
+        ],
+        "candidate_token_ids": [],
+        "baseline_text": "The user is asking about the weather in Cape Town. I should use the weather tool with the city set to \"C",
+        "candidate_text": "The user is asking about the weather in Cape Town. I should use the weather tool with the city set to \"C",
+        "token_comparison": "text",
         "token_mismatches": 0,
-        "expected_variation": "PQ2_0 group-128 transform grouping and fused backend ordering. Selected log-probabilities at position 0; the MTP-off capture did not return token ids, so the generated text was compared byte-for-byte and was identical (mismatch count 0 is a text-equality check)."
+        "expected_variation": "PQ2_0 group-128 transform grouping and fused Metal backend ordering. The MTP-off capture returned first-position selected-token log-probabilities and text but not token ids."
       },
       {
+        "kind": "packing",
         "packing": "PTQ1_0",
         "prompt": "native-tool",
         "position": 0,
-        "max_abs_logit_delta": 0.021587848663330078,
-        "mean_abs_logit_delta": 0.01073127593845129,
+        "common_token_ids": [
+          760,
+          1421,
+          40,
+          90700,
+          1596
+        ],
+        "baseline_logprobs": [
+          -0.014548537321388721,
+          -4.524752616882324,
+          -6.546699047088623,
+          -6.631129264831543,
+          -8.536276817321777
+        ],
+        "candidate_logprobs": [
+          -0.014354662969708443,
+          -4.541168212890625,
+          -6.568286895751953,
+          -6.626903533935547,
+          -8.525043487548828
+        ],
+        "max_abs_logprob_delta": 0.021587848663330078,
+        "mean_abs_logprob_delta": 0.01073127593845129,
+        "baseline_token_ids": [
+          760,
+          1156,
+          369,
+          9859,
+          883,
+          279,
+          8831,
+          303,
+          27680,
+          13570,
+          13,
+          353,
+          1220,
+          958,
+          279,
+          8831,
+          5224,
+          440,
+          279,
+          3177,
+          716,
+          310,
+          328,
+          34
+        ],
+        "candidate_token_ids": [
+          760,
+          1156,
+          369,
+          9859,
+          883,
+          279,
+          8831,
+          303,
+          27680,
+          13570,
+          13,
+          353,
+          1220,
+          958,
+          279,
+          8831,
+          5224,
+          440,
+          279,
+          3177,
+          716,
+          310,
+          328,
+          34
+        ],
+        "baseline_text": "The user is asking about the weather in Cape Town. I should use the weather tool with the city set to \"C",
+        "candidate_text": "The user is asking about the weather in Cape Town. I should use the weather tool with the city set to \"C",
+        "token_comparison": "token_ids",
         "token_mismatches": 0,
-        "expected_variation": "PTQ1_0 dense trit decoding and backend accumulation order. Greedy token ids matched."
+        "expected_variation": "PTQ1_0 dense trit decoding and CUDA accumulation order. Greedy token ids matched."
       },
       {
+        "kind": "packing",
         "packing": "PQ2_0",
         "prompt": "multi-turn",
         "position": 0,
-        "max_abs_logit_delta": 0.02597332000732422,
-        "mean_abs_logit_delta": 0.013728111982345581,
+        "common_token_ids": [
+          760,
+          90700,
+          1421,
+          40,
+          1596
+        ],
+        "baseline_logprobs": [
+          -0.03605051711201668,
+          -3.6323964595794678,
+          -5.2314677238464355,
+          -7.188721179962158,
+          -7.482703685760498
+        ],
+        "candidate_logprobs": [
+          -0.03576909378170967,
+          -3.6434712409973145,
+          -5.220310688018799,
+          -7.214694499969482,
+          -7.502857685089111
+        ],
+        "max_abs_logprob_delta": 0.02597332000732422,
+        "mean_abs_logprob_delta": 0.013728111982345581,
+        "baseline_token_ids": [
+          760,
+          1156,
+          369,
+          9859,
+          883,
+          279,
+          14367,
+          421,
+          8213,
+          1472,
+          11751,
+          11,
+          9338,
+          13,
+          1061,
+          369,
+          264,
+          29350,
+          57879,
+          3296,
+          13,
+          561,
+          14367,
+          421
+        ],
+        "candidate_token_ids": [],
+        "baseline_text": "The user is asking about the river that runs through Paris, France. This is a straightforward factual question. The river that",
+        "candidate_text": "The user is asking about the river that runs through Paris, France. This is a straightforward factual question. The river that",
+        "token_comparison": "text",
         "token_mismatches": 0,
-        "expected_variation": "PQ2_0 group-128 transform grouping and fused backend ordering. Selected log-probabilities at position 0; the MTP-off capture did not return token ids, so the generated text was compared byte-for-byte and was identical (mismatch count 0 is a text-equality check)."
+        "expected_variation": "PQ2_0 group-128 transform grouping and fused Metal backend ordering. The MTP-off capture returned first-position selected-token log-probabilities and text but not token ids."
       },
       {
+        "kind": "packing",
         "packing": "PTQ1_0",
         "prompt": "multi-turn",
         "position": 0,
-        "max_abs_logit_delta": 0.07977962493896484,
-        "mean_abs_logit_delta": 0.03958396539092064,
+        "common_token_ids": [
+          760,
+          90700,
+          1421,
+          40,
+          1596
+        ],
+        "baseline_logprobs": [
+          -0.03605051711201668,
+          -3.6323964595794678,
+          -5.2314677238464355,
+          -7.188721179962158,
+          -7.482703685760498
+        ],
+        "candidate_logprobs": [
+          -0.03447697311639786,
+          -3.674916982650757,
+          -5.280635356903076,
+          -7.268500804901123,
+          -7.507582187652588
+        ],
+        "max_abs_logprob_delta": 0.07977962493896484,
+        "mean_abs_logprob_delta": 0.03958396539092064,
+        "baseline_token_ids": [
+          760,
+          1156,
+          369,
+          9859,
+          883,
+          279,
+          14367,
+          421,
+          8213,
+          1472,
+          11751,
+          11,
+          9338,
+          13,
+          1061,
+          369,
+          264,
+          29350,
+          57879,
+          3296,
+          13,
+          561,
+          14367,
+          421
+        ],
+        "candidate_token_ids": [
+          760,
+          1156,
+          369,
+          9859,
+          883,
+          279,
+          14367,
+          421,
+          8213,
+          1472,
+          11751,
+          11,
+          9338,
+          13,
+          1061,
+          369,
+          264,
+          29350,
+          57879,
+          3296,
+          13,
+          561,
+          14367,
+          421
+        ],
+        "baseline_text": "The user is asking about the river that runs through Paris, France. This is a straightforward factual question. The river that",
+        "candidate_text": "The user is asking about the river that runs through Paris, France. This is a straightforward factual question. The river that",
+        "token_comparison": "token_ids",
         "token_mismatches": 0,
-        "expected_variation": "PTQ1_0 dense trit decoding and backend accumulation order. Greedy token ids matched."
+        "expected_variation": "PTQ1_0 dense trit decoding and CUDA accumulation order. Greedy token ids matched."
+      }
+    ],
+    "equivalent": false,
+    "conclusion": "PTQ1_0 is token-id equivalent to Q2_0 on all five prompts. PQ2_0 has only text equality and selected log-probability deltas because its MTP-off capture returned no token ids; packing equivalence and a zero token tolerance are not established until PQ2_0 token ids and Metal evidence exist."
+  },
+  "runtime_comparison": {
+    "baseline": "prism_q2_0",
+    "comparisons": [
+      {
+        "kind": "runtime",
+        "packing": "Q2_0",
+        "prompt": "ordinary",
+        "position": 0,
+        "common_token_ids": [
+          760,
+          90700,
+          1421,
+          40,
+          1596
+        ],
+        "baseline_logprobs": [
+          -0.08394196629524231,
+          -3.340440273284912,
+          -3.493527889251709,
+          -4.880692958831787,
+          -5.790002346038818
+        ],
+        "candidate_logprobs": [
+          -0.08100108057260513,
+          -3.356811285018921,
+          -3.5579259395599365,
+          -4.905641555786133,
+          -5.769826889038086
+        ],
+        "max_abs_logprob_delta": 0.06439805030822754,
+        "mean_abs_logprob_delta": 0.025766800343990325,
+        "baseline_token_ids": [
+          760,
+          1156,
+          6587,
+          728,
+          310,
+          9559,
+          440,
+          6681,
+          328,
+          3793,
+          3158,
+          1061,
+          369,
+          264,
+          4145,
+          1622,
+          471,
+          353,
+          1220,
+          2468,
+          1132,
+          328,
+          3793,
+          1
+        ],
+        "candidate_token_ids": [
+          760,
+          1156,
+          6587,
+          728,
+          310,
+          9559,
+          440,
+          6681,
+          328,
+          3793,
+          3158,
+          1061,
+          369,
+          264,
+          4145,
+          1622,
+          471,
+          353,
+          1220,
+          2468,
+          1132,
+          328,
+          3793,
+          1
+        ],
+        "baseline_text": "The user wants me to reply with exactly \"OK\". This is a simple request - I should output only \"OK\"",
+        "candidate_text": "The user wants me to reply with exactly \"OK\". This is a simple request - I should output only \"OK\"",
+        "token_comparison": "token_ids",
+        "token_mismatches": 0,
+        "expected_variation": "Stock b11556 CPU fallback versus PrismML Q2_0 CUDA accumulation order."
+      },
+      {
+        "kind": "runtime",
+        "packing": "Q2_0",
+        "prompt": "xhigh",
+        "position": 0,
+        "common_token_ids": [
+          1596,
+          22916,
+          1421,
+          760,
+          40
+        ],
+        "baseline_logprobs": [
+          -0.011180262081325054,
+          -5.181926250457764,
+          -5.972615718841553,
+          -6.291615962982178,
+          -7.741897106170654
+        ],
+        "candidate_logprobs": [
+          -0.011197018437087536,
+          -5.195319175720215,
+          -5.967246055603027,
+          -6.244872093200684,
+          -7.771910667419434
+        ],
+        "max_abs_logprob_delta": 0.04674386978149414,
+        "mean_abs_logprob_delta": 0.019107355177402495,
+        "baseline_token_ids": [
+          1596,
+          1144,
+          4087,
+          4145,
+          854,
+          5089,
+          13,
+          14235,
+          1683,
+          15060,
+          13,
+          2570,
+          25,
+          357,
+          5257,
+          10583,
+          506,
+          220,
+          16,
+          19,
+          25,
+          18,
+          20,
+          321
+        ],
+        "candidate_token_ids": [
+          1596,
+          1144,
+          4087,
+          4145,
+          854,
+          5089,
+          13,
+          14235,
+          1683,
+          15060,
+          13,
+          2570,
+          25,
+          357,
+          5257,
+          10583,
+          506,
+          220,
+          16,
+          19,
+          25,
+          18,
+          20,
+          321
+        ],
+        "baseline_text": "We need answer simple time addition. Need think carefully. User: A train leaves at 14:35 and",
+        "candidate_text": "We need answer simple time addition. Need think carefully. User: A train leaves at 14:35 and",
+        "token_comparison": "token_ids",
+        "token_mismatches": 0,
+        "expected_variation": "Stock b11556 CPU fallback versus PrismML Q2_0 CUDA accumulation order."
+      },
+      {
+        "kind": "runtime",
+        "packing": "Q2_0",
+        "prompt": "medium",
+        "position": 0,
+        "common_token_ids": [
+          760,
+          9764,
+          40,
+          1596,
+          32
+        ],
+        "baseline_logprobs": [
+          -0.19089235365390778,
+          -2.107844591140747,
+          -3.025630235671997,
+          -5.903159141540527,
+          -8.504338264465332
+        ],
+        "candidate_logprobs": [
+          -0.1914236694574356,
+          -2.1023924350738525,
+          -3.029930353164673,
+          -5.911606311798096,
+          -8.476883888244629
+        ],
+        "max_abs_logprob_delta": 0.027454376220703125,
+        "mean_abs_logprob_delta": 0.009237027168273926,
+        "baseline_token_ids": [
+          760,
+          1156,
+          16561,
+          728,
+          310,
+          10724,
+          279,
+          18085,
+          854,
+          314,
+          264,
+          5257,
+          421,
+          10583,
+          506,
+          220,
+          16,
+          19,
+          25,
+          18,
+          20,
+          321,
+          33060,
+          364
+        ],
+        "candidate_token_ids": [
+          760,
+          1156,
+          16561,
+          728,
+          310,
+          10724,
+          279,
+          18085,
+          854,
+          314,
+          264,
+          5257,
+          421,
+          10583,
+          506,
+          220,
+          16,
+          19,
+          25,
+          18,
+          20,
+          321,
+          33060,
+          364
+        ],
+        "baseline_text": "The user asks me to calculate the arrival time of a train that leaves at 14:35 and travels for",
+        "candidate_text": "The user asks me to calculate the arrival time of a train that leaves at 14:35 and travels for",
+        "token_comparison": "token_ids",
+        "token_mismatches": 0,
+        "expected_variation": "Stock b11556 CPU fallback versus PrismML Q2_0 CUDA accumulation order."
+      },
+      {
+        "kind": "runtime",
+        "packing": "Q2_0",
+        "prompt": "native-tool",
+        "position": 0,
+        "common_token_ids": [
+          760,
+          1421,
+          40,
+          90700,
+          1596
+        ],
+        "baseline_logprobs": [
+          -0.014548537321388721,
+          -4.524752616882324,
+          -6.546699047088623,
+          -6.631129264831543,
+          -8.536276817321777
+        ],
+        "candidate_logprobs": [
+          -0.014213060960173607,
+          -4.559459209442139,
+          -6.521907329559326,
+          -6.637538433074951,
+          -8.533783912658691
+        ],
+        "max_abs_logprob_delta": 0.03470659255981445,
+        "mean_abs_logprob_delta": 0.013747171871364117,
+        "baseline_token_ids": [
+          760,
+          1156,
+          369,
+          9859,
+          883,
+          279,
+          8831,
+          303,
+          27680,
+          13570,
+          13,
+          353,
+          1220,
+          958,
+          279,
+          8831,
+          5224,
+          440,
+          279,
+          3177,
+          716,
+          310,
+          328,
+          34
+        ],
+        "candidate_token_ids": [
+          760,
+          1156,
+          369,
+          9859,
+          364,
+          279,
+          8831,
+          303,
+          27680,
+          13570,
+          13,
+          353,
+          1220,
+          958,
+          279,
+          8831,
+          5224,
+          440,
+          279,
+          3177,
+          716,
+          310,
+          328,
+          34
+        ],
+        "baseline_text": "The user is asking about the weather in Cape Town. I should use the weather tool with the city set to \"C",
+        "candidate_text": "The user is asking for the weather in Cape Town. I should use the weather tool with the city set to \"C",
+        "token_comparison": "token_ids",
+        "token_mismatches": 1,
+        "expected_variation": "Stock b11556 CPU fallback versus PrismML Q2_0 CUDA accumulation order."
+      },
+      {
+        "kind": "runtime",
+        "packing": "Q2_0",
+        "prompt": "multi-turn",
+        "position": 0,
+        "common_token_ids": [
+          760,
+          90700,
+          1421,
+          40,
+          1596
+        ],
+        "baseline_logprobs": [
+          -0.03605051711201668,
+          -3.6323964595794678,
+          -5.2314677238464355,
+          -7.188721179962158,
+          -7.482703685760498
+        ],
+        "candidate_logprobs": [
+          -0.03571151942014694,
+          -3.6460154056549072,
+          -5.216341018676758,
+          -7.232529640197754,
+          -7.479942321777344
+        ],
+        "max_abs_logprob_delta": 0.0438084602355957,
+        "mean_abs_logprob_delta": 0.015130894631147385,
+        "baseline_token_ids": [
+          760,
+          1156,
+          369,
+          9859,
+          883,
+          279,
+          14367,
+          421,
+          8213,
+          1472,
+          11751,
+          11,
+          9338,
+          13,
+          1061,
+          369,
+          264,
+          29350,
+          57879,
+          3296,
+          13,
+          561,
+          14367,
+          421
+        ],
+        "candidate_token_ids": [
+          760,
+          1156,
+          369,
+          9859,
+          883,
+          279,
+          14367,
+          421,
+          8213,
+          1472,
+          11751,
+          11,
+          9338,
+          13,
+          1061,
+          369,
+          264,
+          29350,
+          57879,
+          3296,
+          13,
+          561,
+          14367,
+          421
+        ],
+        "baseline_text": "The user is asking about the river that runs through Paris, France. This is a straightforward factual question. The river that",
+        "candidate_text": "The user is asking about the river that runs through Paris, France. This is a straightforward factual question. The river that",
+        "token_comparison": "token_ids",
+        "token_mismatches": 0,
+        "expected_variation": "Stock b11556 CPU fallback versus PrismML Q2_0 CUDA accumulation order."
       }
     ],
     "equivalent": true,
-    "conclusion": "PrismML Q2_0, PQ2_0 and PTQ1_0 decode the same ternary weights: greedy token ids matched for Q2_0-vs-PTQ1_0 on all five prompts and generated text matched byte-for-byte for Q2_0-vs-PQ2_0. Selected log-probability deltas stay below the recorded packing tolerance."
+    "conclusion": "Stock b11556 Q2_0 matches PrismML Q2_0 within the measured log-probability tolerance on all five prompts; four token sequences are identical and native-tool diverges at one position."
   },
   "numerical_tolerances": {
     "stock_vs_prism_q2_0": {
-      "max_abs_logit_delta": 0.097,
-      "max_rel_logit_delta": 0.053,
+      "max_abs_logprob_delta": 0.097,
+      "max_rel_logprob_delta": 0.053,
       "max_token_mismatches": 1,
-      "rationale": "Measured max selected log-probability delta 0.064398 and max top-token relative delta 0.035035 over all five stock-vs-PrismML Q2_0 prompts; ordinary/xhigh/medium/multi-turn greedy tokens matched and native-tool diverged at one of 24 positions after the common prefix. Threshold is the observed maximum plus ~50% headroom for cross-runtime accumulation order, and the token allowance is the observed divergence."
+      "blocked_reason": null,
+      "rationale": "Measured max selected log-probability delta 0.064398, max top-token relative delta 0.035035 and 1 token mismatch over all five prompts; threshold is the observed maximum plus about 50% headroom for cross-runtime accumulation order."
     },
     "q2_0_vs_default_packing": {
-      "max_abs_logit_delta": 0.12,
-      "max_rel_logit_delta": 0.066,
-      "max_token_mismatches": 0,
-      "rationale": "Measured max selected log-probability delta 0.079780 and max top-token relative delta 0.043648 across PQ2_0/PTQ1_0 on all five prompts; greedily generated tokens/text matched. Threshold is the observed maximum plus ~50% headroom."
+      "max_abs_logprob_delta": 0.12,
+      "max_rel_logprob_delta": 0.066,
+      "max_token_mismatches": null,
+      "blocked_reason": "PQ2_0 token ids and Metal evidence are unavailable; token tolerance cannot be frozen",
+      "rationale": "Measured max selected log-probability delta 0.079780 and max top-token relative delta 0.043648 over available PQ2_0/PTQ1_0 comparisons; threshold is the observed maximum plus about 50% headroom. Token tolerance remains blocked."
     },
-    "conclusion": "Tolerances are derived from the completed Q2_0/PQ2_0/PTQ1_0 and stock-vs-PrismML comparisons; the packing-equivalence conclusion holds within them."
+    "conclusion": "Log-probability thresholds are derived from completed Q2_0/PQ2_0/PTQ1_0 and stock comparisons. Packing token-equivalence tolerance is intentionally blocked, not frozen."
   },
   "build_identity": {
     "stock_cuda": {
@@ -124268,6 +126705,29 @@
         "GGML_METAL_SSM_CONV_ROWS": 1
       },
       "executed": false
+    },
+    "executed_prism_cuda": {
+      "runtime": "prism",
+      "backend": "cuda",
+      "commit": "41c86f7d6d0ab27c5d0529958d7ee7aa3091309f",
+      "cmake_flags": [
+        "-DGGML_CUDA=ON",
+        "-DCMAKE_CUDA_ARCHITECTURES=86",
+        "official prism-b12220 release binary"
+      ],
+      "compiler": "GNU 11.4.0 (official prism-b12220 release binary)",
+      "cccl_version": "not recorded (official prism-b12220 release binary)",
+      "flags": {
+        "GGML_CUDA": true,
+        "GGML_CUDA_CCCL_VERSION": "not recorded (official prism-b12220 release binary)",
+        "GGML_CUDA_PTQ1_J128": 0,
+        "GGML_CUDA_GDN_L8P": 0,
+        "GGML_CUDA_FWHT_MMQ": 0,
+        "GGML_CUDA_FWHT_MMQ_GLU": 0,
+        "GGML_CUDA_ARN_PRE": 0,
+        "LLAMA_MTP_PREFILL_LEAN": 0
+      },
+      "executed": true
     }
   },
   "backend_environment": {
@@ -124278,7 +126738,7 @@
       "driver": "595.71.05",
       "toolkit": "CUDA 12.9.86, cuBLAS 12.9.3.13",
       "executed": true,
-      "notes": "Reference generations executed with the official prism-b12220-41c86f7 release binary (GNU 11.4.0). The local CCCL v3.4.3 testing build compiled but its first CUDA initialization wedged the NVIDIA driver, so it produced no reference measurements. The stock b11556 CUDA build fell back to CPU because the driver was exposed as a stub library."
+      "notes": "Numerical oracles executed with the official prism-b12220-41c86f7 release binary (GNU 11.4.0). The pinned CCCL v3.4.3/GNU 16.2.0 testing build compiled but its first CUDA initialization wedged the driver and produced no measurements. The stock b11556 build links the CUDA stub library and executed on CPU."
     },
     "metal": {
       "backend": "metal",
@@ -124287,10 +126747,12 @@
       "driver": "not available",
       "toolkit": "not available",
       "executed": false,
-      "notes": "Metal build identity is recorded from pinned CMake options and source defaults only; no Metal reference run was possible on this Linux host."
+      "notes": "Metal build identity and preset options only; no Metal reference run was possible."
     }
   },
   "reference_acceptance": {
+    "complete": false,
+    "matrix_complete": false,
     "model_hashes_match": true,
     "required_prompts": [
       "ordinary",
@@ -124310,10 +126772,16 @@
       "LD_LIBRARY_PATH=/tmp/bonsai25-stock-build/bin:/nix/store/skgbjcnihdrajvrkz55hd4p8hdpz6yrw-cuda12.9-cuda_cudart-12.9.79/lib /tmp/bonsai25-stock-build/bin/llama-server -m /tmp/Q2-copy.gguf --host 127.0.0.1 --port 18103 -ngl 0 --spec-draft-ngl 0 -fa on -c 4096 --jinja --spec-type draft-mtp --spec-draft-n-max 1 -np 1"
     ],
     "blocked_gates": [
-      "metal-live-reference: no Apple Silicon or Metal host is available; Metal remains build-identity only",
-      "pq2-mtp-off-token-ids: the PQ2_0 MTP-off capture returned timings, selected log-probabilities and text but not token ids",
-      "prism-cccl-v3.4.3-testing-build: the local testing build compiled but its first CUDA initialization wedged the driver",
-      "cuda-consumer-profile-not-exercised: reference runs used --spec-draft-n-max 1 without the preset env (GDN_L8P=1, FWHT_MMQ=1, FWHT_MMQ_GLU=1, MTP_PREFILL_LEAN=1, p-min 0)"
+      "metal-live-reference: no Apple Silicon or Metal host is available",
+      "raw-selected-logits-unavailable: the server API exposes only selected-token log-probabilities",
+      "pq2-mtp-off-token-ids: the PQ2_0 MTP-off capture returned no token ids",
+      "pq2-mtp-on-run: only server-log counters survive for PQ2_0 MTP on",
+      "stock-q2_0-mtp-off-run: no stock Q2_0 MTP-off capture was recorded",
+      "prism-q2_0-mtp-off-run: no PrismML Q2_0 MTP-off capture was recorded",
+      "prism-ptq1_0-mtp-off-run: no PrismML PTQ1_0 MTP-off capture was recorded",
+      "prism-cccl-v3.4.3-testing-build: the pinned testing build compiled but was not executed",
+      "consumer-cuda-profile: the RTX 4090 preset env and --spec-draft-n-max 3 were not exercised",
+      "packing-token-equivalence: PQ2_0 token ids and Metal evidence are unavailable"
     ]
   }
 }

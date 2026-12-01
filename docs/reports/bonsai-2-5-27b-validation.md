@@ -1,211 +1,109 @@
-# Bonsai 2.5 27B reference validation (Task 1)
+# Bonsai 2.5 27B reference validation
 
-Status: **DONE_WITH_CONCERNS**. The reference contract is measured and validated for
-the Q2_0 and PTQ1_0 packings and for the PQ2_0 selected-logit comparison. Metal
-live evidence, PQ2_0 MTP-off token ids, the stock native-tool/multi-turn prompts,
-and the pinned CCCL v3.4.3 testing build remain blocked; see
-[Blocked gates](#blocked-gates). No value in this report is synthetic.
+Status: **DONE_WITH_CONCERNS.** The captureable Oracle matrix is recorded with
+recomputable selected values, but the required MTP-off/on matrix and Metal
+product reference are incomplete. `reference_acceptance.complete` is `false`
+and the blocked gates below are binding.
 
-Machine-readable contract: `tests/e2e/bonsai25/reference.json`
-(validated by `tests/e2e/bonsai25/corpus.py`). Malformed-input tests:
-`tests/e2e/model_free/test_bonsai25_corpus.py`.
+The machine-readable contract is `tests/e2e/bonsai25/reference.json`
+(`format_version` 2). Every number and command in this report is taken from that
+file or from the logs it cites.
 
-## 1. Model identities
+## 1. Identity
 
-Repository: `prism-ml/Ternary-Bonsai-2.5-27B-GGUF`
-Immutable revision: `28a7093cc25bc151cc2b284c5570f12ce343fdcf`
-(`refs/main` resolved to this revision at capture time; `main` is not stored in
-`reference.json`).
+| Field | Value |
+| --- | --- |
+| Model repository | `prism-ml/Ternary-Bonsai-2.5-27B-GGUF` |
+| Revision | `28a7093cc25bc151cc2b284c5570f12ce343fdcf` |
+| Stock runtime | `ggml-org/llama.cpp` `b11556` / `a9d27ac693ff0a1d3cba449c912c2b891904a4c7` |
+| PrismML runtime | `PrismML-Eng/llama.cpp` `prism-b12220-41c86f7` / `41c86f7d6d0ab27c5d0529958d7ee7aa3091309f` |
 
-| Role | Filename | Size (bytes) | SHA-256 (measured, equals HF LFS oid) |
-| --- | --- | --- | --- |
-| Q2_0 scaffold | `Ternary-Bonsai-2.5-27B-Q2_0-mtp.gguf` | 7 912 178 944 | `b0f83de8481c3200c529aef5fb495dbfedf2a4a3f017f7a3ea0a69c67be1d306` |
+| Role | File | Bytes | SHA-256 |
+| --- | --- | ---: | --- |
+| Scaffold | `Ternary-Bonsai-2.5-27B-Q2_0-mtp.gguf` | 7 912 178 944 | `b0f83de8481c3200c529aef5fb495dbfedf2a4a3f017f7a3ea0a69c67be1d306` |
 | Metal product | `Ternary-Bonsai-2.5-27B-PQ2_0-mtp.gguf` | 7 492 338 944 | `ededc9fc0a8a6a8dd30914d107b2d2ce7674d789f1d05a1a481f240609aa6c23` |
 | CUDA product | `Ternary-Bonsai-2.5-27B-PTQ1_0-mtp.gguf` | 6 232 818 944 | `e0fc5f3d47b9c926d52677d303b19df356a2376614b3e1cb9973865fc04ca431` |
 
-No mmproj file is part of the contract. The earlier local PTQ1_0 copy under
-`Bonsai-demo/models` never matched the upstream LFS hash and is not used; the
-pinned copy is `/mnt/external/bonsai25-reference/models/Ternary-Bonsai-2.5-27B-PTQ1_0-mtp.gguf`.
-All three hashes above were measured after the final downloads and match the
-Hugging Face LFS oids exactly.
+All three hashes were re-checked with `sha256sum` and match the pinned values.
 
-## 2. Runtime pins and build identity
+## 2. Chat template and request contract
 
-| Runtime | Repository | Release | Commit |
-| --- | --- | --- | --- |
-| stock | `ggml-org/llama.cpp` | `b11556` | `a9d27ac693ff0a1d3cba449c912c2b891904a4c7` |
-| PrismML | `PrismML-Eng/llama.cpp` | `prism-b12220-41c86f7` | `41c86f7d6d0ab27c5d0529958d7ee7aa3091309f` |
+The exact 8 952-character template is stored in `chat_template.text`; its
+SHA-256 is `c3cf9e34abf4f9e36c2d72165aa9c132d3e2a725b6c2586aaa3a8af9d7a81041`
+and each inventory records the same digest. The template is verified by hash in
+`is_reference`, so the contract is self-contained.
 
-Stock build: GCC 16.2.0, `-DGGML_CUDA=ON -DGGML_CUDA_CCCL_VERSION=
--DCMAKE_CUDA_ARCHITECTURES=86 -DGGML_NATIVE=OFF`, bundled CCCL 2.8.2. The CUDA
-driver was exposed to this build as a stub library, so it fell back to CPU
-(`warning: no usable GPU found`); its MTP counters and logits are still a valid
-stock-runtime reference but its timings are CPU timings.
+Each prompt records its input explicitly:
 
-PrismML testing build (`/tmp/bonsai25-prism-build`): GCC 16.2.0, CUDA 12.9.86,
-`-DGGML_CUDA=ON -DGGML_CUDA_CCCL_VERSION=v3.4.3
--DCMAKE_CUDA_ARCHITECTURES=86 -DGGML_NATIVE=OFF`, CCCL v3.4.3. It compiled the
-libraries and `llama-perplexity`, and `llama-server` was completed by supplying
-headless UI assets. Its first CUDA initialization (`--list-devices`) hung in an
-uninterruptible driver wait, so **no reference generation used this build**.
+* `messages` and `tools` exactly as rendered;
+* `reasoning_effort` (`xhigh`, `medium`, or `null` for the template default) and
+  the exact `chat_template_kwargs` sent to `/apply-template`;
+* `render_request` (endpoint plus complete payload);
+* the rendered string and prompt token ids.
 
-The reference generations listed below executed the official
-`prism-b12220-41c86f7` release binary (`GNU 11.4.0`). The `build_identity`
-section records the pinned testing build (CCCL v3.4.3) with `executed: false`,
-and `backend_environment.cuda.notes` records this substitution. The selected
-RTX 4090 consumer testing profile is recorded in `prism_cuda.flags`:
-`GGML_CUDA_GDN_L8P=1`, `GGML_CUDA_FWHT_MMQ=1`, `GGML_CUDA_FWHT_MMQ_GLU=1`,
-`LLAMA_MTP_PREFILL_LEAN=1`, `GGML_CUDA_PTQ1_J128=0` (sm_90+ only) and
-`GGML_CUDA_ARN_PRE=0` (not used on consumer Ada/Ampere). The reference capture
-did not export those variables and used `--spec-draft-n-max 1`; this is listed
-as a blocked gate rather than presented as the final consumer-profile run.
+Each run records the complete `/completion` payload under `request.payload`
+(prompt, `temperature=0`, `seed=1`, `n_predict=24`, `n_probs=5`,
+`cache_prompt=false`, `return_tokens=true`) and the exact `server_command`.
+Later tasks can reproduce the template, the render input, and every generation
+request from the JSON alone.
 
-Metal build identity (not executed): commit `41c86f7`, `-DGGML_METAL=ON
--DGGML_METAL_EMBED_LIBRARY=ON`, preset settings `GGML_METAL_PQ2_COEF=1`,
-`LLAMA_MTP_PREFILL_LEAN=1`, `GGML_METAL_SSM_CONV_ROWS=1`.
+## 3. Inventory and fingerprint
 
-CUDA environment: NixOS 26.05, Linux 6.18.57, x86_64; NVIDIA driver 595.71.05;
-CUDA toolkit 12.9.86; cuBLAS 12.9.3.13; RTX 3060 12 288 MiB (compute 8.6, GPU 0,
-used for the reference runs); RTX 3090 also present. Metal environment is
-recorded as unavailable; there is no Apple Silicon host.
+Each artifact has 866 uniquely named tensors with identical names and shapes:
+402 transformed weights, a 28 672-value sign table with widths
+`[8,8,8,8,8,8,8,8,8,8,8,8,8,8]`, 15 MTP-only tensors and 464
+higher-precision entries. The 19-field `qwen35` context, tied-output decision
+(`false`) and shared 248 320-entry draft vocabulary are recorded.
 
-## 3. Tensor and transform inventory
+The fingerprint now commits to the sign/transform contract, not just document
+shape:
 
-Each artifact has GGUF v3, 49 KV pairs, 866 tensors, alignment 32, data offset
-11 121 920. Blocks `blk.0`..`blk.64`; `blk.64` is the single MTP block
-(`qwen35.nextn_predict_layers = 1`). Context metadata is identical for all three
-artifacts:
+* required metadata includes version, block size, transform, axis, sign mode,
+  sign widths, SHA-256 of the canonical sign table, GDN-v grouping and
+  tied-output;
+* required tensors carry exact name, shape, dtype and forward/inverse transform
+  for the embedding, output, attention and feed-forward weights;
+* all 15 MTP-only tensors are required when an MTP block is present, and
+  `mtp_independent` allows a Bonsai inventory without it.
 
-```
-block_count=65  context_length=262144  embedding_length=5120
-feed_forward_length=17408  attention.head_count=24  attention.head_count_kv=4
-attention.key_length=256  attention.value_length=256
-rope.dimension_sections=[11,11,10,0]  rope.freq_base=10000000.0
-rope.dimension_count=64  ssm.conv_kernel=4  ssm.state_size=128
-ssm.group_count=16  ssm.time_step_rank=48  ssm.inner_size=6144
-full_attention_interval=4  layer_norm_rms_epsilon=9.999999974752427e-07
-```
+`matches_bonsai_fingerprint` is exercised positively on real Bonsai inventories
+with and without the MTP block, and negatively on Qwen inventories with and
+without an MTP block, on a mutated sign table, and on altered required-tensor
+shape/dtype. The Qwen corpus regression remains unchanged.
 
-Dtype mix (all three artifacts): 456 F32, 402 packing weights, 8 Q4_0
-(`blk.64` linear weights). Packing weights are `Q2_0` (type 42), `PQ2_0`
-(type 142), and `PTQ1_0` (type 143) respectively. `blk.64` linear weights stay
-Q4_0 and its norms F32 in every artifact; those are the higher-precision
-exceptions. `higher_precision_tensors` therefore contains every F32 tensor plus
-the eight Q4_0 MTP-block tensors (464 entries per artifact).
+## 4. Required run matrix
 
-Bonsai fingerprint, independent of MTP-head presence:
+The contract enumerates all 12 runtime × model × MTP cells. Missing cells are
+blocked, never silently omitted; `reference_acceptance.matrix_complete` is
+`false`.
 
-```
-prism.hadamard.version=1
-prism.hadamard.block_size=1024
-prism.hadamard.transform=normalized-sylvester-walsh-hadamard
-prism.hadamard.axis=input-last-dimension
-prism.hadamard.sign_mode=explicit
-prism.hadamard.sign_widths=[5120,6144,17408]
-prism.hadamard.sign_values=<28672 values, each +1 or -1>
-prism.hadamard.weight_names=<401 forward-transformed weights>
-prism.hadamard.inverse_weight_names=[token_embd.weight]
-prism.hadamard.gdn_v_grouped=true
-```
+| Runtime | Model | MTP | Status | Evidence / reason |
+| --- | --- | --- | --- | --- |
+| stock | Q2_0 | off | blocked | no stock MTP-off capture |
+| stock | Q2_0 | on | captured | 5 runs |
+| stock | PQ2_0 | off/on | not-applicable | stock supports Q2_0 only |
+| stock | PTQ1_0 | off/on | not-applicable | stock supports Q2_0 only |
+| prism | Q2_0 | off | blocked | no PrismML Q2_0 MTP-off capture |
+| prism | Q2_0 | on | captured | 5 runs |
+| prism | PQ2_0 | off | partial | selected log-probabilities + text; no token ids |
+| prism | PQ2_0 | on | blocked | only server-log counters survive; no payload |
+| prism | PTQ1_0 | off | blocked | no PTQ1_0 MTP-off capture |
+| prism | PTQ1_0 | on | captured | 5 runs |
 
-The sign table is metadata, not a tensor: `len(sign_values) == sum(sign_widths)`
-and every value is `+1`/`-1`. `prism.hadamard.tied_output` is absent, which the
-runtime reads as `false` (`llama-model.cpp:2092`), and `output.weight` exists as
-a separate forward-transformed tensor while `token_embd.weight` is the inverse
-transform. Tied output is therefore recorded `false`, both at the inventory top
-level and inside `hadamard`. MTP-only tensors are the 15 `blk.64.*` entries
-(`nextn.eh_proj`, `nextn.enorm`, `nextn.hnorm`, `nextn.shared_head_norm`, plus
-the block's attention/FFN/norm tensors). Draft vocabulary is shared with the
-target: size 248 320 (`tokenizer.ggml.tokens`), no mapping.
+Counts: 3 captured, 1 partial, 4 blocked, 4 not-applicable. The PQ2_0 MTP-off
+values are stored inside `packing_comparison` (`candidate_logprobs`,
+`candidate_text`) so its deltas are independently recomputable even though no
+`ReferenceRun` exists.
 
-The full per-tensor name/shape/type/transform table for all three artifacts is in
-`reference.json` under `tensor_inventory`. Qwen with or without an MTP block
-cannot produce this `prism.hadamard.*` block, so the fingerprint distinguishes
-Bonsai from Qwen as required.
+## 5. Captured runs
 
-## 4. Chat and sampling contract
+Fifteen MTP-on runs are stored (5 prompts × stock/Q2_0, PrismML/Q2_0,
+PrismML/PTQ1_0). All have 24 token ids, first-position selected-token
+log-probabilities, aligned token ids, timings and nonzero offered/accepted
+drafts.
 
-`tokenizer.chat_template` SHA-256 is identical in all three artifacts:
-`c3cf9e34abf4f9e36c2d72165aa9c132d3e2a725b6c2586aaa3a8af9d7a81041`.
-
-Observed renders:
-
-* `ordinary` (no effort field) and explicit `xhigh` both begin with
-  `Reasoning effort is set to xhigh. Please think carefully ...`, followed by the
-  system text. The default is `xhigh`, so an "ordinary" request is not a
-  non-thinking request.
-* `medium` emits no reasoning-effort instruction line.
-* `native-tool` renders the Qwen `<tool_call>`/`<function=...>` form with the
-  weather JSON schema.
-* `multi-turn` replays system/user/assistant/user turns and ends with
-  `<|im_start|>assistant\n thinking\n`.
-
-GGUF sampling metadata is temperature 1.0, top-k 20, top-p 0.95, min-p 0. The
-contract records those defaults for both product targets and the Q2_0 scaffold.
-`low` remains unsupported by project policy even though the upstream template
-accepts it.
-
-Fixed prompt suite (5): `ordinary`, `xhigh`, `medium`, `native-tool`,
-`multi-turn`. Rendered text and token ids are in `reference.json`.
-
-## 5. Reference commands
-
-Model hashes:
-
-```bash
-sha256sum /mnt/external/bonsai25-reference/models/Ternary-Bonsai-2.5-27B-Q2_0-mtp.gguf
-sha256sum /mnt/external/bonsai25-reference/models/Ternary-Bonsai-2.5-27B-PTQ1_0-mtp.gguf
-sha256sum /home/roche/projects/satyrn/Bonsai-demo/models/bonsai25-gguf/27B/Ternary-Bonsai-2.5-27B-PQ2_0-mtp.gguf
-```
-
-PrismML Q2_0, MTP on:
-
-```bash
-cd /home/roche/projects/satyrn/Bonsai-demo
-export LD_LIBRARY_PATH=$PWD/bin/cuda:/nix/store/skgbjcnihdrajvrkz55hd4p8hdpz6yrw-cuda12.9-cuda_cudart-12.9.79/lib:/run/opengl-driver/lib
-bin/cuda/llama-server -m /tmp/Q2-copy.gguf --host 127.0.0.1 --port 18102 \
-  -ngl 99 -fa on -c 4096 --jinja --spec-type draft-mtp --spec-draft-n-max 1 -np 1
-```
-
-PrismML PTQ1_0, MTP on:
-
-```bash
-# same binary/environment
-bin/cuda/llama-server -m /tmp/PTQ-copy.gguf --host 127.0.0.1 --port 18101 \
-  -ngl 99 -fa on -c 4096 --jinja --spec-type draft-mtp --spec-draft-n-max 1 -np 1
-```
-
-PrismML PQ2_0, MTP on (selected-logit comparison only, no token ids returned):
-
-```bash
-bin/cuda/llama-server -m models/bonsai25-gguf/27B/Ternary-Bonsai-2.5-27B-PQ2_0-mtp.gguf \
-  --host 127.0.0.1 --port 18100 -ngl 99 -fa on -c 4096 --jinja \
-  --spec-type draft-mtp --spec-draft-n-max 1 -np 1
-```
-
-Stock Q2_0, MTP on (CPU fallback):
-
-```bash
-LD_LIBRARY_PATH=/tmp/bonsai25-stock-build/bin:/nix/store/skgbjcnihdrajvrkz55hd4p8hdpz6yrw-cuda12.9-cuda_cudart-12.9.79/lib \
-  /tmp/bonsai25-stock-build/bin/llama-server -m /tmp/Q2-copy.gguf --host 127.0.0.1 \
-  --port 18103 -ngl 99 -fa on -c 4096 --jinja --spec-type draft-mtp \
-  --spec-draft-n-max 1 -np 1
-```
-
-Each prompt was submitted through `/completion` with
-`temperature=0, seed=1, n_predict=24, n_probs=5, cache_prompt=false,
-return_tokens=true`. `selected_logits` in `reference.json` are the five
-selected-token **log-probabilities** (`top_logprobs`) at the first generated
-position, not raw pre-softmax logits; the runtime cannot expose raw logits over
-the server API, and `llama-perplexity --save-all-logits` was not completed.
-
-## 6. Measured reference behavior
-
-Timings are from the reported request timings; they are reference observations,
-not performance gates.
-
-| Prompt | Runtime/artifact | Prefill tok/s | Decode tok/s | Drafts offered | Accepted |
-| --- | --- | --- | --- | --- | --- |
+| Prompt | Runtime | Prefill tok/s | Decode tok/s | Offered | Accepted |
+| --- | --- | ---: | ---: | ---: | ---: |
 | ordinary | prism Q2_0 | 10.42 | 5.02 | 13 | 10 |
 | ordinary | prism PTQ1_0 | 7.82 | 5.01 | 13 | 10 |
 | ordinary | stock Q2_0 (CPU) | 1.18 | 0.91 | 13 | 10 |
@@ -222,94 +120,183 @@ not performance gates.
 | multi-turn | prism PTQ1_0 | 7.95 | 5.76 | 11 | 11 |
 | multi-turn | stock Q2_0 (CPU) | 1.11 | 0.96 | 11 | 11 |
 
-Every stored MTP-on run has nonzero offered and accepted drafts; none was
-rejected as an oracle. The 24-token temperature-zero sequences match between
-Q2_0 and PTQ1_0 on all five prompts. Stock and PrismML Q2_0 match on four of
-five prompts; native-tool diverges at one token (`364` vs `883`) after an
-otherwise common prefix.
+## 6. Selected-value semantics
 
-MTP-off captures exist for all five PQ2_0 prompts (timings, first-position
-selected log-probabilities and generated text) but `return_tokens` was not set
-for that capture, so no MTP-off token ids could be written into the contract.
+`selected_logprobs` are the five **first-position selected-token
+log-probabilities** from `top_logprobs`; `selected_token_ids` are the matching
+candidate ids and `selected_position` is `0`. They are not raw logits.
+`selected_logits` is `null` for every run and the contract keeps the
+`raw-selected-logits-unavailable` gate. The server API does not expose raw
+pre-softmax logits, and `llama-perplexity --save-all-logits` was not completed.
+No field is labelled as a raw logit.
 
-## 7. Packing comparison and tolerances
+## 7. Comparisons (independently recomputable)
 
-Baseline is PrismML Q2_0 at the first generated position and the same fixed
-prompts. `max_abs`/`mean_abs` are over the five selected-token
-log-probabilities common to both captures; `token mismatches` compares the
-24-token greedy sequences (PTQ1_0) or the generated text (PQ2_0, see gate).
+Every comparison stores the common token ids, both log-probability vectors,
+both generated texts, both token-id arrays where available, and the recomputed
+max/mean deltas. `is_reference` rejects a record whose stored deltas, token
+mismatches or alignment do not match its source values.
 
-| Prompt | Packing | max abs delta | mean abs delta | Token/text mismatches |
-| --- | --- | --- | --- | --- |
-| ordinary | PQ2_0 | 0.044156 | 0.020957 | 0 (text identical) |
-| ordinary | PTQ1_0 | 0.055388 | 0.021542 | 0 |
-| xhigh | PQ2_0 | 0.051198 | 0.017937 | 0 (text identical) |
-| xhigh | PTQ1_0 | 0.045677 | 0.015165 | 0 |
-| medium | PQ2_0 | 0.019136 | 0.011027 | 0 (text identical) |
-| medium | PTQ1_0 | 0.019516 | 0.009613 | 0 |
-| native-tool | PQ2_0 | 0.030501 | 0.013658 | 0 (text identical) |
-| native-tool | PTQ1_0 | 0.021588 | 0.010731 | 0 |
-| multi-turn | PQ2_0 | 0.025973 | 0.013728 | 0 (text identical) |
-| multi-turn | PTQ1_0 | 0.079780 | 0.039584 | 0 |
+Packing, Q2_0 baseline vs candidate:
 
-Packing-equivalence conclusion: the three packings decode equivalent ternary
-weights. Greedy token ids are identical for Q2_0 vs PTQ1_0 on every prompt, and
-Q2_0 vs PQ2_0 generated text is byte-identical on every prompt with selected
-log-probability deltas below 0.06. The residual delta is consistent with
-group-128 transform grouping, dense-trit decoding and backend accumulation
-order, not with a weight or transform defect.
+| Prompt | Packing | Max abs | Mean abs | Token comparison |
+| --- | --- | ---: | ---: | --- |
+| ordinary | PQ2_0 | 0.023940 | 0.011462 | text equal |
+| ordinary | PTQ1_0 | 0.027041 | 0.011209 | ids equal |
+| xhigh | PQ2_0 | 0.023349 | 0.011383 | text equal |
+| xhigh | PTQ1_0 | 0.045677 | 0.015165 | ids equal |
+| medium | PQ2_0 | 0.019136 | 0.011027 | text equal |
+| medium | PTQ1_0 | 0.019516 | 0.009613 | ids equal |
+| native-tool | PQ2_0 | 0.030501 | 0.013658 | text equal |
+| native-tool | PTQ1_0 | 0.021588 | 0.010731 | ids equal |
+| multi-turn | PQ2_0 | 0.025973 | 0.013728 | text equal |
+| multi-turn | PTQ1_0 | 0.079780 | 0.039584 | ids equal |
 
-Tolerances (derived only after the comparisons above, observed maximum plus
-about 50 % headroom; frozen unless a new reference measurement is recorded):
+PQ2_0 text is byte-identical to Q2_0 on all five prompts, but token ids are
+absent, so `packing_comparison.equivalent` is `false` and the packing token
+tolerance remains blocked.
+
+Runtime, PrismML Q2_0 vs stock Q2_0:
+
+| Prompt | Max abs | Token mismatches |
+| --- | ---: | ---: |
+| ordinary | 0.064398 | 0 |
+| xhigh | 0.046744 | 0 |
+| medium | 0.027454 | 0 |
+| native-tool | 0.034707 | 1 |
+| multi-turn | 0.043808 | 0 |
+
+The native-tool divergence is at one of 24 positions after a common prefix
+(stock token `364`, PrismML token `883`). No other stock prompt diverges.
+
+## 8. Tolerances
+
+Derived only from the comparisons above, observed maximum plus about 50 %
+headroom:
 
 * `stock_vs_prism_q2_0`: max abs 0.097 (observed 0.064398), max relative 0.053
-  (observed 0.035035), max token mismatches 0.
+  (observed 0.035035), max token mismatches 1 (observed 1).
 * `q2_0_vs_default_packing`: max abs 0.120 (observed 0.079780), max relative
-  0.066 (observed 0.043648), max token mismatches 0.
+  0.066 (observed 0.043648), `max_token_mismatches: null` with
+  `blocked_reason` "PQ2_0 token ids and Metal evidence are unavailable; token
+  tolerance cannot be frozen".
 
-The stock comparison covers ordinary/xhigh/medium because the stock server did
-not finish native-tool and multi-turn.
+## 9. Build identity
 
-## 8. Verification
+Two distinct CUDA identities are recorded:
+
+* `executed_prism_cuda` — the **actual oracle build**: official
+  `prism-b12220-41c86f7` release binary, GNU 11.4.0, `sm_86`, executed `true`.
+  Its exact CMake/CCCL flags are not published; `cccl_version` is
+  `not recorded (official prism-b12220 release binary)` and the profile env was
+  unset.
+* `prism_cuda` — the pinned CCCL v3.4.3 / GNU 16.2.0 testing build with the
+  consumer flags. It compiled but was **not executed** (`executed: false`); its
+  first CUDA initialization wedged the driver.
+
+`stock_cuda` records the executed stock build (CUDA stub linked, CPU fallback).
+`prism_metal` is build-identity only, `executed: false`. Recording the actual
+oracle build separately prevents the unexecuted testing build from being
+mistaken for the source of the numbers.
+
+## 10. Backend environment
+
+CUDA: RTX 3060 12 288 MiB, compute capability 8.6, GPU 0; RTX 3090 also
+present. NixOS 26.05, Linux 6.18.57, driver 595.71.05, CUDA 12.9.86, cuBLAS
+12.9.3.13. Metal: unavailable (no Apple Silicon host).
+
+## 11. Exact commands
+
+```bash
+sha256sum /mnt/external/bonsai25-reference/models/Ternary-Bonsai-2.5-27B-Q2_0-mtp.gguf
+sha256sum /mnt/external/bonsai25-reference/models/Ternary-Bonsai-2.5-27B-PTQ1_0-mtp.gguf
+sha256sum /home/roche/projects/satyrn/Bonsai-demo/models/bonsai25-gguf/27B/Ternary-Bonsai-2.5-27B-PQ2_0-mtp.gguf
+```
+
+PrismML Q2_0 (port 18102), PTQ1_0 (18101) and PQ2_0 (18100):
+
+```bash
+cd /home/roche/projects/satyrn/Bonsai-demo && \
+LD_LIBRARY_PATH=/home/roche/projects/satyrn/Bonsai-demo/bin/cuda:/nix/store/skgbjcnihdrajvrkz55hd4p8hdpz6yrw-cuda12.9-cuda_cudart-12.9.79/lib:/run/opengl-driver/lib \
+  bin/cuda/llama-server -m <MODEL> --host 127.0.0.1 --port <PORT> -ngl 99 -fa on \
+  -c 4096 --jinja --spec-type draft-mtp --spec-draft-n-max 1 -np 1
+```
+
+Stock Q2_0, MTP on. `-ngl 99` was rejected by the stub CUDA driver for
+ordinary/xhigh/medium; `-ngl 0 --spec-draft-ngl 0` was used for the explicit
+CPU-only native-tool/multi-turn captures:
+
+```bash
+# ordinary/xhigh/medium
+LD_LIBRARY_PATH=/tmp/bonsai25-stock-build/bin:/nix/store/skgbjcnihdrajvrkz55hd4p8hdpz6yrw-cuda12.9-cuda_cudart-12.9.79/lib \
+  /tmp/bonsai25-stock-build/bin/llama-server -m /tmp/Q2-copy.gguf --host 127.0.0.1 \
+  --port 18103 -ngl 99 -fa on -c 4096 --jinja --spec-type draft-mtp --spec-draft-n-max 1 -np 1
+
+# native-tool/multi-turn, explicit CPU-only
+LD_LIBRARY_PATH=/tmp/bonsai25-stock-build/bin:/nix/store/skgbjcnihdrajvrkz55hd4p8hdpz6yrw-cuda12.9-cuda_cudart-12.9.79/lib \
+  /tmp/bonsai25-stock-build/bin/llama-server -m /tmp/Q2-copy.gguf --host 127.0.0.1 \
+  --port 18103 -ngl 0 --spec-draft-ngl 0 -fa on -c 4096 --jinja \
+  --spec-type draft-mtp --spec-draft-n-max 1 -np 1
+```
+
+Each prompt was rendered through `/apply-template` with the recorded
+`messages`, `tools` and `chat_template_kwargs`, then submitted to `/completion`
+with the recorded payload. Stock servers linked
+`/nix/store/dzpydzqb6j1mw7wn9y7r2kzg80h2653j-cuda-merged-12.9/lib/stubs/libcuda.so.1`
+and therefore could not touch the real driver.
+
+## 12. Acceptance state
+
+`reference_acceptance.complete: false`, `matrix_complete: false`,
+`model_hashes_match: true`. Blocked gates:
+
+1. `metal-live-reference` — no Apple Silicon/Metal host; Metal is build
+   identity only.
+2. `raw-selected-logits-unavailable` — only selected-token log-probabilities
+   are exposed.
+3. `pq2-mtp-off-token-ids` — the PQ2_0 MTP-off capture returned no token ids.
+4. `pq2-mtp-on-run` — only server-log counters survive.
+5. `stock-q2_0-mtp-off-run`, `prism-q2_0-mtp-off-run`,
+   `prism-ptq1_0-mtp-off-run` — no MTP-off captures.
+6. `prism-cccl-v3.4.3-testing-build` — pinned testing build not executed.
+7. `consumer-cuda-profile` — RTX 4090 preset env and `--spec-draft-n-max 3`
+   not exercised.
+8. `packing-token-equivalence` — PQ2_0 token ids and Metal evidence unavailable.
+
+## 13. Verification
 
 ```text
 python -m json.tool tests/e2e/bonsai25/reference.json   # exit 0
-sha256sum <three artifacts>                            # all three match the table above
-pytest tests/e2e/model_free/test_bonsai25_corpus.py -q  # 29 passed
+pytest tests/e2e/model_free/test_bonsai25_corpus.py -q   # 50 passed
+pytest tests/e2e/model_free --cov ... --cov-fail-under=100 -q
+                                                        # 340 passed, 100%
+prek run --all-files --show-diff-on-failure             # all hooks passed
 ```
 
-The focused suite covers unknown top-level and nested fields, wrong scalar and
-list types, invalid SHA-256 values, wrong backend/target identities, non-finite
-tolerances, missing build identity, zero MTP acceptance, accepted-above-offered,
-missing prompts, non-finite selected logits, unverified hashes, and Bonsai target
-swaps. It also re-runs Qwen corpus validation against malformed documents to
-prove the shared validators still reject them.
+TDD evidence: the focused module first failed at collection with
+`ImportError: cannot import name 'corpus'`, then produced
+`3 failed, 26 passed` and a later `1 failed` against the unfinished
+implementation. The final round additionally ran the 50-test module against the
+older version-1 contract and observed `44 failed, 6 passed`, proving that the
+new checked-in-reference, matrix, recomputation and fingerprint tests reject
+the incomplete contract. The same tests pass against `format_version` 2.
 
-TDD evidence: the focused test module was written against a stub
-`is_reference`/`is_bonsai_corpus` and first failed at collection/assertion (RED);
-after the validators were implemented it passed 29/29 (GREEN). The final
-`reference.json` was then validated by the same `is_reference`.
+## 14. Incidents
 
-## 9. Blocked gates and concerns
+During early recovery a broad `pkill -f 'bin/cuda/llama-server'` also stopped
+the pre-existing Bonsai demo server on port 8080. It was not restarted and no
+user-owned service was intentionally targeted. Later runs used exact
+worker-owned PIDs only.
 
-1. **Metal live reference** — no Apple Silicon/Metal host. Metal exists only as
-   build identity and preset settings; no Metal logits, tokens, or timings are
-   claimed.
-2. **PQ2_0 MTP-off token ids** — the capture returned text, timings and selected
-   log-probabilities but not token ids. The packing comparison therefore uses a
-   documented text-equality check for PQ2_0 instead of a token-id count.
-3. **Pinned CCCL v3.4.3 testing build not executed** — the build compiled but
-   its first CUDA initialization wedged the NVIDIA driver. Reference runs used
-   the official `prism-b12220` release binary (GNU 11.4.0).
-4. **Consumer CUDA profile not exercised** — runs used
-   `--spec-draft-n-max 1` and did not export the preset env
-   (`GDN_L8P=1`, `FWHT_MMQ=1`, `FWHT_MMQ_GLU=1`, `MTP_PREFILL_LEAN=1`,
-   p-min 0). The recorded counters are valid MTP evidence but are not the final
-   sm_86 consumer gate.
-5. **Selected logits are log-probabilities** — raw pre-softmax logits were not
-   exposed by the server; later tasks must compare against the same quantity.
+The pinned CCCL v3.4.3 testing build compiled, but its first CUDA
+initialization blocked in the driver and left worker-owned processes in `D`
+state; the NVIDIA driver stopped answering `nvidia-smi`. No further CUDA probe
+was run. The official `prism-b12220` release binary produced every PrismML
+oracle before that wedge and its identity is recorded separately.
 
-Operational note: during earlier recovery a broad `pkill -f
-'bin/cuda/llama-server'` also stopped the pre-existing Bonsai demo server on
-port 8080. It was not restarted; no user-owned service was intentionally
-targeted.
+## 15. Remaining live evidence
+
+Metal live capture, PQ2_0 MTP-off token ids, PQ2_0 MTP-on payload, three
+MTP-off runtime captures, execution of the pinned CCCL v3.4.3 testing build,
+the consumer RTX 4090 profile, and raw selected logits remain unavailable.
+None is fabricated or inferred here.
