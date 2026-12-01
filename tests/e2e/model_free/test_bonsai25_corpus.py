@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import copy
 import hashlib
+import json
 from collections.abc import Mapping
 from typing import cast
 
+import jinja2
 import pytest
 from ds4py._json import is_string_key_mapping
 
@@ -83,17 +85,18 @@ def test_checked_in_reference_accounts_for_the_full_run_matrix() -> None:
         matrix["not_applicable_cells"],
     ) == (
         3,
-        1,
-        4,
+        0,
+        5,
         4,
     )
     statuses = {(cell["runtime"], cell["model"], cell["mtp"]): cell["status"] for cell in cells}
     assert statuses[("stock", "q2_0", "on")] == "captured"
     assert statuses[("prism", "q2_0", "on")] == "captured"
     assert statuses[("prism", "cuda", "on")] == "captured"
-    assert statuses[("prism", "metal", "off")] == "partial"
+    assert statuses[("prism", "metal", "off")] == "blocked"
     assert statuses[("prism", "metal", "on")] == "blocked"
     assert statuses[("stock", "metal", "off")] == "not-applicable"
+    assert {cell["status"] for cell in cells if cell["backend"] == "metal"} == {"blocked"}
 
 
 def test_checked_in_reference_stores_recomputable_comparisons() -> None:
@@ -115,6 +118,72 @@ def test_checked_in_reference_stores_recomputable_comparisons() -> None:
                 assert record["candidate_token_ids"] == []
                 assert record["baseline_text"] == record["candidate_text"]
     assert len(document["runtime_comparison"]["comparisons"]) == 5
+    assert {record["capture_backend"] for record in comparisons} == {"cuda"}
+    assert {record["capture_backend"] for record in document["runtime_comparison"]["comparisons"]} == {"cpu"}
+
+
+def test_native_tool_render_request_reproduces_stored_render() -> None:
+    document = bonsai.load_reference()
+    prompt = next(prompt for prompt in document["prompts"] if prompt["id"] == "native-tool")
+    tool = prompt["tools"][0]
+    wire_tool = {
+        "type": "function",
+        "function": {
+            "name": tool["name"],
+            "description": tool["description"],
+            "parameters": json.loads(tool["parameters_json"]),
+        },
+    }
+
+    payload = prompt["render_request"]["payload"]
+    assert payload["tools"] == [wire_tool]
+    environment = jinja2.Environment()
+    environment.policies["json.dumps_kwargs"] = {"sort_keys": False}
+    rendered = environment.from_string(document["chat_template"]["text"]).render(
+        messages=payload["messages"],
+        tools=payload["tools"],
+        add_generation_prompt=True,
+        **payload["chat_template_kwargs"],
+    )
+    assert rendered == prompt["rendered"]
+
+
+def test_matrix_completion_counts_not_applicable_cells() -> None:
+    document = _document()
+    matrix = _mapping(document, "run_matrix")
+    cells = cast("list[dict[str, object]]", matrix["cells"])
+    for cell in cells:
+        if cell["status"] == "blocked":
+            cell["status"] = "not-applicable"
+            cell["run_ids"] = []
+            cell["prompts_captured"] = []
+            cell["missing_prompts"] = list(_PROMPTS)
+            cell["blocked_reason"] = "not applicable"
+    matrix["captured_cells"] = 3
+    matrix["partial_cells"] = 0
+    matrix["blocked_cells"] = 0
+    matrix["not_applicable_cells"] = 9
+    matrix["complete"] = True
+    assert bonsai.is_run_matrix(matrix)
+
+    cells[0]["status"] = "blocked"
+    cells[0]["blocked_reason"] = "capture unavailable"
+    matrix["captured_cells"] = 2
+    matrix["blocked_cells"] = 1
+    matrix["not_applicable_cells"] = 9
+    matrix["complete"] = False
+    assert not bonsai.is_run_matrix(matrix)
+
+
+def test_reference_rejects_cuda_capture_reclassified_as_metal() -> None:
+    document = _document()
+    packing = _mapping(document, "packing_comparison")
+    comparisons = cast("list[dict[str, object]]", packing["comparisons"])
+    record = next(record for record in comparisons if record["packing"] == "PQ2_0")
+    assert record["capture_backend"] == "cuda"
+    record["capture_backend"] = "metal"
+
+    assert not bonsai.is_reference(document)
 
 
 def test_checked_in_reference_keeps_blocked_gates_explicit() -> None:

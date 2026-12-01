@@ -123326,8 +123326,8 @@
   "run_matrix": {
     "complete": false,
     "captured_cells": 3,
-    "partial_cells": 1,
-    "blocked_cells": 4,
+    "partial_cells": 0,
+    "blocked_cells": 5,
     "not_applicable_cells": 4,
     "cells": [
       {
@@ -123491,18 +123491,18 @@
         "model": "metal",
         "backend": "metal",
         "mtp": "off",
-        "status": "partial",
+        "status": "blocked",
         "run_ids": [],
-        "prompts_captured": [
+        "prompts_captured": [],
+        "missing_prompts": [
           "ordinary",
           "xhigh",
           "medium",
           "native-tool",
           "multi-turn"
         ],
-        "missing_prompts": [],
-        "evidence": "packing_comparison PQ2_0 candidate log-probabilities and text",
-        "blocked_reason": "PQ2_0 MTP-off capture did not return token ids"
+        "evidence": "none",
+        "blocked_reason": "no Metal execution; the PQ2_0 MTP-off capture ran on the CUDA binary and is retained only as auxiliary CUDA packing evidence"
       },
       {
         "runtime": "prism",
@@ -124554,9 +124554,22 @@
           ],
           "tools": [
             {
-              "name": "weather",
-              "description": "Get current weather for a city",
-              "parameters_json": "{\"type\":\"object\",\"properties\":{\"city\":{\"type\":\"string\"}},\"required\":[\"city\"]}"
+              "type": "function",
+              "function": {
+                "name": "weather",
+                "description": "Get current weather for a city",
+                "parameters": {
+                  "type": "object",
+                  "properties": {
+                    "city": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "city"
+                  ]
+                }
+              }
             }
           ],
           "chat_template_kwargs": {}
@@ -125517,7 +125530,8 @@
         "candidate_text": "The user wants me to reply with exactly \"OK\". This is a simple request - I should output only \"OK\"",
         "token_comparison": "text",
         "token_mismatches": 0,
-        "expected_variation": "PQ2_0 group-128 transform grouping and fused Metal backend ordering. The MTP-off capture returned first-position selected-token log-probabilities and text but not token ids."
+        "capture_backend": "cuda",
+        "expected_variation": "PQ2_0 group-128 transform grouping and auxiliary CUDA accumulation order. The MTP-off capture returned first-position selected-token log-probabilities and text but not token ids; it is not Metal evidence."
       },
       {
         "kind": "packing",
@@ -125603,6 +125617,7 @@
         "candidate_text": "The user wants me to reply with exactly \"OK\". This is a simple request - I should output only \"OK\"",
         "token_comparison": "token_ids",
         "token_mismatches": 0,
+        "capture_backend": "cuda",
         "expected_variation": "PTQ1_0 dense trit decoding and CUDA accumulation order. Greedy token ids matched."
       },
       {
@@ -125664,7 +125679,8 @@
         "candidate_text": "We need answer simple time addition. Need think carefully. User: A train leaves at 14:35 and",
         "token_comparison": "text",
         "token_mismatches": 0,
-        "expected_variation": "PQ2_0 group-128 transform grouping and fused Metal backend ordering. The MTP-off capture returned first-position selected-token log-probabilities and text but not token ids."
+        "capture_backend": "cuda",
+        "expected_variation": "PQ2_0 group-128 transform grouping and auxiliary CUDA accumulation order. The MTP-off capture returned first-position selected-token log-probabilities and text but not token ids; it is not Metal evidence."
       },
       {
         "kind": "packing",
@@ -125750,6 +125766,7 @@
         "candidate_text": "We need answer simple time addition. Need think carefully. User: A train leaves at 14:35 and",
         "token_comparison": "token_ids",
         "token_mismatches": 0,
+        "capture_backend": "cuda",
         "expected_variation": "PTQ1_0 dense trit decoding and CUDA accumulation order. Greedy token ids matched."
       },
       {
@@ -125811,7 +125828,8 @@
         "candidate_text": "The user asks me to calculate the arrival time of a train that leaves at 14:35 and travels for",
         "token_comparison": "text",
         "token_mismatches": 0,
-        "expected_variation": "PQ2_0 group-128 transform grouping and fused Metal backend ordering. The MTP-off capture returned first-position selected-token log-probabilities and text but not token ids."
+        "capture_backend": "cuda",
+        "expected_variation": "PQ2_0 group-128 transform grouping and auxiliary CUDA accumulation order. The MTP-off capture returned first-position selected-token log-probabilities and text but not token ids; it is not Metal evidence."
       },
       {
         "kind": "packing",
@@ -125897,6 +125915,7 @@
         "candidate_text": "The user asks me to calculate the arrival time of a train that leaves at 14:35 and travels for",
         "token_comparison": "token_ids",
         "token_mismatches": 0,
+        "capture_backend": "cuda",
         "expected_variation": "PTQ1_0 dense trit decoding and CUDA accumulation order. Greedy token ids matched."
       },
       {
@@ -125958,7 +125977,8 @@
         "candidate_text": "The user is asking about the weather in Cape Town. I should use the weather tool with the city set to \"C",
         "token_comparison": "text",
         "token_mismatches": 0,
-        "expected_variation": "PQ2_0 group-128 transform grouping and fused Metal backend ordering. The MTP-off capture returned first-position selected-token log-probabilities and text but not token ids."
+        "capture_backend": "cuda",
+        "expected_variation": "PQ2_0 group-128 transform grouping and auxiliary CUDA accumulation order. The MTP-off capture returned first-position selected-token log-probabilities and text but not token ids; it is not Metal evidence."
       },
       {
         "kind": "packing",
@@ -126044,6 +126064,7 @@
         "candidate_text": "The user is asking about the weather in Cape Town. I should use the weather tool with the city set to \"C",
         "token_comparison": "token_ids",
         "token_mismatches": 0,
+        "capture_backend": "cuda",
         "expected_variation": "PTQ1_0 dense trit decoding and CUDA accumulation order. Greedy token ids matched."
       },
       {
@@ -126105,7 +126126,8 @@
         "candidate_text": "The user is asking about the river that runs through Paris, France. This is a straightforward factual question. The river that",
         "token_comparison": "text",
         "token_mismatches": 0,
-        "expected_variation": "PQ2_0 group-128 transform grouping and fused Metal backend ordering. The MTP-off capture returned first-position selected-token log-probabilities and text but not token ids."
+        "capture_backend": "cuda",
+        "expected_variation": "PQ2_0 group-128 transform grouping and auxiliary CUDA accumulation order. The MTP-off capture returned first-position selected-token log-probabilities and text but not token ids; it is not Metal evidence."
       },
       {
         "kind": "packing",
@@ -126191,11 +126213,12 @@
         "candidate_text": "The user is asking about the river that runs through Paris, France. This is a straightforward factual question. The river that",
         "token_comparison": "token_ids",
         "token_mismatches": 0,
+        "capture_backend": "cuda",
         "expected_variation": "PTQ1_0 dense trit decoding and CUDA accumulation order. Greedy token ids matched."
       }
     ],
     "equivalent": false,
-    "conclusion": "PTQ1_0 is token-id equivalent to Q2_0 on all five prompts. PQ2_0 has only text equality and selected log-probability deltas because its MTP-off capture returned no token ids; packing equivalence and a zero token tolerance are not established until PQ2_0 token ids and Metal evidence exist."
+    "conclusion": "PTQ1_0 is token-id equivalent to Q2_0 on all five prompts. PQ2_0 has only text equality and selected log-probability deltas because its MTP-off capture returned no token ids. That capture ran on CUDA and is auxiliary evidence, not Metal coverage; packing equivalence and a zero token tolerance are not established until PQ2_0 token ids and Metal evidence exist."
   },
   "runtime_comparison": {
     "baseline": "prism_q2_0",
@@ -126284,6 +126307,7 @@
         "candidate_text": "The user wants me to reply with exactly \"OK\". This is a simple request - I should output only \"OK\"",
         "token_comparison": "token_ids",
         "token_mismatches": 0,
+        "capture_backend": "cpu",
         "expected_variation": "Stock b11556 CPU fallback versus PrismML Q2_0 CUDA accumulation order."
       },
       {
@@ -126370,6 +126394,7 @@
         "candidate_text": "We need answer simple time addition. Need think carefully. User: A train leaves at 14:35 and",
         "token_comparison": "token_ids",
         "token_mismatches": 0,
+        "capture_backend": "cpu",
         "expected_variation": "Stock b11556 CPU fallback versus PrismML Q2_0 CUDA accumulation order."
       },
       {
@@ -126456,6 +126481,7 @@
         "candidate_text": "The user asks me to calculate the arrival time of a train that leaves at 14:35 and travels for",
         "token_comparison": "token_ids",
         "token_mismatches": 0,
+        "capture_backend": "cpu",
         "expected_variation": "Stock b11556 CPU fallback versus PrismML Q2_0 CUDA accumulation order."
       },
       {
@@ -126542,6 +126568,7 @@
         "candidate_text": "The user is asking for the weather in Cape Town. I should use the weather tool with the city set to \"C",
         "token_comparison": "token_ids",
         "token_mismatches": 1,
+        "capture_backend": "cpu",
         "expected_variation": "Stock b11556 CPU fallback versus PrismML Q2_0 CUDA accumulation order."
       },
       {
@@ -126628,6 +126655,7 @@
         "candidate_text": "The user is asking about the river that runs through Paris, France. This is a straightforward factual question. The river that",
         "token_comparison": "token_ids",
         "token_mismatches": 0,
+        "capture_backend": "cpu",
         "expected_variation": "Stock b11556 CPU fallback versus PrismML Q2_0 CUDA accumulation order."
       }
     ],
@@ -126646,7 +126674,7 @@
       "max_abs_logprob_delta": 0.12,
       "max_rel_logprob_delta": 0.066,
       "max_token_mismatches": null,
-      "blocked_reason": "PQ2_0 token ids and Metal evidence are unavailable; token tolerance cannot be frozen",
+      "blocked_reason": "PQ2_0 token ids are unavailable and the PQ2_0 capture is CUDA-only auxiliary evidence, not Metal; token tolerance cannot be frozen",
       "rationale": "Measured max selected log-probability delta 0.079780 and max top-token relative delta 0.043648 over available PQ2_0/PTQ1_0 comparisons; threshold is the observed maximum plus about 50% headroom. Token tolerance remains blocked."
     },
     "conclusion": "Log-probability thresholds are derived from completed Q2_0/PQ2_0/PTQ1_0 and stock comparisons. Packing token-equivalence tolerance is intentionally blocked, not frozen."

@@ -50,9 +50,8 @@ request from the JSON alone.
 ## 3. Inventory and fingerprint
 
 Each artifact has 866 uniquely named tensors with identical names and shapes:
-402 transformed weights, a 28 672-value sign table with widths
-`[8,8,8,8,8,8,8,8,8,8,8,8,8,8]`, 15 MTP-only tensors and 464
-higher-precision entries. The 19-field `qwen35` context, tied-output decision
+402 transformed weights, a sign table with widths `[5120, 6144, 17408]`,
+15 MTP-only tensors and 464 higher-precision entries. The 19-field `qwen35` context, tied-output decision
 (`false`) and shared 248 320-entry draft vocabulary are recorded.
 
 The fingerprint now commits to the sign/transform contract, not just document
@@ -85,15 +84,16 @@ blocked, never silently omitted; `reference_acceptance.matrix_complete` is
 | stock | PTQ1_0 | off/on | not-applicable | stock supports Q2_0 only |
 | prism | Q2_0 | off | blocked | no PrismML Q2_0 MTP-off capture |
 | prism | Q2_0 | on | captured | 5 runs |
-| prism | PQ2_0 | off | partial | selected log-probabilities + text; no token ids |
+| prism | PQ2_0 | off | blocked | no Metal execution; CUDA capture is auxiliary only |
 | prism | PQ2_0 | on | blocked | only server-log counters survive; no payload |
 | prism | PTQ1_0 | off | blocked | no PTQ1_0 MTP-off capture |
 | prism | PTQ1_0 | on | captured | 5 runs |
 
-Counts: 3 captured, 1 partial, 4 blocked, 4 not-applicable. The PQ2_0 MTP-off
+Counts: 3 captured, 0 partial, 5 blocked, 4 not-applicable. The PQ2_0 MTP-off
 values are stored inside `packing_comparison` (`candidate_logprobs`,
 `candidate_text`) so its deltas are independently recomputable even though no
-`ReferenceRun` exists.
+`ReferenceRun` exists. That capture ran on the CUDA binary and is retained only
+as auxiliary CUDA packing evidence; it is not counted as Metal coverage.
 
 ## 5. Captured runs
 
@@ -141,9 +141,9 @@ Packing, Q2_0 baseline vs candidate:
 
 | Prompt | Packing | Max abs | Mean abs | Token comparison |
 | --- | --- | ---: | ---: | --- |
-| ordinary | PQ2_0 | 0.023940 | 0.011462 | text equal |
-| ordinary | PTQ1_0 | 0.027041 | 0.011209 | ids equal |
-| xhigh | PQ2_0 | 0.023349 | 0.011383 | text equal |
+| ordinary | PQ2_0 | 0.044156 | 0.020957 | text equal |
+| ordinary | PTQ1_0 | 0.055388 | 0.021542 | ids equal |
+| xhigh | PQ2_0 | 0.051198 | 0.017937 | text equal |
 | xhigh | PTQ1_0 | 0.045677 | 0.015165 | ids equal |
 | medium | PQ2_0 | 0.019136 | 0.011027 | text equal |
 | medium | PTQ1_0 | 0.019516 | 0.009613 | ids equal |
@@ -178,8 +178,8 @@ headroom:
   (observed 0.035035), max token mismatches 1 (observed 1).
 * `q2_0_vs_default_packing`: max abs 0.120 (observed 0.079780), max relative
   0.066 (observed 0.043648), `max_token_mismatches: null` with
-  `blocked_reason` "PQ2_0 token ids and Metal evidence are unavailable; token
-  tolerance cannot be frozen".
+  `blocked_reason` "PQ2_0 token ids are unavailable and the PQ2_0 capture is
+  CUDA-only auxiliary evidence, not Metal; token tolerance cannot be frozen".
 
 ## 9. Build identity
 
@@ -267,9 +267,9 @@ and therefore could not touch the real driver.
 
 ```text
 python -m json.tool tests/e2e/bonsai25/reference.json   # exit 0
-pytest tests/e2e/model_free/test_bonsai25_corpus.py -q   # 50 passed
+pytest tests/e2e/model_free/test_bonsai25_corpus.py -q   # 53 passed
 pytest tests/e2e/model_free --cov ... --cov-fail-under=100 -q
-                                                        # 340 passed, 100%
+                                                        # 343 passed, 100%
 prek run --all-files --show-diff-on-failure             # all hooks passed
 ```
 

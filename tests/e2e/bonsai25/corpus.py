@@ -183,6 +183,7 @@ _PACKING_DELTA_KEYS = frozenset(
         "candidate_logprobs",
         "candidate_text",
         "candidate_token_ids",
+        "capture_backend",
         "common_token_ids",
         "expected_variation",
         "kind",
@@ -379,6 +380,17 @@ class ToolSpec(TypedDict, closed=True):
     parameters_json: str
 
 
+class ToolFunction(TypedDict, closed=True):
+    name: str
+    description: str
+    parameters: dict[str, object]
+
+
+class WireTool(TypedDict, closed=True):
+    type: Literal["function"]
+    function: ToolFunction
+
+
 class RequestPayload(TypedDict, closed=True):
     prompt: str
     temperature: float
@@ -396,7 +408,7 @@ class RequestSpec(TypedDict, closed=True):
 
 class RenderPayload(TypedDict, closed=True):
     messages: list[ChatMessage]
-    tools: list[ToolSpec]
+    tools: list[WireTool]
     chat_template_kwargs: dict[str, str]
 
 
@@ -457,6 +469,7 @@ class PackingDelta(TypedDict, closed=True):
     candidate_text: str
     token_comparison: Literal["token_ids", "text"]
     token_mismatches: int
+    capture_backend: Device
     expected_variation: str
 
 
@@ -995,6 +1008,45 @@ def is_tool_spec(value: object) -> TypeIs[ToolSpec]:
     )
 
 
+def is_wire_tool(value: object) -> TypeIs[WireTool]:
+    if not _has_keys(value, frozenset({"type", "function"})) or value.get("type") != "function":
+        return False
+    function = value.get("function")
+    return (
+        _has_keys(function, frozenset({"name", "description", "parameters"}))
+        and _nonempty_string(function.get("name"))
+        and _nonempty_string(function.get("description"))
+        and is_string_key_mapping(function.get("parameters"))
+    )
+
+
+def _wire_tool_matches_spec(spec: ToolSpec, wire: WireTool) -> bool:
+    try:
+        parameters = json.loads(spec["parameters_json"])
+    except KeyError, TypeError, json.JSONDecodeError:
+        return False
+    return (
+        isinstance(parameters, dict)
+        and is_string_key_mapping(parameters)
+        and wire["function"]["name"] == spec["name"]
+        and wire["function"]["description"] == spec["description"]
+        and wire["function"]["parameters"] == parameters
+    )
+
+
+def _render_matches_prompt(
+    render: object, messages: list[ChatMessage], tools: list[ToolSpec], kwargs: dict[str, str]
+) -> bool:
+    if not is_render_request(render) or render["payload"]["messages"] != messages:
+        return False
+    render_tools = render["payload"]["tools"]
+    return (
+        len(render_tools) == len(tools)
+        and all(_wire_tool_matches_spec(spec, wire) for spec, wire in zip(tools, render_tools, strict=True))
+        and render["payload"]["chat_template_kwargs"] == kwargs
+    )
+
+
 def _string_mapping(value: object) -> TypeIs[dict[str, str]]:
     return is_string_key_mapping(value) and all(isinstance(item, str) for item in value.values())
 
@@ -1036,7 +1088,7 @@ def is_render_request(value: object) -> TypeIs[RenderRequest]:
         and bool(messages)
         and all(is_chat_message(message) for message in messages)
         and isinstance(tools, list)
-        and all(is_tool_spec(tool) for tool in tools)
+        and all(is_wire_tool(tool) for tool in tools)
         and _string_mapping(payload.get("chat_template_kwargs"))
     )
 
@@ -1122,9 +1174,7 @@ def is_prompt_spec(value: object) -> TypeIs[PromptSpec]:  # noqa: PLR0911 - Each
     if effort is None and "reasoning_effort" in kwargs:
         return False
     render = value.get("render_request")
-    if not is_render_request(render) or render["payload"]["messages"] != messages:
-        return False
-    if render["payload"]["tools"] != tools or render["payload"]["chat_template_kwargs"] != kwargs:
+    if not _render_matches_prompt(render, cast("list[ChatMessage]", messages), cast("list[ToolSpec]", tools), kwargs):
         return False
     if not _nonempty_string(value.get("rendered")):
         return False
@@ -1217,6 +1267,13 @@ def is_packing_delta(value: object) -> TypeIs[PackingDelta]:  # noqa: C901, PLR0
             return False
         observed = 0
     else:
+        return False
+    capture_backend = value.get("capture_backend")
+    if capture_backend not in {"cpu", "cuda", "metal"}:
+        return False
+    if value["kind"] == "packing" and capture_backend != "cuda":
+        return False
+    if value["kind"] == "runtime" and capture_backend != "cpu":
         return False
     return mismatches == observed and _nonempty_string(value.get("expected_variation"))
 
@@ -1394,7 +1451,7 @@ def is_run_matrix(value: object) -> TypeIs[RunMatrix]:
     }
     if any(value.get(key) != count for key, count in counts.items()):
         return False
-    return value.get("complete") is (counts["captured_cells"] == len(cells))
+    return value.get("complete") is (counts["partial_cells"] == 0 and counts["blocked_cells"] == 0)
 
 
 def is_reference_acceptance(value: object) -> TypeIs[ReferenceAcceptance]:  # noqa: PLR0911 - One return per acceptance branch.
@@ -1584,6 +1641,11 @@ def is_reference(value: object) -> TypeIs[Reference]:  # noqa: C901, PLR0911, PL
         return False
     if builds_value["prism_cuda"]["executed"] is not False:
         return False
+    if environment_value["metal"]["executed"] is False:
+        if any(cell["backend"] == "metal" and cell["status"] != "blocked" for cell in cells):
+            return False
+        if any(record["capture_backend"] == "metal" for record in [*comparisons, *runtime["comparisons"]]):
+            return False
     acceptance = value.get("reference_acceptance")
     if not is_reference_acceptance(acceptance):
         return False
