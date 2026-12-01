@@ -181,6 +181,9 @@ _BACKEND_ENVIRONMENT_KEYS = frozenset({"backend", "driver", "executed", "hardwar
 _ACCEPTANCE_KEYS = frozenset({"blocked_gates", "commands", "model_hashes_match", "required_prompts"})
 
 
+# --- Reference document types -------------------------------------------------
+
+
 class MetadataEntry(TypedDict, closed=True):
     key: str
     value_type: MetadataKind
@@ -454,6 +457,9 @@ class Reference(TypedDict, closed=True):
     reference_acceptance: ReferenceAcceptance
 
 
+# --- Live corpus document types -----------------------------------------------
+
+
 class BonsaiCorpusTargets(TypedDict, closed=True):
     metal: TargetIdentity
     cuda: TargetIdentity
@@ -463,6 +469,9 @@ class BonsaiCorpus(TypedDict, closed=True):
     format_version: int
     targets: BonsaiCorpusTargets
     cases: list[CorpusCase]
+
+
+# --- Reference contract validators --------------------------------------------
 
 
 def _has_keys(value: object, keys: frozenset[str]) -> TypeIs[Mapping[str, object]]:
@@ -1032,6 +1041,9 @@ def is_reference(value: object) -> TypeIs[Reference]:  # noqa: C901, PLR0911, PL
     return is_reference_acceptance(acceptance) and acceptance["required_prompts"] == [
         prompt["id"] for prompt in prompts
     ]
+
+
+# --- Loaders and live corpus validation --------------------------------------
 
 
 def load_reference(path: Path = REFERENCE_PATH) -> Reference:

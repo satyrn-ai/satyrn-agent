@@ -217,13 +217,16 @@ not performance gates.
 | medium | stock Q2_0 (CPU) | 1.17 | 0.95 | 12 | 10 |
 | native-tool | prism Q2_0 | 10.52 | 5.67 | 11 | 11 |
 | native-tool | prism PTQ1_0 | 7.97 | 5.59 | 11 | 11 |
+| native-tool | stock Q2_0 (CPU) | 1.09 | 0.96 | 11 | 11 |
 | multi-turn | prism Q2_0 | 10.61 | 5.58 | 11 | 11 |
 | multi-turn | prism PTQ1_0 | 7.95 | 5.76 | 11 | 11 |
+| multi-turn | stock Q2_0 (CPU) | 1.11 | 0.96 | 11 | 11 |
 
 Every stored MTP-on run has nonzero offered and accepted drafts; none was
 rejected as an oracle. The 24-token temperature-zero sequences match between
-Q2_0 and PTQ1_0 on all five prompts, and between stock and PrismML Q2_0 on the
-three completed prompts.
+Q2_0 and PTQ1_0 on all five prompts. Stock and PrismML Q2_0 match on four of
+five prompts; native-tool diverges at one token (`364` vs `883`) after an
+otherwise common prefix.
 
 MTP-off captures exist for all five PQ2_0 prompts (timings, first-position
 selected log-probabilities and generated text) but `return_tokens` was not set
@@ -295,18 +298,15 @@ after the validators were implemented it passed 29/29 (GREEN). The final
 2. **PQ2_0 MTP-off token ids** — the capture returned text, timings and selected
    log-probabilities but not token ids. The packing comparison therefore uses a
    documented text-equality check for PQ2_0 instead of a token-id count.
-3. **Stock native-tool and multi-turn** — the stock b11556 build fell back to
-   CPU and did not finish these two prompts before the run was stopped. Stock
-   coverage is ordinary/xhigh/medium only.
-4. **Pinned CCCL v3.4.3 testing build not executed** — the build compiled but
+3. **Pinned CCCL v3.4.3 testing build not executed** — the build compiled but
    its first CUDA initialization wedged the NVIDIA driver. Reference runs used
    the official `prism-b12220` release binary (GNU 11.4.0).
-5. **Consumer CUDA profile not exercised** — runs used
+4. **Consumer CUDA profile not exercised** — runs used
    `--spec-draft-n-max 1` and did not export the preset env
    (`GDN_L8P=1`, `FWHT_MMQ=1`, `FWHT_MMQ_GLU=1`, `MTP_PREFILL_LEAN=1`,
    p-min 0). The recorded counters are valid MTP evidence but are not the final
    sm_86 consumer gate.
-6. **Selected logits are log-probabilities** — raw pre-softmax logits were not
+5. **Selected logits are log-probabilities** — raw pre-softmax logits were not
    exposed by the server; later tasks must compare against the same quantity.
 
 Operational note: during earlier recovery a broad `pkill -f
