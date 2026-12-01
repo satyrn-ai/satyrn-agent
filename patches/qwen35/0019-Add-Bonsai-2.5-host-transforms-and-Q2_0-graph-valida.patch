@@ -1,4 +1,4 @@
-From 013d6c7cc4ce5dfffe33da7f47889a144f9d8a2b Mon Sep 17 00:00:00 2001
+From da9367fc11b95602924c5725fd4f6178f430c4c6 Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Roch=C3=A9=20Compaan?= <roche@upfrontsoftware.co.za>
 Date: Tue, 1 Dec 2026 19:13:43 +0200
 Subject: [PATCH 19/19] Add Bonsai 2.5 host transforms and Q2_0 graph
@@ -19,7 +19,8 @@ pinned artifact omits it and the contract derives false) but a present value
 must be boolean false. token_embd must be inverse, and output.weight,
 blk.0.attn_qkv.weight and blk.0.ffn_down.weight must be listed as forward
 weights. A Qwen3.5 pack (with or without an MTP block) carries no such keys
-and stays QWEN35; partial metadata, a wrong transform, shape or direction, or
+and stays QWEN35; any `prism.hadamard` key without the version (including a
+digest-only pack), partial metadata, a wrong transform, shape or direction, or
 a PQ2_0/PTQ1_0 tensor are explicit load errors instead of a Qwen fallback.
 Bonsai without reasoning_effort in its chat template fails validation, and
 its thinking defaults are 1.0/0.95/20/0 while Qwen keeps 0.6/0.95/20/0.
@@ -43,17 +44,17 @@ Retire-when: upstream supports Bonsai 2.5 folded Q2_0 weights
 Carried-commits: none (authored here)
 ---
  Makefile                   |  17 +-
- ds4.c                      | 589 +++++++++++++++++++++++-
+ ds4.c                      | 590 ++++++++++++++++++++++-
  ds4.h                      |  27 ++
  ds4_image.c                |  13 +-
  ds4_image.h                |  13 +
  tests/bonsai25_signs.h     | 124 +++++
  tests/bonsai25_test.c      | 124 +++++
  tests/bonsai25_test.h      |  41 ++
- tests/test_bonsai25_host.c | 916 +++++++++++++++++++++++++++++++++++++
+ tests/test_bonsai25_host.c | 935 +++++++++++++++++++++++++++++++++++++
  tests/test_qwen35_host.c   |  12 +
  tests/test_qwen35_oracle.c | 101 ++++
- 11 files changed, 1951 insertions(+), 26 deletions(-)
+ 11 files changed, 1971 insertions(+), 26 deletions(-)
  create mode 100644 tests/bonsai25_signs.h
  create mode 100644 tests/bonsai25_test.c
  create mode 100644 tests/bonsai25_test.h
@@ -97,7 +98,7 @@ index a351563d..1acad648 100644
  	$(CC) $(CFLAGS) -c -o $@ ds4.c
  
 diff --git a/ds4.c b/ds4.c
-index ea51bd36..ea84b49d 100644
+index ea51bd36..ea0f9220 100644
 --- a/ds4.c
 +++ b/ds4.c
 @@ -529,19 +529,6 @@ typedef enum {
@@ -157,7 +158,7 @@ index ea51bd36..ea84b49d 100644
  };
  
  typedef struct {
-@@ -7396,6 +7397,532 @@ static void config_validate_qwen4_model(const ds4_model *m) {
+@@ -7396,6 +7397,533 @@ static void config_validate_qwen4_model(const ds4_model *m) {
      }
  }
  
@@ -495,6 +496,7 @@ index ea51bd36..ea84b49d 100644
 +        "prism.hadamard.inverse_weight_names",
 +        "prism.hadamard.gdn_v_grouped",
 +        "prism.hadamard.tied_output",
++        "prism.hadamard.sign_table_sha256",
 +    };
 +    for (size_t i = 0; i < sizeof(keys) / sizeof(keys[0]); i++) {
 +        if (model_find_kv(m, keys[i])) return true;
@@ -690,7 +692,7 @@ index ea51bd36..ea84b49d 100644
  /* qwen35 widths are read from the GGUF instead of fixed profiles, so one
   * validator serves the 9B and 27B checkpoints.  The checks are the limits of
   * the Qwen Metal kernels the graph reuses. */
-@@ -7458,6 +7985,19 @@ static void config_validate_qwen35_model(const ds4_model *m) {
+@@ -7458,6 +7986,19 @@ static void config_validate_qwen35_model(const ds4_model *m) {
          exit(1);
      }
  
@@ -710,7 +712,7 @@ index ea51bd36..ea84b49d 100644
      /* Text positions carry one value in every (t, h, w) lane, so any
       * sections that cover all rotary pairs give plain NeoX rope. */
      {
-@@ -7500,6 +8040,9 @@ static void config_validate_qwen35_model(const ds4_model *m) {
+@@ -7500,6 +8041,9 @@ static void config_validate_qwen35_model(const ds4_model *m) {
      ds4_str tmpl = {0};
      g_ds4_qwen_reasoning_effort = model_get_string(m, "tokenizer.chat_template", &tmpl) &&
                                    ds4_str_contains(tmpl, "reasoning_effort");
@@ -720,7 +722,7 @@ index ea51bd36..ea84b49d 100644
      qwen4_rope_configure((uint32_t)(n_ctx > UINT32_MAX ? UINT32_MAX : n_ctx));
  }
  
-@@ -75171,6 +75714,16 @@ int ds4_engine_model_id(ds4_engine *e) {
+@@ -75171,6 +75715,16 @@ int ds4_engine_model_id(ds4_engine *e) {
      return (int)DS4_MODEL_VARIANT;
  }
  
@@ -737,7 +739,7 @@ index ea51bd36..ea84b49d 100644
  bool ds4_engine_is_glm53(ds4_engine *e) {
      (void)e;
      return ds4_model_is_glm53();
-@@ -75195,6 +75748,14 @@ void ds4_engine_sampling_defaults(ds4_engine *e, float *temperature,
+@@ -75195,6 +75749,14 @@ void ds4_engine_sampling_defaults(ds4_engine *e, float *temperature,
      if (ds4_engine_is_glm_dsa(e)) {
          *top_p = 0.95f;
          *min_p = 0.0f;
@@ -1177,10 +1179,10 @@ index 00000000..275850ce
 \ No newline at end of file
 diff --git a/tests/test_bonsai25_host.c b/tests/test_bonsai25_host.c
 new file mode 100644
-index 00000000..b2f53e9d
+index 00000000..50fb14a4
 --- /dev/null
 +++ b/tests/test_bonsai25_host.c
-@@ -0,0 +1,916 @@
+@@ -0,0 +1,935 @@
 +/* Host checks for the Bonsai 2.5 Stage 0 surface: the independent transform
 + * references, Q2_0 tensor/layout validation, the Stage 0 fingerprint, the
 + * native variant/sampling/reasoning-effort ABIs, and the loader-reported
@@ -2060,26 +2062,44 @@ index 00000000..b2f53e9d
 +    g_ds4_qwen_reasoning_effort = true;
 +}
 +
-+/* The inventoried Q2_0 pack is 7.9 GiB, so the live Stage 0 check is opt-in.
-+ * It runs the real loader and config validator against the artifact whose
-+ * metadata tests/e2e/bonsai25/reference.json records. */
-+static void check_live_stage0(void) {
++/* A digest-only pack without the required version key is ambiguous metadata:
++ * it must not fall through to the plain-Qwen path. */
++static void check_digest_only_is_ambiguous(void) {
++    fixture f;
++    fixture_open(&f);
++    add_string(&f, "general.architecture", "qwen35");
++    add_string(&f, "prism.hadamard.sign_table_sha256", FIXTURE_SIGN_DIGEST);
++    fixture_finish(&f);
++    ds4_variant got = DS4_VARIANT_FLASH;
++    const char *error = NULL;
++    const bool ok = qwen35_detect_variant(&f.model, &got, &error);
++    expect(!ok, "a digest-only prism pack is not classified as plain Qwen");
++    expect(error && strstr(error, "incomplete"),
++           "a digest-only prism pack reports incomplete metadata");
++    fixture_close(&f);
++}
++
++/* The inventoried Q2_0 pack is 7.9 GiB, so the real-Q2_0 metadata check is
++ * opt-in. It runs the real loader and config validator against the artifact
++ * whose metadata tests/e2e/bonsai25/reference.json records, then reads the
++ * chat template; no weights are loaded and no inference runs. */
++static void check_real_q2_0_metadata(void) {
 +    const char *path = getenv("DS4_BONSAI25_Q2_0_GGUF");
 +    if (!path || !path[0]) {
-+        printf("bonsai25 host test: no DS4_BONSAI25_Q2_0_GGUF, skipping the live Stage 0 check\n");
++        printf("bonsai25 host test: no DS4_BONSAI25_Q2_0_GGUF, skipping the real-Q2_0 metadata check\n");
 +        return;
 +    }
 +    ds4_model model;
 +    model_open(&model, path, false, false);
 +    config_validate_qwen35_model(&model);
 +    expect(ds4_engine_model_variant(NULL) == DS4_VARIANT_BONSAI25,
-+           "the live Q2_0 pack is detected as Bonsai");
-+    expect(g_qwen4_native_ctx == 262144u, "the live Q2_0 context limit matches the inventory");
-+    expect(ds4_engine_has_reasoning_effort(NULL), "the live Q2_0 template exposes reasoning_effort");
++           "the real Q2_0 pack is detected as Bonsai");
++    expect(g_qwen4_native_ctx == 262144u, "the real Q2_0 context limit matches the inventory");
++    expect(ds4_engine_has_reasoning_effort(NULL), "the real Q2_0 template exposes reasoning_effort");
 +    expect(ds4_qwen4_reasoning_effort_text(DS4_THINK_MEDIUM) == NULL,
-+           "the live template's medium form adds no text");
++           "the real template's medium form adds no text");
 +    model_close(&model);
-+    printf("bonsai25 host test: live Q2_0 Stage 0 check passed\n");
++    printf("bonsai25 host test: real Q2_0 metadata/fingerprint/template check passed\n");
 +}
 +
 +int main(void) {
@@ -2088,12 +2108,13 @@ index 00000000..b2f53e9d
 +    check_tiny_graphs();
 +    check_q2_0_layout();
 +    check_fixture_table();
++    check_digest_only_is_ambiguous();
 +    check_fingerprint();
 +    check_context_limits();
 +    check_reasoning_effort_required();
 +    check_sampling_defaults();
 +    check_reasoning_effort();
-+    check_live_stage0();
++    check_real_q2_0_metadata();
 +    printf("all Bonsai 2.5 host tests passed\n");
 +    return 0;
 +}

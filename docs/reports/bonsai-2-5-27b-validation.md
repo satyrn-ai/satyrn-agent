@@ -378,7 +378,7 @@ make -C .ds4/tree test-bonsai25-host                       # pass
 make -C .ds4/tree test-qwen35-host                         # pass (host gate)
 DS4_QWEN35_ORACLE_HOST_ONLY=1 ./tests/test_qwen35_oracle   # pass, host rows
 DS4_BONSAI25_Q2_0_GGUF=.../Ternary-Bonsai-2.5-27B-Q2_0-mtp.gguf \
-  ./tests/test_bonsai25_host                               # pass, live Stage 0
+  ./tests/test_bonsai25_host     # pass, real-Q2_0 metadata/fingerprint/template
 tools/ds4-check.sh --model qwen35                          # pass, 19 patches
 make -C .ds4/check/qwen35 test-bonsai25-host               # pass
 make -C .ds4/check/qwen35 test-qwen35-host                 # pass (host gate)
@@ -389,9 +389,12 @@ bash tests/ds4_tools_test.sh                               # 50 passed
 pytest tests/e2e/model_free --cov ... --cov-fail-under=100 # 346 passed, 100%
 ```
 
-The live Q2_0 check reads the inventoried 7 912 178 944-byte artifact, detects
-`DS4_VARIANT_BONSAI25`, reports `context_length` 262 144 without a lower clamp,
-and confirms the template capability.
+The real-Q2_0 check reads the inventoried 7 912 178 944-byte artifact's
+metadata, detects `DS4_VARIANT_BONSAI25`, reports `context_length` 262 144
+without a lower clamp, and confirms the template capability. It loads no
+weights, runs no inference, and exercises no device. It is a native
+metadata/fingerprint/template check only: overall Stage 0 remains blocked and
+`reference_acceptance.complete` stays `false`.
 
 ### Fix round 1
 
@@ -403,7 +406,8 @@ inverse list while listing it forward. Each guard was disabled once to prove
 its fixture fails without it (block size, tied output, sign widths, sign
 digest, forward omissions, forward direction all reported "was accepted").
 
-Host verification is CPU-only. The Linux Makefile's `test-qwen35-host` and
+Host verification is CPU-only, including the real-Q2_0 metadata check. The
+Linux Makefile's `test-qwen35-host` and
 `test-qwen35-oracle` link the CUDA objects with `nvcc`, which is absent in
 this devenv; those two binaries were linked with `gcc -lcudart -lcublas`
 against the already-built, source-identical `ds4_cuda.o`/MMQ objects. No
