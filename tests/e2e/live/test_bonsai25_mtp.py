@@ -18,7 +18,7 @@ from typing import TYPE_CHECKING, Any, Literal, cast
 
 import pytest
 from ds4py import ThinkMode, agent_cli
-from ds4py.engine.decode import PlainStep
+from ds4py.engine.decode import DecodeStep, PlainStep
 from ds4py.engine.events import ToolCalls
 from ds4py.engine.tool_prompt import ToolDefinition
 from ds4py.tui import TUI
@@ -342,8 +342,8 @@ def test_bonsai_live_mtp_query_update_new_switch_fork_and_round_trips(
             assert any(item.startswith("error:") for item in feedback), (line, feedback)
             return feedback[-1]
 
-        async def prompt(text: str) -> tuple[int, ...]:
-            assert isinstance(wrapper.decode_step, MTPStep)
+        async def prompt(text: str, expected: type[DecodeStep] = MTPStep) -> tuple[int, ...]:
+            assert isinstance(wrapper.decode_step, expected)
             await harness.tui.dispatch(text)
             assert not any(item.startswith("error:") for item in messages), messages
             assert _assistant_tokens(harness.runtime.model.session)
@@ -366,7 +366,7 @@ def test_bonsai_live_mtp_query_update_new_switch_fork_and_round_trips(
             await harness.runtime.fork()
             assert controller.state.mtp_requested is MTPMode.OFF
             assert not isinstance(controller.state.step, MTPStep)
-            await prompt("Reply with exactly: DONE")
+            await prompt("Reply with exactly: DONE", PlainStep)
 
             await harness.runtime.new()
             assert controller.state.mtp_requested is MTPMode.AUTO
