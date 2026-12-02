@@ -1,19 +1,22 @@
-From 12b637603f29bb0d16f0e559652d40137ba55132 Mon Sep 17 00:00:00 2001
+From e1e5f3e403406cce0eaa05c53af955d63d928ebf Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Roch=C3=A9=20Compaan?= <roche@upfrontsoftware.co.za>
 Date: Wed, 2 Dec 2026 14:17:13 +0200
 Subject: [PATCH 20/20] Add the Bonsai 2.5 Q2_0 CUDA graph
 
 ---
  Makefile                   |  29 ++
- ds4.c                      | 231 ++++++++++++-
- ds4_bonsai25_cuda.cuh      | 255 ++++++++++++++
+ ds4.c                      | 231 +++++++++++-
+ ds4_bonsai25_cuda.cuh      | 300 +++++++++++++++
  ds4_cuda.cu                |  16 +
- ds4_gpu.h                  |  34 ++
+ ds4_gpu.h                  |  44 +++
  ds4_qwen4_cuda.cuh         |   7 +
- tests/test_bonsai25_cuda.c | 664 +++++++++++++++++++++++++++++++++++++
- tests/test_bonsai25_live.c | 618 ++++++++++++++++++++++++++++++++++
- 8 files changed, 1848 insertions(+), 6 deletions(-)
+ tests/bonsai25_tolerance.h |  26 ++
+ tests/test_bonsai25_cuda.c | 739 +++++++++++++++++++++++++++++++++++++
+ tests/test_bonsai25_host.c |  32 ++
+ tests/test_bonsai25_live.c | 616 +++++++++++++++++++++++++++++++
+ 10 files changed, 2034 insertions(+), 6 deletions(-)
  create mode 100644 ds4_bonsai25_cuda.cuh
+ create mode 100644 tests/bonsai25_tolerance.h
  create mode 100644 tests/test_bonsai25_cuda.c
  create mode 100644 tests/test_bonsai25_live.c
 
@@ -411,10 +414,10 @@ index ea0f9220..0c5ec7a2 100644
          const block_q2_K *p = (const block_q2_K *)((const uint8_t *)tensor_data(m, t) + row * blocks * 84u);
 diff --git a/ds4_bonsai25_cuda.cuh b/ds4_bonsai25_cuda.cuh
 new file mode 100644
-index 00000000..242cfb81
+index 00000000..caa0cc57
 --- /dev/null
 +++ b/ds4_bonsai25_cuda.cuh
-@@ -0,0 +1,255 @@
+@@ -0,0 +1,300 @@
 +/* Bonsai 2.5 on CUDA: the normalized block Hadamard transform with its
 + * explicit sign table, the GDN value-head permutation the reference folds into
 + * ssm_out, and the group-64 Q2_0 projection.
@@ -604,6 +607,31 @@ index 00000000..242cfb81
 +    return block >= 2u && block <= (unsigned)MAX_BLOCK && (block & (block - 1u)) == 0u;
 +}
 +
++/* CUDA's grid axes: x holds 2^31-1 blocks, y and z only 16 bits.  A shape can
++ * pass every buffer check and still be unlaunchable, so both entry points
++ * check the geometry they are about to launch and refuse before the launch. */
++enum {
++    GRID_MAX_X = 0x7fffffff,
++    GRID_MAX_Y = 65535,
++};
++
++static int g_grid_refusals;
++
++static bool grid_fits(uint64_t x, uint64_t y) {
++    return x >= 1u && x <= (uint64_t)GRID_MAX_X && y >= 1u && y <= (uint64_t)GRID_MAX_Y;
++}
++
++/* grid (rows, width / block) */
++static bool transform_grid_fits(uint32_t rows, uint32_t width, uint32_t block) {
++    if (!block) return false;
++    return grid_fits(rows, (uint64_t)width / block);
++}
++
++/* grid (out_rows, ceil(tokens / MM_TOKENS)) */
++static bool mm_grid_fits(uint32_t tokens, uint32_t out_rows) {
++    return grid_fits(out_rows, ((uint64_t)tokens + MM_TOKENS - 1u) / MM_TOKENS);
++}
++
 +}  // namespace bonsai25_cuda
 +
 +extern "C" int ds4_gpu_bonsai25_transform_rows_tensor(ds4_gpu_tensor *out, const ds4_gpu_tensor *x,
@@ -625,6 +653,10 @@ index 00000000..242cfb81
 +        if ((uint64_t)perm_hd * perm_nk * perm_rep != width) return 0;
 +        /* the permutation reads across the whole row, so it cannot run in place */
 +        if (out->ptr == x->ptr) return 0;
++    }
++    if (!transform_grid_fits(rows, width, block)) {
++        g_grid_refusals++;
++        return 0;
 +    }
 +    const unsigned threads = block < 1024u ? block : 1024u;
 +    const float norm = 1.0f / sqrtf((float)block);
@@ -666,9 +698,25 @@ index 00000000..242cfb81
 +        }
 +        return bonsai_launched();
 +    }
++    if (!mm_grid_fits(T, M)) {
++        g_grid_refusals++;
++        return 0;
++    }
 +    const dim3 grid(M, (T + MM_TOKENS - 1u) / MM_TOKENS);
 +    q2_0_mm<<<grid, 128, 0, cuda_decode_stream()>>>((float *)out->ptr, w, (const float *)x->ptr, T, K, M, row_bytes);
 +    return bonsai_launched();
++}
++
++/* Test oracles for the grid guards above: the predicate the entry points use,
++ * and the count of shapes they refused before launching. */
++extern "C" int ds4_gpu_bonsai25_test_grid_fits(int kind, uint32_t rows, uint32_t width,
++        uint32_t block, uint32_t tokens, uint32_t out_rows) {
++    using namespace bonsai25_cuda;
++    return (kind == 0 ? transform_grid_fits(rows, width, block) : mm_grid_fits(tokens, out_rows)) ? 1 : 0;
++}
++
++extern "C" int ds4_gpu_bonsai25_test_grid_refusals(void) {
++    return bonsai25_cuda::g_grid_refusals;
 +}
 diff --git a/ds4_cuda.cu b/ds4_cuda.cu
 index 5a9e847c..91a86317 100644
@@ -705,7 +753,7 @@ index 5a9e847c..91a86317 100644
  
  /* Side region: work encoded between ds4_gpu_side_begin() and
 diff --git a/ds4_gpu.h b/ds4_gpu.h
-index 81e41819..185e950f 100644
+index 81e41819..44888b8c 100644
 --- a/ds4_gpu.h
 +++ b/ds4_gpu.h
 @@ -45,6 +45,12 @@ typedef struct {
@@ -721,7 +769,7 @@ index 81e41819..185e950f 100644
  
  ds4_gpu_tensor *ds4_gpu_tensor_alloc(uint64_t bytes);
  ds4_gpu_tensor *ds4_gpu_tensor_alloc_managed(uint64_t bytes);
-@@ -3800,6 +3806,34 @@ int ds4_gpu_qwen4_dense_mm_tensor(
+@@ -3800,6 +3806,44 @@ int ds4_gpu_qwen4_dense_mm_tensor(
          ds4_gpu_tensor *out, const ds4_gpu_tensor *x,
          const void *model_map, uint64_t model_size, uint64_t weight_offset, uint32_t weight_type,
          uint32_t n_tokens, uint32_t in_dim, uint32_t out_rows);
@@ -753,6 +801,16 @@ index 81e41819..185e950f 100644
 +        ds4_gpu_tensor *out, const ds4_gpu_tensor *x,
 +        const void *model_map, uint64_t model_size, uint64_t weight_offset,
 +        uint32_t n_tokens, uint32_t in_dim, uint32_t out_rows);
++
++/* Test oracles for the pre-launch grid guards.  A shape can pass every buffer
++ * check and still be unlaunchable (CUDA's grid y axis is 16-bit), so `kind` 0
++ * reports whether the transform geometry (rows, width, block) fits the grid
++ * axes and `kind` 1 the batched Q2_0 geometry (n_tokens, out_rows); 1 means it
++ * fits.  The refusal counter counts shapes the guards refused, so a test can
++ * tell a pre-launch refusal from a launcher error. */
++int ds4_gpu_bonsai25_test_grid_fits(int kind, uint32_t rows, uint32_t width, uint32_t block,
++                                    uint32_t n_tokens, uint32_t out_rows);
++int ds4_gpu_bonsai25_test_grid_refusals(void);
  int ds4_gpu_qwen4_hc_lo_act_tensor(ds4_gpu_tensor *lo_act, const ds4_gpu_tensor *lo,
                                     uint32_t n_tokens, uint32_t n_hc, uint32_t n_rank);
  int ds4_gpu_qwen4_hc_mix_rows_tensor(ds4_gpu_tensor *mixed, const ds4_gpu_tensor *u, const ds4_gpu_tensor *xn,
@@ -778,12 +836,44 @@ index 7453c4c1..e4fd84db 100644
      const uint64_t rb = row_bytes(type,K);
      if (!rb) return 0;
      const char *w = weight(map, size, off, rb*M);
+diff --git a/tests/bonsai25_tolerance.h b/tests/bonsai25_tolerance.h
+new file mode 100644
+index 00000000..3186acbe
+--- /dev/null
++++ b/tests/bonsai25_tolerance.h
+@@ -0,0 +1,26 @@
++#ifndef BONSAI25_TOLERANCE_H
++#define BONSAI25_TOLERANCE_H
++
++/* The Task 1 parity contract, in one place so the live harness and the host
++ * test cannot drift apart.
++ *
++ * `stock_vs_prism_q2_0` records the largest accepted deviation between our
++ * selected log-probabilities and the recorded PrismML Q2_0 run: a run is
++ * certified only when both deltas are strictly below those maxima, and the
++ * greedy continuation differs in at most `max_tokens` positions.  A truncated
++ * run (--max-tokens) never certifies anything: full parity needs every
++ * recorded continuation token. */
++
++typedef struct {
++    double max_abs;
++    double max_rel;
++    int max_tokens;
++} bonsai25_tolerance;
++
++static inline int bonsai25_parity_ok(const bonsai25_tolerance *tol, double max_abs,
++                                     double max_rel, int token_mismatches, int truncated) {
++    if (!tol || truncated) return 0;
++    return max_abs < tol->max_abs && max_rel < tol->max_rel && token_mismatches <= tol->max_tokens;
++}
++
++#endif
 diff --git a/tests/test_bonsai25_cuda.c b/tests/test_bonsai25_cuda.c
 new file mode 100644
-index 00000000..9e56c931
+index 00000000..172b142e
 --- /dev/null
 +++ b/tests/test_bonsai25_cuda.c
-@@ -0,0 +1,664 @@
+@@ -0,0 +1,739 @@
 +#define _POSIX_C_SOURCE 200809L
 +#include "bonsai25_test.h"
 +#include "qwen35_cuda_test.h"
@@ -1096,6 +1186,80 @@ index 00000000..9e56c931
 +    ds4_gpu_tensor_free(gs);
 +    ds4_gpu_tensor_free(go);
 +    ds4_gpu_tensor_free(gx);
++}
++
++/* ------------------------------------------------------------------ */
++/* Launch geometry                                                     */
++/* ------------------------------------------------------------------ */
++
++/* A shape can pass every buffer check and still be unlaunchable: CUDA's grid y
++ * axis is 16-bit, so a 131072-wide row of 2-value blocks asks for 65536
++ * blocks.  These cases are small (512 KiB per buffer), so only the grid guard
++ * can refuse them, and the refusal counter proves the refusal happened before
++ * the launcher saw the geometry. */
++static void check_launch_geometry(void) {
++    q35_require(ds4_gpu_bonsai25_test_grid_fits(0, 2, 64, 16, 0, 0) == 1,
++                "a four-block transform fits the grid");
++    q35_require(ds4_gpu_bonsai25_test_grid_fits(0, 1, 131070, 2, 0, 0) == 1,
++                "the largest transform block count fits the grid");
++    q35_require(ds4_gpu_bonsai25_test_grid_fits(0, 1, 131072, 2, 0, 0) == 0,
++                "one transform block past the grid y limit does not fit");
++    q35_require(ds4_gpu_bonsai25_test_grid_fits(0, 0x80000000u, 4096, 1024, 0, 0) == 0,
++                "a row count past the grid x limit does not fit");
++    q35_require(ds4_gpu_bonsai25_test_grid_fits(1, 0, 0, 0, 1, 1) == 1,
++                "a single-token Q2_0 group fits the grid");
++    q35_require(ds4_gpu_bonsai25_test_grid_fits(1, 0, 0, 0, 524280, 1) == 1,
++                "the largest Q2_0 token-group count fits the grid");
++    q35_require(ds4_gpu_bonsai25_test_grid_fits(1, 0, 0, 0, 524281, 1) == 0,
++                "one Q2_0 token group past the grid y limit does not fit");
++
++    /* the entry point refuses the 131072/2 shape before launching it */
++    const uint32_t wide = 131072u, block = 2u;
++    float *xbuf = q35_alloc((uint64_t)wide * sizeof(float));
++    float *sbuf = q35_alloc((uint64_t)wide * sizeof(float));
++    for (uint32_t i = 0; i < wide; i++) {
++        xbuf[i] = q35_random_uniform() * 2.0f - 1.0f;
++        sbuf[i] = (i & 1u) ? 1.0f : -1.0f;
++    }
++    ds4_gpu_tensor *gx = q35_upload(xbuf, wide);
++    ds4_gpu_tensor *go = ds4_gpu_tensor_alloc((uint64_t)wide * sizeof(float));
++    ds4_gpu_tensor *gs = q35_upload(sbuf, wide);
++    q35_require(gx && go && gs, "the wide transform buffers");
++    const int refusals_before = ds4_gpu_bonsai25_test_grid_refusals();
++    q35_require(!ds4_gpu_bonsai25_transform_rows_tensor(go, gx, gs, 0, 1, wide, block, 0, 0, 0, 0),
++                "a transform one block past the grid y limit is refused");
++    q35_require(ds4_gpu_bonsai25_test_grid_refusals() == refusals_before + 1,
++                "the wide transform is refused before the launch, not by it");
++
++    /* the largest launchable block count is accepted and is the 2-point
++     * transform of every pair */
++    const uint32_t edge = 65535u * block;
++    float *ebuf = q35_alloc((uint64_t)edge * sizeof(float));
++    for (uint32_t i = 0; i < edge; i++) ebuf[i] = xbuf[i];
++    ds4_gpu_tensor *gex = q35_upload(ebuf, edge);
++    ds4_gpu_tensor *geo = ds4_gpu_tensor_alloc((uint64_t)edge * sizeof(float));
++    q35_require(gex && geo, "the boundary transform buffers");
++    q35_require(ds4_gpu_bonsai25_transform_rows_tensor(geo, gex, gs, 0, 1, edge, block, 0, 0, 0, 0),
++                "the largest launchable transform is accepted");
++    double *want = q35_alloc((uint64_t)edge * sizeof(double));
++    const double norm = 1.0 / sqrt(2.0);
++    for (uint32_t k = 0; k < edge / 2u; k++) {
++        const double a = (double)xbuf[2u * k] * (double)sbuf[2u * k];
++        const double b = (double)xbuf[2u * k + 1u] * (double)sbuf[2u * k + 1u];
++        want[2u * k] = (a + b) * norm;
++        want[2u * k + 1u] = (a - b) * norm;
++    }
++    q35_check_tensor("the largest launchable transform", geo, want, edge, 1e-6);
++
++    free(want);
++    ds4_gpu_tensor_free(geo);
++    ds4_gpu_tensor_free(gex);
++    free(ebuf);
++    ds4_gpu_tensor_free(gs);
++    ds4_gpu_tensor_free(go);
++    ds4_gpu_tensor_free(gx);
++    free(sbuf);
++    free(xbuf);
 +}
 +
 +/* ------------------------------------------------------------------ */
@@ -1440,6 +1604,7 @@ index 00000000..9e56c931
 +    check_fwht_blocks();
 +    check_row_widths();
 +    check_transform_refusals();
++    check_launch_geometry();
 +    check_q2_0_mm();
 +    check_q2_0_refusals();
 +    check_graph();
@@ -1448,12 +1613,69 @@ index 00000000..9e56c931
 +    printf("all Bonsai 2.5 CUDA tests passed\n");
 +    return 0;
 +}
+diff --git a/tests/test_bonsai25_host.c b/tests/test_bonsai25_host.c
+index 50fb14a4..02151178 100644
+--- a/tests/test_bonsai25_host.c
++++ b/tests/test_bonsai25_host.c
+@@ -20,6 +20,7 @@
+ #include "../ds4.c"
+ #include "bonsai25_signs.h"
+ #include "bonsai25_test.h"
++#include "bonsai25_tolerance.h"
+ 
+ static void fail(const char *what) {
+     fprintf(stderr, "bonsai25 host test: %s\n", what);
+@@ -204,6 +205,36 @@ static void expect_layout_error(const ds4_tensor *t, uint32_t block, const char
+            "a refused layout stays zeroed");
+ }
+ 
++/* ---- the parity predicate --------------------------------------------- */
++
++/* The live harness certifies a run only through this predicate, so the rules
++ * are pinned here without a device or a model: the recorded RTX 3060 deltas are
++ * strictly below both maxima and pass, an exactly-at-limit delta does not pass
++ * (the contract is strict), one mismatch more than allowed fails, and a
++ * truncated run never certifies. */
++static void check_parity_tolerance(void) {
++    const bonsai25_tolerance tol = {0.097, 0.053, 1};
++    expect(bonsai25_parity_ok(&tol, 0.043278, 0.018606, 0, 0),
++           "the recorded run is certified");
++    expect(bonsai25_parity_ok(&tol, nextafter(0.097, 0.0), nextafter(0.053, 0.0), 0, 0),
++           "deltas just below the maxima are certified");
++    expect(!bonsai25_parity_ok(&tol, 0.097, 0.0, 0, 0),
++           "an absolute delta exactly at the maximum is refused");
++    expect(!bonsai25_parity_ok(&tol, 0.0, 0.053, 0, 0),
++           "a relative delta exactly at the maximum is refused");
++    expect(!bonsai25_parity_ok(&tol, nextafter(0.097, 1.0), 0.0, 0, 0),
++           "an absolute delta above the maximum is refused");
++    expect(!bonsai25_parity_ok(&tol, 0.0, nextafter(0.053, 1.0), 0, 0),
++           "a relative delta above the maximum is refused");
++    expect(bonsai25_parity_ok(&tol, 0.0, 0.0, tol.max_tokens, 0),
++           "the allowed number of token mismatches is accepted");
++    expect(!bonsai25_parity_ok(&tol, 0.0, 0.0, tol.max_tokens + 1, 0),
++           "one token mismatch more than allowed is refused");
++    expect(!bonsai25_parity_ok(&tol, 0.0, 0.0, 0, 1),
++           "a truncated run is never certified");
++    expect(!bonsai25_parity_ok(NULL, 0.0, 0.0, 0, 0), "a missing contract is refused");
++}
++
+ static void check_q2_0_layout(void) {
+     ds4_tensor ok = q2_tensor(1024, 2);
+     bonsai25_q2_0_sizes layout;
+@@ -921,6 +952,7 @@ int main(void) {
+     check_fwht();
+     check_signs();
+     check_tiny_graphs();
++    check_parity_tolerance();
+     check_q2_0_layout();
+     check_fixture_table();
+     check_digest_only_is_ambiguous();
 diff --git a/tests/test_bonsai25_live.c b/tests/test_bonsai25_live.c
 new file mode 100644
-index 00000000..1b32f235
+index 00000000..800d1ddf
 --- /dev/null
 +++ b/tests/test_bonsai25_live.c
-@@ -0,0 +1,618 @@
+@@ -0,0 +1,616 @@
 +/* The Bonsai 2.5 live harness both backends share.
 + *
 + * Usage: BONSAI25_MODEL=/path/to.gguf \
@@ -1482,6 +1704,7 @@ index 00000000..1b32f235
 +#include "../ds4.h"
 +#include "../ds4_gpu.h"
 +#include "../ds4_image.h"
++#include "bonsai25_tolerance.h"
 +
 +#include <math.h>
 +#include <stdint.h>
@@ -1846,11 +2069,9 @@ index 00000000..1b32f235
 +    return NULL;
 +}
 +
-+typedef struct {
-+    double max_abs;
-+    double max_rel;
-+    int max_tokens;
-+} tolerance;
++/* The parity contract and its predicate live in bonsai25_tolerance.h so the
++ * host test can pin the comparison rules without a device or a model. */
++typedef bonsai25_tolerance tolerance;
 +
 +int main(int argc, char **argv) {
 +    int max_tokens = -1;
@@ -2014,8 +2235,7 @@ index 00000000..1b32f235
 +        for (int k = 0; k < compare; k++) if (got_tokens[k] != want_tokens[k]) mismatches++;
 +        const bool truncated = want_len > n_got;
 +
-+        const bool ok = !truncated && max_abs <= tol.max_abs && max_rel <= tol.max_rel &&
-+                        mismatches <= tol.max_tokens;
++        const bool ok = bonsai25_parity_ok(&tol, max_abs, max_rel, mismatches, truncated) != 0;
 +        checked++;
 +        if (ok) passed++;
 +        if (truncated) any_truncated = true;
