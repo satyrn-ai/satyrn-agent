@@ -1,7 +1,7 @@
 From e1e5f3e403406cce0eaa05c53af955d63d928ebf Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Roch=C3=A9=20Compaan?= <roche@upfrontsoftware.co.za>
 Date: Wed, 2 Dec 2026 14:17:13 +0200
-Subject: [PATCH 20/21] Add the Bonsai 2.5 Q2_0 CUDA graph
+Subject: [PATCH 20/22] Add the Bonsai 2.5 Q2_0 CUDA graph
 
 ---
  Makefile                   |  29 ++

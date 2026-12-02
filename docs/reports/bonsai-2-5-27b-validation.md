@@ -425,3 +425,134 @@ was not retried, waited on, or killed. CUDA initialization in this environment b
 oracle/quant target were **not** run and are **not** claimed. Metal was not
 built or run on this Linux host. Q2_0 device transforms, PQ2_0/PTQ1_0 packing,
 and live token/logit parity remain Tasks 3 and later.
+
+## 17. Task 6 CUDA partial: PTQ1_0 weight products
+
+Status: **DONE for the CUDA partial only.** Full Task 6 remains pending its
+Metal ordinary-decoding gate. This stage implements PTQ1_0 loading, host
+reference decoding and CUDA weight products; it makes no Metal, MTP, adoption,
+resident-execution or performance claim.
+
+### Artifact and environment
+
+| Item | Value |
+| --- | --- |
+| Artifact | `/mnt/external/bonsai25-reference/models/Ternary-Bonsai-2.5-27B-PTQ1_0-mtp.gguf` |
+| SHA-256 | `e0fc5f3d47b9c926d52677d303b19df356a2376614b3e1cb9973865fc04ca431` |
+| Size | 6 232 818 944 bytes |
+| GPU | NVIDIA GeForce RTX 3060, 12 288 MiB, compute capability 8.6 (`sm_86`) |
+| Driver | 595.112.07 |
+| CUDA | 12.9.86 |
+| Host | Linux 6.18.65 x86_64 |
+
+The hash equals `models.cuda.target.sha256` in
+`tests/e2e/bonsai25/reference.json`; the live harness selects a packing by
+hash only and never falls back. A fresh `sha256sum` is recorded in
+`evidence/task6-cuda-artifact-sha256.txt`.
+
+### Functional-only host-mapped limitation
+
+On this 12 GiB card the engine logs `CUDA residency skipped: 5.80 GiB model +
+6.00 GiB reserve exceeds 9.07 GiB free; weights stay host-mapped`
+(`evidence/task6-cuda-live-ptq1-full.log`). The live result below is
+functional parity for host-mapped weights. It is not evidence of resident
+weight execution or of performance.
+
+### Focused and reconstructed results
+
+The focused native head is `7cc1d754ca122d580470bc7f36d0bcd3b105fb12`;
+the outer commit is this section's commit. The exported head reconstructs as
+`25746deb3a15da936ef31a74c031d807c1a72cdf`. The review fix rounds added
+entry-point coverage that unlaunchable PTQ1_0 grids are refused before weight
+resolution/cache mutation, and made the live contract fail closed on duplicate
+hashes, invalid tolerance fields and invalid token limits; PTQ1_0 rejects
+every missing or non-null token-limit field because that tolerance is
+unfrozen, while Q2_0 keeps its previous defaults. The grid test's resolution
+counter uses relaxed atomics. The approved-slice polish round added true
+absent-key self-tests (in addition to the null cases), recorded the exact
+fix-2 reconstructed sanitizer/live commands in the evidence manifest, and
+corrected the PTQ1_0 comment to 5.8 GiB; production code is unchanged. Patch
+0022 also carries the mandatory `Upstream:`, `Retire-when:` and
+`Carried-commits:` trailers.
+
+| Gate | Focused | Reconstructed |
+| --- | --- | --- |
+| Host PTQ1_0 reference and real artifact | pass (`task6-cuda-fix3-native-tests.log`, host suite) | pass (`task6-cuda-fix3-recon-tests.log`) |
+| Host Q2_0, PQ2_0, PTQ1_0 metadata/fingerprint/template | pass (`task6-cuda-fix3-native-tests.log`, host suite) | pass (`task6-cuda-fix3-recon-tests.log`) |
+| CUDA product suite | pass (`task6-cuda-fix2-focused.log`) | pass (`task6-cuda-fix2-recon-focused.log`) |
+| `compute-sanitizer --tool memcheck` | 0 errors, version 2025.2.1.0 (`task6-cuda-fix2-sanitizer.log`) | 0 errors (`task6-cuda-fix2-recon-sanitizer.log`) |
+| qwen35 host/oracle | pass (`task6-cuda-fix2-qwen.log`) | pass (`task6-cuda-fix2-recon-qwen.log`) |
+| qwen35 CUDA quant/recurrent/attention | all pass (`task6-cuda-fix2-qwen.log`) | all pass (`task6-cuda-fix2-recon-qwen.log`) |
+
+The host test compares its own decoder with slices produced by the pinned
+upstream `dequantize_row_ptq1_0`
+(`task6-cuda-ptq1-ffn_down-4blocks.txt`,
+`task6-cuda-ptq1-qkv-1block.txt`; provenance
+`evidence/task6-cuda-evidence.md`). The CUDA suite compares every shape against
+an independent double-precision ternary product reference at `1e-4` relative
+scale, including rows 1/2/4/8/31/32/33, tail shapes, ternary levels, graph
+oracle and pre-launch refusals.
+
+### Exact live parity
+
+Command, MTP off:
+
+```bash
+timeout 2400 tools/ds4-cuda.sh env \
+  BONSAI25_BACKEND=cuda \
+  BONSAI25_DEVICE_NAME='NVIDIA GeForce RTX 3060' \
+  BONSAI25_MTP_MODE=off \
+  BONSAI25_MODEL=/mnt/external/bonsai25-reference/models/Ternary-Bonsai-2.5-27B-PTQ1_0-mtp.gguf \
+  BONSAI25_REFERENCE="$PWD/tests/e2e/bonsai25/reference.json" \
+  .ds4/tree/tests/test_bonsai25_live
+```
+
+Exit 0. Five of five prompts pass with the complete 24-token greedy
+continuation: worst selected-log-probability absolute delta `0.048434`
+against the recorded bound `0.120000`, worst relative delta `0.034661`
+against `0.066000`, and `0` greedy-token mismatches
+(`evidence/task6-cuda-fix2-live-ptq1.log`). The reconstructed run matches:
+5/5, same deltas, 0 mismatches
+(`task6-cuda-fix2-recon-live-ptq1.log`). The native runs are MTP-off; the
+selected `prism-cuda-on-*` references are MTP-on, and the PTQ1_0 MTP-off
+reference cell is contractually blocked. These are native-off versus
+recorded-MTP-on comparisons, not off/off parity. The harness refuses any MTP
+mode other than `off` (`task6-cuda-fix2-rf5-mtp.log`).
+
+### PQ2_0 on CUDA (RF5)
+
+Opening the PQ2_0 Metal artifact on the CUDA build exits 2 with
+`unsupported embedding or output head type 142 (the Bonsai 2.5 PQ2_0 Metal
+packing has no dispatch in this build)`: a clear packing/backend refusal with
+no fallback (`evidence/task6-cuda-fix2-rf5-mtp.log`; reconstruction
+`task6-cuda-fix2-recon-rf5-mtp.log`).
+
+### Q2_0 preservation
+
+The bounded ordinary-only Q2_0 run exits 0 with 1/1 prompt, `0.043278` abs,
+`0.018606` rel and 0 token mismatches (`task6-cuda-fix1-live-q2_0-ordinary.log`;
+process/GPU samples in `task6-cuda-fix1-live-q2_0-ordinary-monitor.log`). The
+earlier full Q2_0 attempt hit `timeout 2400` with no prompt result
+(`task6-cuda-fix1-live-q2_0-timeout.log`). The timeout explanation is supported
+by the ordinary parity run and historical timing, not a fresh full Q2_0 pass:
+the monitored ordinary run used 100% GPU and passed in about four minutes,
+while the earlier complete Q2_0 evidence records prefill times of
+216/287/162/1078/300 seconds. That prefill sum is 2043.7 s (34.1 minutes);
+including decode the historical total is 2187.4 s (36.5 minutes)
+(`evidence/live-full-parity-3060.log`). The 2400 s full-corpus bound was too
+tight; this remains a residual validation limitation.
+
+### Portable gates
+
+On the final outer commit containing this section: complete static `prek` gate
+pass (`evidence/task6-cuda-fix3-static.log`), shell suite `50 passed, 0 failed`
+(`task6-cuda-fix3-shell.log`), and model-free pytest `490 passed`, 100.00%
+coverage (`evidence/task6-cuda-fix3-modelfree.log`). These portable gates do
+not prove native or live parity; the CUDA and live logs above are the
+acceptance evidence.
+
+### Pending
+
+The Metal Step 5 ordinary-decoding gate remains pending for a colleague. No
+Metal kernel, Metal target, Metal live result, MTP execution, weight adoption,
+resident execution or performance result is implemented or claimed here.
