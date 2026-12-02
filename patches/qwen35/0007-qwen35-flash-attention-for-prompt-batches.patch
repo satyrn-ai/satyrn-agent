@@ -1,7 +1,7 @@
 From 2fd4ecd8b5f1f63ad189cd3a9bad1e078072f69b Mon Sep 17 00:00:00 2001
 From: Koudai Aono <koxudaxi@gmail.com>
 Date: Wed, 7 Oct 2026 13:24:13 +0900
-Subject: [PATCH 07/19] qwen35: flash attention for prompt batches
+Subject: [PATCH 07/20] qwen35: flash attention for prompt batches
 
 llama.cpp's packed Q6_K dequantizer and flash-attention tiling for dense qwen35 prompt batches; flash attention is the only prompt-batch attention.
 
