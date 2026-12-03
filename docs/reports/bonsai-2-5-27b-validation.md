@@ -379,14 +379,15 @@ make -C .ds4/tree test-qwen35-host                         # pass (host gate)
 DS4_QWEN35_ORACLE_HOST_ONLY=1 ./tests/test_qwen35_oracle   # pass, host rows
 DS4_BONSAI25_Q2_0_GGUF=.../Ternary-Bonsai-2.5-27B-Q2_0-mtp.gguf \
   ./tests/test_bonsai25_host     # pass, real-Q2_0 metadata/fingerprint/template
-tools/ds4-check.sh --model qwen35                          # pass, 19 patches
+CUDA_ARCH=sm_86 tools/ds4-check.sh --model qwen35 --build --backend cuda
+                                                           # pass, 24 patches
 make -C .ds4/check/qwen35 test-bonsai25-host               # pass
 make -C .ds4/check/qwen35 test-qwen35-host                 # pass (host gate)
 DS4_QWEN35_ORACLE_HOST_ONLY=1 .ds4/check/qwen35/tests/test_qwen35_oracle
                                                            # pass, host rows
 prek run --all-files --show-diff-on-failure                # all hooks passed
 bash tests/ds4_tools_test.sh                               # 50 passed
-pytest tests/e2e/model_free --cov ... --cov-fail-under=100 # 346 passed, 100%
+pytest tests/e2e/model_free --cov ... --cov-fail-under=100 # 490 passed, 100%
 ```
 
 The real-Q2_0 check reads the inventoried 7 912 178 944-byte artifact's
@@ -633,17 +634,74 @@ Logs are listed in
 Complete static `prek` gate pass; shell suite `50 passed, 0 failed`;
 model-free pytest `490 passed` with `100.00%` branch coverage.
 
-### Task 11 default-context issue
+### Task 11 CUDA demo defaults
 
-The existing default-context (`ctx=100000`) same-process live file previously
-reported `1 passed, 1 failed`; the second case hit
+Status: **CUDA functional acceptance passes; adoption remains blocked by the
+missing live Qwen inputs.** Patch 0024
+`Fix short MTP continuation syncs on CUDA` (SHA-256
+`09e0105f78c982db8407573386ca53c60cd0e63bd547c7156e44d2c486450b87`) is carried,
+not adopted. The completed Task 8 patch 0023 now exports as SHA-256
+`a38b08deb67951b855d46ff43313118b230d2863dd91030ce8c4157761eed989`; its
+commits were not amended.
+
+The previous default-context (`ctx=100000`) same-process live file reported
+`1 passed, 1 failed`; the second case hit
 `ds4: qwen35 verify buffer allocation failed` after
 `ds4: CUDA tensor alloc failed: out of memory` at `5.80 GiB model + 6.00 GiB
 reserve` against `7.91 GiB free`. A teardown probe at `ctx=4096` returned VRAM
 to baseline after each close (`3962 -> 5725 -> 4073 -> 5773 -> 4121` MiB), so
-this is a 12 GiB-host default-context capacity/same-process issue, not a proven
-MTP leak. Task 11 is not claimed; the default `ctx=100000` gate needs a
-24 GiB-class GPU or an approved lower context.
+there was no proven leak.
+
+Tracing the same-process flow found a functional bug in the short continuation
+path. After an MTP commit at checkpoint `1799`, the host appended EOS and the
+save payload synced that one token. The forward selected the MMA kernel mode
+because MTP was active, which the graph also uses for verify, and the
+`verify != OFF` test made it store a verify seed instead of catching the MTP
+cache up. The checkpoint advanced to `1800` while `cache_pos` stayed `1799`;
+the next sync reset the MTP cache to zero and the following 17-token
+continuation failed at token `1800`. Patch 0024 keys the catch-up and the
+verify-host logits read on the actual verify call (`qwen35_no_write_back`), not
+the kernel mode. Short ordinary forwards keep the MMA row arithmetic and now
+catch the cache up; a real verify still seeds the commit path. The native
+regression commits one MTP block, syncs one continuation token, then requires
+the next sync and draft to keep working. It fails before the fix
+(`the MTP cache did not survive a short continuation sync`) and passes after
+it.
+
+The complete default-context live file then passed with `8.45 GiB free` at
+engine startup on the same RTX 3060: `6 passed`, including ordinary text, xhigh thinking, medium
+reasoning effort, native tools, multi-turn, RF3 supported-state round-trips,
+open-verify refusals and unchanged continued generation. The test helper was
+also corrected to inspect only feedback produced by the current dispatch; it
+had been re-reading the earlier expected `/dflash on` refusal. This is a test
+harness fix, not a tolerance change.
+
+The consumer native live harness passed `5/5` with explicit `3/0`, `320`
+drafts offered, `114` verify calls over `434` rows, `max_rows=4`,
+`serial_calls=0`, worst absolute log-probability delta `0.048434` and relative
+delta `0.034661`, and zero token mismatches. Compute Sanitizer `2025.2.1.0
+(build 35969825)` memcheck with `--leak-check=no` reported `ERROR SUMMARY: 0
+errors` on both `tests/test_bonsai25_cuda` and the real-model
+`tests/test_bonsai25_mtp_cuda` sanitizer profile. `test-qwen35-host`,
+`test-qwen35-oracle`, `test-qwen35-cuda-quant`, `test-qwen35-cuda-recurrent`
+and `test-qwen35-cuda-attention` also exited zero.
+
+Limitation: the default `ctx=100000` profile needs roughly `8.4 GiB` of free
+device memory on this 12 GiB card because the `5.80 GiB` weights stay
+host-mapped and the KV/buffers plan is `6.11 + 1.09 GiB`. The passing run started with
+`8.45 GiB` free; the earlier `7.91 GiB`-free attempt could not allocate the
+verify buffers. Close other GPU consumers before the gate. This is a capacity
+limit, not a context or tolerance reduction.
+
+Task 11 remains blocked from adoption because the pinned live Qwen inputs are
+unavailable. The host has an unapproved
+`/home/roche/projects/satyrn/models/Qwen3.8-27B-Q4_K_M.gguf` with SHA-256
+`f5f1dd8920d417aac2718b0bda3403da274301efdd6760b4f0f4b864ff2ad57d`, not the
+pinned `e00082f779fa385cee8c68a3ec8833a75778cc87272240b942f74e0b8243e520`;
+no `dflash-Qwen3.8-27B-Q4_0.gguf` is present. `SATYRN_TEST_MODEL` therefore
+cannot pass the approved identity check and `SATYRN_TEST_DRAFTER` cannot be
+supplied, so the live pinned Qwen prompt set was not run. The found target is
+not used as a substitute. No live-Qwen regression is claimed.
 
 ### Remaining
 

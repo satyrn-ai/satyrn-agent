@@ -75,6 +75,50 @@ reasons. Tests load it through typed validators and fail with corpus-adjustment
 diagnostics when a required branch is not reached. Do not replace that branch
 with a mock, a coverage exclusion, or a post-round skip.
 
+### Bonsai 2.5 CUDA MTP fixture
+
+`test_bonsai25_mtp.py` is the dedicated CUDA live fixture. It requires:
+
+```bash
+export BONSAI25_BACKEND=cuda
+export BONSAI25_MODEL=/path/to/Ternary-Bonsai-2.5-27B-PTQ1_0-mtp.gguf
+export SATYRN_TEST_LIB=/path/to/patched/libds4.so
+export BONSAI25_MTP_P_MIN=0
+uv run --frozen pytest tests/e2e/live/test_bonsai25_mtp.py -q
+```
+
+The fixture hash-checks the PTQ1_0 artifact against the Bonsai corpus, asserts
+the opened backend and `sm_86` device identity, and requires explicit consumer
+`3/0` (or the test's stated AUTO control). It does not use the Qwen
+`SATYRN_TEST_MODEL` or `SATYRN_TEST_DRAFTER` variables and never skips a branch
+because they are absent. The file covers ordinary text, xhigh and medium
+reasoning effort, native tools, multi-turn, `/mtp`, `/new`, `/switch`, fork,
+supported-state round-trips and atomic open-verify refusals with unchanged
+continued generation.
+
+The native acceptance gate is:
+
+```bash
+BONSAI25_MTP_MODEL="$BONSAI25_MODEL" \
+  tools/ds4-cuda.sh env CUDA_ARCH=sm_86 \
+  .ds4/tree/tests/test_bonsai25_live
+```
+
+with the consumer `BONSAI25_MTP_MODE=auto`, `BONSAI25_MTP_DRAFT_TOKENS=3` and
+`BONSAI25_MTP_P_MIN=0`. The CUDA sanitizer profile is:
+
+```bash
+BONSAI25_MTP_MODEL="$BONSAI25_MODEL" BONSAI25_MTP_SANITIZER=1 \
+  compute-sanitizer --tool memcheck --leak-check=no \
+  .ds4/tree/tests/test_bonsai25_mtp_cuda
+```
+
+`ctx=100000` with host-mapped `5.80 GiB` weights plans `6.11 GiB` KV plus
+`1.09 GiB` buffers, so the 12 GiB RTX 3060 gate needs about `8.4 GiB` free.
+Close other GPU consumers. The repository does not currently carry the pinned
+live Qwen target/drafter pair, so the separate live pinned Qwen CUDA prompt set
+is unavailable and no live-Qwen regression is claimed by this fixture.
+
 ## Run
 
 ```bash

@@ -87,6 +87,35 @@ Every one of the eighteen carries `Upstream:`, `Retire-when:` and
 `Carried-commits:`. `0014`-`0018` shipped without them and were reworded in the
 scratch tree and re-exported, not edited in their generated files.
 
+### 2.2 Bonsai 2.5 on CUDA
+
+`patches/qwen35/0019`-`0024` extend the same model directory with the Bonsai
+2.5 ternary checkpoint path. They are CUDA-only: the Metal Bonsai product and
+its MTP defaults remain pending, so no Metal gate applies.
+
+| File | Patch | Carried commits | Upstream | Status |
+| --- | --- | --- | --- | --- |
+| `qwen35/0019` | Bonsai 2.5 host transforms and Q2_0 graph validation | none, authored here | not offered, fork only | carried; CUDA checks pass |
+| `qwen35/0020` | Bonsai 2.5 Q2_0 CUDA graph | none, authored here | not offered, fork only | carried; CUDA checks pass |
+| `qwen35/0021` | Bonsai 2.5 PQ2_0 host loading groundwork | none, authored here | not offered, fork only | carried; CUDA checks pass |
+| `qwen35/0022` | Bonsai 2.5 PTQ1_0 CUDA weight products | none, authored here | not offered, fork only | carried; CUDA checks pass |
+| `qwen35/0023` | Bonsai 2.5 built-in MTP on CUDA | none, authored here | not offered, fork only | carried; CUDA checks pass |
+| `qwen35/0024` | Fix short MTP continuation syncs on CUDA | none, authored here | not offered, fork only | carried; CUDA checks pass |
+
+The CUDA checks run on the RTX 3060 described in the validation report. They
+use the PTQ1_0 artifact
+`e0fc5f3d47b9c926d52677d303b19df356a2376614b3e1cb9973865fc04ca431`,
+host-mapped weights, the dedicated Bonsai live fixture, and explicit consumer
+`3/0` acceptance. The patches are **not adopted** yet: Task 11 also requires a
+live pinned Qwen CUDA regression, and the pinned Qwen target and drafter files
+are unavailable on this host (the found target fails the approved identity
+check). The native Qwen host/oracle/CUDA suites pass, but they
+do not replace that live prompt set.
+
+`ds4-check --model qwen35` applies all twenty-four patches onto a pristine
+clone of the pin. The Task 11 fix reconstructed from `0024` is byte-identical
+to the editable tree for every touched file.
+
 ## 3. Goals, non-goals, anti-goals
 
 ### Goals
