@@ -748,9 +748,10 @@ evidence.
 
 Non-Metal builds still keep the DFlash draft/verify paths out: the drafter
 kernels are defined only in `ds4_metal.m` behind `DS4_HAS_QWEN4_METAL`,
-`ds4_engine_verify_rows` returns `0`, and `ds4_session_verify` refuses with
-`verify needs a dense qwen35 session on Metal`. The DFlash draft/verify stubs
-therefore remain, and no live Qwen regression or adoption is claimed. Task 11
+`ds4_engine_verify_rows` returns `0`, and the non-Metal `ds4_session_verify`
+stub refuses with `verify is not supported in this build`. The DFlash
+draft/verify stubs therefore remain, and no live Qwen regression or adoption is
+claimed. Task 11
 adoption stays blocked even though the Bonsai CUDA implementation and the
 review fixes below are green.
 
