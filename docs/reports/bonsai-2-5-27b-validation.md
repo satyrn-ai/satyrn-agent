@@ -636,8 +636,8 @@ model-free pytest `490 passed` with `100.00%` branch coverage.
 
 ### Task 11 CUDA demo defaults
 
-Status: **CUDA functional acceptance passes; adoption remains blocked by the
-missing live Qwen inputs.** Patch 0024
+Status: **CUDA functional acceptance passes; adoption remains blocked because
+the live Qwen regression cannot run on this 12 GiB card.** Patch 0024
 `Fix short MTP continuation syncs on CUDA` (SHA-256
 `09e0105f78c982db8407573386ca53c60cd0e63bd547c7156e44d2c486450b87`) is carried,
 not adopted. The completed Task 8 patch 0023 now exports as SHA-256
@@ -708,18 +708,101 @@ host-mapped and the KV/buffers plan is `6.11 + 1.09 GiB`. The passing run starte
 verify buffers. Close other GPU consumers before the gate. This is a capacity
 limit, not a context or tolerance reduction.
 
-Task 11 remains blocked from adoption because the pinned live Qwen inputs are
-unavailable. The host has an unapproved
-`/home/roche/projects/satyrn/models/Qwen3.8-27B-Q4_K_M.gguf` with SHA-256
-`f5f1dd8920d417aac2718b0bda3403da274301efdd6760b4f0f4b864ff2ad57d`, not the
-pinned `e00082f779fa385cee8c68a3ec8833a75778cc87272240b942f74e0b8243e520`;
-no `dflash-Qwen3.8-27B-Q4_0.gguf` is present. `SATYRN_TEST_MODEL` therefore
-cannot pass the approved identity check and `SATYRN_TEST_DRAFTER` cannot be
-supplied, so the live pinned Qwen prompt set was not run. The found target is
-not used as a substitute. No live-Qwen regression is claimed.
+### Qwen live regression status
+
+Status: **pinned inputs present; live regression blocked on device memory.**
+Both pinned files now exist under `/mnt/external/models` and match the approved
+identities by direct SHA-256 (`evidence/task11-qwen-current-hashes.log`;
+download provenance
+`.superpowers/sdd/2026-11-29-bonsai-2-5-27b/evidence/task11-qwen-download.log`):
+
+| Role | File | Bytes | SHA-256 |
+| --- | --- | ---: | --- |
+| Target | `Qwen3.8-27B-Q4_K_M.gguf` | 16 810 714 336 | `e00082f779fa385cee8c68a3ec8833a75778cc87272240b942f74e0b8243e520` |
+| Drafter | `dflash-Qwen3.8-27B-Q4_0.gguf` | 1 094 346 080 | `0a994382adf17c720c9e5d4292f57344f3b445f058d3e9d5b0f601ae7d6ca3c4` |
+
+So the earlier "pinned inputs unavailable" limit is closed: the approved
+identity check can now run against both files. The blocker moved to device
+capacity.
+
+`evidence/task11-qwen-capabilities.log` ran the default `ctx=100000` profile and
+the Qwen engine open failed after `1115.74 s` with
+`CUDA model arena alloc failed for tensor-span:7 (979.49 MiB chunk): out of
+memory`, after logging `15.66 GiB model + 6.00 GiB reserve exceeds 8.13 GiB
+free; weights stay host-mapped`. No live serial prompt generation was reached;
+the only collected case, `test_native_qwen_sampling_defaults`, fails inside
+`ds4_engine_open` with `ds4_engine_open failed (1)`. On this 12 GiB card the
+default-context Qwen profile cannot prepare its tensor spans, so the pinned live
+Qwen prompt set is still not executed. This is a capacity limit, not a
+tolerance, identity or context reduction.
+
+The earlier DFlash parity attempt (`evidence/task11-qwen-dflash-parity.log`)
+aborted in setup on a one-off identity mismatch: that fixture run reported
+target SHA-256 `167033b878f4...` for
+`/mnt/external/models/Qwen3.8-27B-Q4_K_M.gguf` while requiring the approved
+`e00082f7...`. The mismatch did not reproduce: the later direct hash matches the
+approved value, and `evidence/task11-qwen-current-hashes.log` records unchanged
+inode, size and timestamps across both checks. The identity gate was neither
+weakened nor bypassed, and that parity attempt is not counted as valid live
+evidence.
+
+Non-Metal builds still keep the DFlash draft/verify paths out: the drafter
+kernels are defined only in `ds4_metal.m` behind `DS4_HAS_QWEN4_METAL`,
+`ds4_engine_verify_rows` returns `0`, and `ds4_session_verify` refuses with
+`verify needs a dense qwen35 session on Metal`. The DFlash draft/verify stubs
+therefore remain, and no live Qwen regression or adoption is claimed. Task 11
+adoption stays blocked even though the Bonsai CUDA implementation and the
+review fixes below are green.
+
+### Task 11 review fixes
+
+Status: **green on the native and portable gates; the Qwen live regression above
+is still blocked.** This round fixed two review findings and restored the
+patch-ledger trailers.
+
+* The pre-session property regression is fixed:
+  `SatyrnEngine.device_compute_capability` cast the session and raised
+  `AttributeError: 'NoneType' object has no attribute 'on_worker'`
+  (`evidence/task11-review-fixes-red.log`); it now returns `None` until a
+  session exists, leaving the closed and open-session results unchanged.
+* The live Bonsai identity expectations are per selected profile instead of
+  CUDA-wide: `metal-demo-default` `1/0.6`, `cuda-datacenter-blackwell` `3/0.1`
+  and `cuda-consumer-rtx4090` `3/0.0`. The `sm_86` capability assertion stays
+  CUDA-only, so the CUDA gate is not weakened.
+* Patch 0025 regains the mandatory `Upstream:`, `Retire-when:` and
+  `Carried-commits:` trailers.
+
+| Item | Value |
+| --- | --- |
+| Native metadata-only amend | `922699dac036697ff40a1b745866476111dc256c` -> `e8d0b1cb5770c7a3982d347e12aa988819819b9e` |
+| Amend diff | `git diff 922699da e8d0b1cb --stat` empty: no source or tree byte changed |
+| Outer commits | `9d64d8a1dc9fc910270e6487a1332f1e1a5f9868` (patch ledger), `0314b489e23e37579a0368523c0dcc651abc1076` (capability and profile fixes) |
+
+The amend only reworded the native commit message and regenerated patch 0025,
+whose `From` hash and body changed while every hunk and all 24 other patch files
+stayed byte-identical.
+
+| Gate | Result |
+| --- | --- |
+| focused model-free | `40 passed` (`evidence/task11-review-fixes-focused.log`) |
+| model-free + coverage | `492 passed`, `100.00%` branch coverage (`evidence/task11-review-fixes-coverage.log`) |
+| `prek run --all-files --show-diff-on-failure` | all hooks passed (`evidence/task11-review-fixes-static-gate.log`) |
+| `bash tests/ds4_tools_test.sh` | `50 passed, 0 failed` (`evidence/task11-review-fixes-shell-suite.log`) |
+| `bash tools/ds4-check.sh --model qwen35` | exit 0 (`evidence/task11-review-fixes-check.log`) |
+| `tools/ds4-cuda.sh env CUDA_ARCH=sm_86 uv run --frozen bash tools/ds4-check.sh --model qwen35 --build --backend cuda` | passed (`evidence/task11-review-fixes-reconstruction-build-sm86.log`) |
+
+The reconstruction build compiles the CUDA objects with `nvcc --use_fast_math
+-arch=sm_86`, links `libds4.so` and installs it for the live harness. Two earlier
+attempts in the same sequence failed for harness reasons, not product reasons,
+and are not counted as failures: `evidence/task11-review-fixes-reconstruction-build.log`
+reported `ds4py: command not found` because `ds4py` was off `PATH`, and
+`evidence/task11-review-fixes-reconstruction-build-cuda-uv.log` compiled without
+`CUDA_ARCH=sm_86`, so `__dp4a` was undefined. The `sm_86` run above is the
+reconstruction evidence.
 
 ### Remaining
 
 Task 7 Metal (implementation, defaults, live gates), Satyrn/Metal adoption and
-full Task 12 remain pending. CUDA weights remain host-mapped; no residency,
+full Task 12 remain pending. The Qwen live regression also remains blocked on
+device capacity. CUDA weights remain host-mapped; no residency,
 performance-parity or adoption claim is made. Task 7 is not marked complete.
