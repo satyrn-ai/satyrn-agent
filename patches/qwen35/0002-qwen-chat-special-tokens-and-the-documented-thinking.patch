@@ -1,7 +1,7 @@
-From a2a0034c6ac26f2e5df6b43b26be8096b58d6d34 Mon Sep 17 00:00:00 2001
+From 4a1871d3aeac38f67e47cbe610a481d3dc1f8077 Mon Sep 17 00:00:00 2001
 From: Koudai Aono <koxudaxi@gmail.com>
 Date: Fri, 2 Oct 2026 12:46:09 +0900
-Subject: [PATCH 02/22] qwen: chat special tokens and the documented
+Subject: [PATCH 02/23] qwen: chat special tokens and the documented
  thinking-mode sampling
 
 Renders <tool_response> and a system message's <tool_call> as the special tokens the template uses, and samples the Qwen family at the documented thinking-mode values (0.6, 0.95, 20, 0) in ds4-agent and ds4.

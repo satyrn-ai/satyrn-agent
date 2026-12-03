@@ -1,7 +1,7 @@
-From c36119750445801fd02c904671c2edd316e85cfa Mon Sep 17 00:00:00 2001
+From 6864b5bbabf4ea4988d2ec9f7604db1b1232a236 Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Roch=C3=A9=20Compaan?= <roche@upfrontsoftware.co.za>
 Date: Wed, 2 Dec 2026 18:55:56 +0200
-Subject: [PATCH 21/22] Add Bonsai 2.5 PQ2_0 host loading groundwork
+Subject: [PATCH 21/23] Add Bonsai 2.5 PQ2_0 host loading groundwork
 
 Recognize the PQ2_0 GGUF type with its group-128/34-byte layout, accept it in
 the Bonsai folded-weight contract while refusing mixed packings, and keep the

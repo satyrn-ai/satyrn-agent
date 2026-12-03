@@ -556,3 +556,97 @@ acceptance evidence.
 The Metal Step 5 ordinary-decoding gate remains pending for a colleague. No
 Metal kernel, Metal target, Metal live result, MTP execution, weight adoption,
 resident execution or performance result is implemented or claimed here.
+
+## 18. Task 7 shared native contract and Task 8 CUDA MTP
+
+Status: **partial slice complete; Task 7 not complete.**
+
+Patch 0023 `Add Bonsai 2.5 built-in MTP on CUDA` (SHA-256
+`492fcde0adbcb86b674afebbc91c1bd60cb3d7152b90bb105331b991a7929851`) adds the
+frozen native ABI, NextN loading, chained drafting, target verification,
+commit/discard accounting, RF3 state replay and the CUDA kernels. Python policy,
+DFlash behavior, Metal code and Metal defaults are unchanged.
+
+### Native contract
+
+Modes are `OFF=0`, `AUTO=1`, `ON=2`. Native CUDA AUTO resolves `3/0.1`; the
+RTX 3060 consumer/live profile is explicit `3/0`. `draft_tokens=0` means the
+backend default; `p_min=NaN` is the only unset sentinel, while finite values
+must be in `[0,1]`. Invalid modes, caps, p-min values, missing/wrong NextN
+tensors and invalid vocabulary maps fail before session, target or MTP state
+mutation. The 15 required MTP tensors are validated; a checkpoint naming a
+separate `nextn.shared_head_head` or `nextn.embed_tokens` draft-vocabulary
+tensor is rejected rather than bound. On a plain checkpoint AUTO falls back off
+and ON fails clearly; OFF accepts an MTP checkpoint but never drafts. The
+optional real plain-model test was not run because no pinned plain artifact is
+present; the RF4 policy coverage is a host metadata fixture.
+`ds4_engine_model_variant` is now declared `int`, matching its implementations
+and the Task 9 `ctypes` shape.
+
+RF3 round-trips the target verifier cache and MTP KV/hidden/cursor through
+payload, snapshot save/load and rewind by replaying committed tokens. Real CUDA
+tests compare continued generation against an uninterrupted control. An
+independent review found that the shared refusal predicate checked only the
+legacy verify; it now also rejects every state operation while a built-in MTP
+verify is open, before mutation or I/O.
+
+### CUDA verification
+
+CUDA runs one multi-row target dispatch per draft block over
+`[anchor, draft...]`, records the actual row count at the `qwen35_graph_verify`
+dispatch boundary and has no serial fallback. The live tests exercise rows
+`2,4,5,8`, full/partial/zero acceptance, mismatch replacement, discarded tails,
+chained drafting and same-build off/on token equality. Instrumentation
+requires `serial_calls=0`; a test hook forces a row-wise path and proves the
+lifetime serial counter detects it.
+
+### Final reconstruction results
+
+Reconstructed native head `5e69647fa562dbd95485a7528822986506807d7d`. On the
+RTX 3060 with the PTQ1_0 artifact
+`e0fc5f3d47b9c926d52677d303b19df356a2376614b3e1cb9973865fc04ca431`:
+
+- `tests/test_bonsai25_mtp`: exit 0.
+- `tests/test_bonsai25_mtp_cuda`: exit 0; off/on token-equal with asserted
+  full/partial/zero/mismatch categories, `verify_calls=6`, `verify_rows=24`,
+  `max_rows=4`, `serial_calls=0`; RF3 snapshot round-trip token-equal;
+  open-verify refusals `refused=8`, continued generation token-equal.
+- `test-qwen35-cuda-quant/recurrent/attention`, `test-qwen35-host` and
+  `test-qwen35-oracle`: exit 0.
+- Compute Sanitizer `2025.2.1.0 (build 35969825)` memcheck with
+  `--leak-check=no` on both `tests/test_bonsai25_cuda` (ops) and the real-model
+  `tests/test_bonsai25_mtp_cuda` sanitizer profile: both exit 0,
+  `ERROR SUMMARY: 0 errors`.
+- Five-prompt PTQ1_0 live harness at `ctx=4096`, temperature 0: OFF 5/5,
+  AUTO `3/0.1` 5/5, consumer ON `3/0` 5/5, all with 0 token mismatches,
+  worst abs delta `0.048434` and rel delta `0.034661`. AUTO and consumer ON
+  each offered `320` drafts, made `114` verify calls over `434` rows with
+  `max_rows=4` and `serial_calls=0`.
+- Supplemental same-build Python off/on driver: 24/24 token equality on all
+  five prompts with `MTPStep`.
+
+Logs are listed in
+`.superpowers/sdd/2026-11-29-bonsai-2-5-27b/evidence/task8-cuda-mtp-evidence.md`.
+
+### Portable gates
+
+Complete static `prek` gate pass; shell suite `50 passed, 0 failed`;
+model-free pytest `490 passed` with `100.00%` branch coverage.
+
+### Task 11 default-context issue
+
+The existing default-context (`ctx=100000`) same-process live file previously
+reported `1 passed, 1 failed`; the second case hit
+`ds4: qwen35 verify buffer allocation failed` after
+`ds4: CUDA tensor alloc failed: out of memory` at `5.80 GiB model + 6.00 GiB
+reserve` against `7.91 GiB free`. A teardown probe at `ctx=4096` returned VRAM
+to baseline after each close (`3962 -> 5725 -> 4073 -> 5773 -> 4121` MiB), so
+this is a 12 GiB-host default-context capacity/same-process issue, not a proven
+MTP leak. Task 11 is not claimed; the default `ctx=100000` gate needs a
+24 GiB-class GPU or an approved lower context.
+
+### Remaining
+
+Task 7 Metal (implementation, defaults, live gates), Satyrn/Metal adoption and
+full Task 12 remain pending. CUDA weights remain host-mapped; no residency,
+performance-parity or adoption claim is made. Task 7 is not marked complete.

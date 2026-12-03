@@ -1,0 +1,2795 @@
+From 567608e32c4be1d9eb8146611076b17674468641 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Roch=C3=A9=20Compaan?= <roche@upfrontsoftware.co.za>
+Date: Thu, 3 Dec 2026 03:25:28 +0200
+Subject: [PATCH 23/23] Add Bonsai 2.5 built-in MTP on CUDA
+
+Upstream: not offered, fork only
+Retire-when: upstream supports Bonsai 2.5 built-in MTP
+Carried-commits: none (authored here)
+---
+ Makefile                   |   31 ++
+ ds4.c                      |  884 ++++++++++++++++++++++++++++--
+ ds4.h                      |   53 +-
+ ds4_gpu.h                  |   17 +-
+ ds4_qwen35_cuda.cuh        |  136 +++++
+ ds4_qwen4_cuda.cuh         |   10 +-
+ tests/test_bonsai25_cuda.c |   70 +++
+ tests/test_bonsai25_live.c |  131 ++++-
+ tests/test_bonsai25_mtp.c  | 1034 ++++++++++++++++++++++++++++++++++++
+ 9 files changed, 2306 insertions(+), 60 deletions(-)
+ create mode 100644 tests/test_bonsai25_mtp.c
+
+diff --git a/Makefile b/Makefile
+index 4b7ae762..20d2add0 100644
+--- a/Makefile
++++ b/Makefile
+@@ -790,6 +790,16 @@ tests/test_bonsai25_cuda: tests/test_bonsai25_cuda.o tests/bonsai25_test.o tests
+ .PHONY: test-bonsai25-cuda
+ test-bonsai25-cuda: tests/test_bonsai25_cuda
+ 	./tests/test_bonsai25_cuda
++
++tests/test_bonsai25_mtp_cuda.o: tests/test_bonsai25_mtp.c ds4.h ds4_gpu.h
++	$(CC) $(QUALITY_CFLAGS) -D_GNU_SOURCE -I. -c -o $@ $<
++
++tests/test_bonsai25_mtp_cuda: tests/test_bonsai25_mtp_cuda.o $(CORE_OBJS)
++	$(DS4_LINK) -o $@ $^ $(DS4_LINK_LIBS)
++
++.PHONY: test-bonsai25-mtp-cuda
++test-bonsai25-mtp-cuda: tests/test_bonsai25_mtp_cuda
++	BONSAI25_MTP_MODEL="$(BONSAI25_MTP_MODEL)" ./tests/test_bonsai25_mtp_cuda $(BONSAI25_PLAIN_MODEL)
+ endif
+ 
+ tests/test_qwen35_host.o: tests/test_qwen35_host.c ds4.c ds4_gpu.h
+@@ -833,6 +843,27 @@ tests/test_bonsai25_host: tests/test_bonsai25_host.o tests/bonsai25_test.o $(fil
+ test-bonsai25-host: tests/test_bonsai25_host
+ 	./tests/test_bonsai25_host
+ 
++tests/test_bonsai25_mtp.o: tests/test_bonsai25_mtp.c ds4.c ds4.h ds4_gpu.h
++	$(CC) $(filter-out -ffast-math,$(CFLAGS)) -Wno-unused-function -DDS4_MTP_HOST_TEST -DDS4_NO_GPU -I. -c -o $@ $<
++
++tests/test_bonsai25_mtp: tests/test_bonsai25_mtp.o tests/bonsai25_test.o $(filter-out ds4_cpu.o,$(CPU_CORE_OBJS))
++	$(CC) $(filter-out -ffast-math,$(CFLAGS)) -o $@ $^ $(LDLIBS)
++
++BONSAI25_PLAIN_MODEL ?=
++ifeq ($(UNAME_S),Darwin)
++BONSAI25_MTP_CUDA_DEPS :=
++else
++BONSAI25_MTP_CUDA_DEPS := tests/test_bonsai25_mtp_cuda
++endif
++
++.PHONY: test-bonsai25-mtp
++test-bonsai25-mtp: tests/test_bonsai25_mtp $(BONSAI25_MTP_CUDA_DEPS)
++	./tests/test_bonsai25_mtp
++ifeq ($(UNAME_S),Darwin)
++else
++	BONSAI25_MTP_MODEL="$(BONSAI25_MTP_MODEL)" ./tests/test_bonsai25_mtp_cuda $(BONSAI25_PLAIN_MODEL)
++endif
++
+ # The live Q2_0 harness both backends share: BONSAI25_MODEL names the artifact
+ # and BONSAI25_REFERENCE the Task 1 reference contract.
+ BONSAI25_REFERENCE ?= ../../tests/e2e/bonsai25/reference.json
+diff --git a/ds4.c b/ds4.c
+index ccfd7cdf..317b7a51 100644
+--- a/ds4.c
++++ b/ds4.c
+@@ -7978,6 +7978,16 @@ static bool bonsai25_validate_mtp(const ds4_model *m, const char **error) {
+             return false;
+         }
+     }
++    /* Bonsai packages share the target vocabulary.  A checkpoint that names
++     * a separate NextN embedding or draft head would need a vocabulary map;
++     * refuse it here instead of silently drafting with the wrong ids. */
++    char head_name[96], embed_name[96];
++    snprintf(head_name, sizeof(head_name), "blk.%u.nextn.shared_head_head.weight", il);
++    snprintf(embed_name, sizeof(embed_name), "blk.%u.nextn.embed_tokens.weight", il);
++    if (model_find_tensor(m, head_name) || model_find_tensor(m, embed_name)) {
++        *error = "a Bonsai MTP draft vocabulary mapping is not supported";
++        return false;
++    }
+     return true;
+ }
+ 
+@@ -59961,6 +59971,28 @@ static const ds4_vision_span *qwen4_fake_spans(size_t *count) {
+     *count = n;
+     return spans;
+ }
++/* Session half of the built-in MTP contract: the resolved configuration,
++ * the pending draft/verify, and counters.  It exists without a GPU so the
++ * configuration and refusal order stay testable on the host. */
++#define DS4_BUILTIN_MTP_ROWS 8u
++#define DS4_BUILTIN_MTP_MAX_DRAFTS (DS4_BUILTIN_MTP_ROWS - 1u)
++
++typedef struct {
++    int mode;              /* resolved: OFF or ON */
++    int draft_tokens;
++    float p_min;
++    bool active;
++    bool verify_open;
++    uint32_t verify_rows;
++    int verify_tokens[DS4_BUILTIN_MTP_ROWS];
++    bool draft_pending;
++    int draft_anchor;
++    int draft_count;
++    int draft_computed;
++    uint32_t draft_start;
++    uint64_t committed_blocks, drafts_offered, drafts_accepted, discarded_tails;
++} ds4_builtin_mtp;
++
+ #ifdef DS4_HAS_QWEN4_GPU
+ /* ------------------------------------------------------------------------
+  * Qwen3.8-Flash-Next GPU graph.  One command batch per forward; f32
+@@ -60032,6 +60064,27 @@ typedef struct ds4_qwen35_dflash {
+     uint32_t cap_hi;              /* one past the highest position captured */
+ } ds4_qwen35_dflash;
+ 
++/* Bonsai 2.5 built-in MTP: one NextN attention block and its draft cache.
++ *
++ * The device half lives on the graph because the ordinary target forward
++ * catches the MTP KV rows up inline.  The ABI/session half (pending verify,
++ * counters) lives in ds4_session.  K/V rows are written by absolute position,
++ * exactly like the target caches; the cache is caught up for every committed
++ * token, including the prompt, before a draft can read it. */
++typedef struct {
++    bool active;
++    uint32_t cache_pos;      /* next MTP row position; rows below are resident */
++    bool pending_h_valid;    /* pending_h holds the last committed target h */
++    ds4_gpu_tensor *k_cache, *v_cache;
++    ds4_gpu_tensor *e, *cat, *proj, *mixed, *qg, *q, *gate, *kp, *vp, *attn, *blk;
++    ds4_gpu_tensor *ffn_gate, *ffn_up, *ffn_mid;
++    ds4_gpu_tensor *h_out, *batch_h, *seed, *logits, *argmax;
++    ds4_gpu_tensor *pending_h;
++    float *host_e;
++    float *host_logits;
++    int32_t host_argmax;
++} ds4_builtin_mtp_state;
++
+ typedef struct ds4_qwen4_gpu_graph {
+     uint32_t ctx_cap;
+     uint32_t pos;
+@@ -60117,8 +60170,17 @@ typedef struct ds4_qwen4_gpu_graph {
+     ds4_gpu_tensor *qwen35_verify_part, *qwen35_verify_table;
+     ds4_gpu_tensor *qwen35_gdn_pre, *qwen35_gdn_qkv, *qwen35_gdn_ga, *qwen35_gdn_gb;
+     float *qwen35_verify_host;
++    /* Target-graph dispatch instrumentation for built-in MTP verification.
++     * These are lifetime counters: a snapshot/rewind reset must not hide a
++     * serial fallback or a past multi-row dispatch. */
++    uint64_t qwen35_verify_dispatches;
++    uint64_t qwen35_verify_dispatch_rows;
++    uint64_t qwen35_verify_serial_fallbacks;
++    uint32_t qwen35_verify_dispatch_max_rows;
+     /* the DFlash drafter's state when the engine has a drafter, else NULL */
+     ds4_qwen35_dflash *dflash;
++    /* Bonsai 2.5 built-in MTP, allocated by configure when it resolves on */
++    ds4_builtin_mtp_state *bmtp;
+     bool snap_valid;
+     /* multimodal: per-position (t, h, w) rope positions, the text counter
+      * offset, and the image spans of the prompt being prefilled */
+@@ -60360,10 +60422,29 @@ static ds4_qwen35_dflash *qwen35_dflash_alloc(const ds4_dflash_weights *dw, cons
+ }
+ #endif
+ 
++static void builtin_mtp_free(ds4_builtin_mtp_state *m) {
++    if (!m) return;
++    ds4_gpu_tensor **all[] = {
++        &m->k_cache, &m->v_cache, &m->e, &m->cat, &m->proj, &m->mixed,
++        &m->qg, &m->q, &m->gate, &m->kp, &m->vp, &m->attn, &m->blk,
++        &m->ffn_gate, &m->ffn_up, &m->ffn_mid, &m->h_out, &m->batch_h,
++        &m->seed, &m->logits, &m->argmax, &m->pending_h,
++    };
++    for (size_t i = 0; i < sizeof(all) / sizeof(all[0]); i++) {
++        ds4_gpu_tensor_free(*all[i]);
++        *all[i] = NULL;
++    }
++    free(m->host_e);
++    free(m->host_logits);
++    free(m);
++}
++
+ static void qwen4_graph_free(ds4_qwen4_gpu_graph *g) {
+     if (!g) return;
+     qwen35_dflash_free(g->dflash);
+     g->dflash = NULL;
++    builtin_mtp_free(g->bmtp);
++    g->bmtp = NULL;
+     ds4_gpu_tensor **all[] = {
+         &g->ple_hist, &g->logits,
+         &g->mtp_e, &g->mtp_cat, &g->mtp_proj, &g->mtp_R, &g->mtp_argmax, &g->mtp_argmax_tmp,
+@@ -60500,6 +60581,55 @@ static ds4_gpu_tensor *qwen4_graph_alloc_f32(uint64_t n) {
+     return t;
+ }
+ 
++/* Allocate the built-in MTP block's cache and transients.  Nothing is
++ * published until every allocation and the host buffers succeed. */
++static ds4_builtin_mtp_state *builtin_mtp_alloc(uint32_t ctx_cap) {
++    if (ctx_cap == 0 || ctx_cap > UINT32_MAX / (2u * 1024u)) return NULL;
++    const uint32_t T = DS4_BUILTIN_MTP_ROWS;
++    const uint64_t E = DS4_N_EMBD, F = DS4_N_FF_DENSE;
++    const uint64_t q_dim = (uint64_t)DS4_N_HEAD * DS4_N_HEAD_DIM;
++    const uint64_t kv_dim = (uint64_t)DS4_N_HEAD_KV * DS4_N_HEAD_DIM;
++    ds4_builtin_mtp_state *m = xcalloc(1, sizeof(*m));
++    if (!m) return NULL;
++    m->k_cache = ds4_gpu_tensor_alloc((uint64_t)ctx_cap * kv_dim * 2u);
++    m->v_cache = ds4_gpu_tensor_alloc((uint64_t)ctx_cap * kv_dim * 2u);
++    m->e = qwen4_graph_alloc_f32(T * E);
++    m->cat = qwen4_graph_alloc_f32(T * 2u * E);
++    m->proj = qwen4_graph_alloc_f32(T * E);
++    m->mixed = qwen4_graph_alloc_f32(T * E);
++    m->blk = qwen4_graph_alloc_f32(T * E);
++    m->h_out = qwen4_graph_alloc_f32(T * E);
++    m->batch_h = qwen4_graph_alloc_f32(T * E);
++    m->seed = qwen4_graph_alloc_f32(T * E);
++    m->pending_h = qwen4_graph_alloc_f32(E);
++    m->qg = qwen4_graph_alloc_f32(T * 2u * q_dim);
++    m->q = qwen4_graph_alloc_f32(T * q_dim);
++    m->gate = qwen4_graph_alloc_f32(T * q_dim);
++    m->attn = qwen4_graph_alloc_f32(T * q_dim);
++    m->kp = qwen4_graph_alloc_f32(T * kv_dim);
++    m->vp = qwen4_graph_alloc_f32(T * kv_dim);
++    m->ffn_gate = qwen4_graph_alloc_f32(T * F);
++    m->ffn_up = qwen4_graph_alloc_f32(T * F);
++    m->ffn_mid = qwen4_graph_alloc_f32(T * F);
++    m->logits = qwen4_graph_alloc_f32(DS4_N_VOCAB);
++    m->argmax = qwen4_graph_alloc_f32(1u);
++    m->host_e = xmalloc(T * E * sizeof(float));
++    m->host_logits = xmalloc((size_t)DS4_N_VOCAB * sizeof(float));
++    bool ok = m->k_cache && m->v_cache && m->e && m->cat && m->proj && m->mixed &&
++              m->blk && m->h_out && m->batch_h && m->seed && m->pending_h &&
++              m->qg && m->q && m->gate && m->attn && m->kp && m->vp &&
++              m->ffn_gate && m->ffn_up && m->ffn_mid && m->logits && m->argmax &&
++              m->host_e && m->host_logits;
++    if (!ok) {
++        fprintf(stderr, "ds4: built-in MTP buffer allocation failed\n");
++        builtin_mtp_free(m);
++        return NULL;
++    }
++    m->cache_pos = 0;
++    m->pending_h_valid = false;
++    return m;
++}
++
+ /* shared borrows the engine arena for the transients; NULL allocates private
+  * ones.  A borrowing graph must fit inside the arena it borrows: the caller
+  * checks cap_tokens and n_block_cap before passing one.
+@@ -60833,6 +60963,10 @@ static void qwen4_graph_reset(ds4_qwen4_gpu_graph *g) {
+     g->snap_after_first = false;
+     g->snap_after_second = false;
+     qwen35_dflash_forget(g->dflash, 0);
++    if (g->bmtp) {
++        g->bmtp->cache_pos = 0;
++        g->bmtp->pending_h_valid = false;
++    }
+ }
+ 
+ #if defined(__APPLE__)
+@@ -61134,7 +61268,7 @@ static bool qwen4_graph_hc_mix(ds4_qwen4_gpu_graph *g, const ds4_model *m,
+                                                   up->type, T, DS4_N_EMBD, DS4_N_HC, DS4_N_HC_LOWRANK);
+ }
+ 
+-#if defined(__APPLE__)
++#if defined(DS4_HAS_QWEN4_GPU)
+ /* The verify's saved rows of GDN layer il: its slot of an 8-row buffer of
+  * row_floats per row, one slot per GDN layer in layer order. */
+ static ds4_gpu_tensor *qwen35_gdn_rows_view(ds4_gpu_tensor *t, uint32_t il, uint64_t row_floats) {
+@@ -61178,7 +61312,7 @@ static bool qwen35_graph_linear_verify(ds4_qwen4_gpu_graph *g, const ds4_model *
+ 
+ static bool qwen4_graph_linear(ds4_qwen4_gpu_graph *g, const ds4_model *m, const ds4_layer_weights *l,
+                                uint32_t il, uint32_t T) {
+-#if defined(__APPLE__)
++#if defined(DS4_HAS_QWEN4_GPU)
+     if (g->qwen35_no_write_back) return qwen35_graph_linear_verify(g, m, l, il, T);
+ #endif
+     const uint32_t conv_dim = DS4_N_LIN_CONV_DIM;
+@@ -61575,9 +61709,12 @@ static bool qwen35_graph_attention(ds4_qwen4_gpu_graph *g, const ds4_model *m, c
+                                           pos0, g->ctx_cap, DS4_ROPE_FREQ_BASE, DS4_RMS_EPS))) {
+         return false;
+     }
+-#if defined(__APPLE__)
+-    /* A verify writes every row's attention output through the drafter's
+-     * split-key tables, so it takes precedence over the ordinary flow. */
++#if defined(DS4_HAS_QWEN4_METAL)
++    /* A Metal verify writes every row's attention output through the
++     * drafter's split-key tables, so it takes precedence over the ordinary
++     * flow.  CUDA's ordinary decode attention is already row-causal and
++     * writes K/V by position, which a commit overwrites; it needs no split
++     * tables, so the CUDA verify uses the ordinary path below. */
+     if (g->qwen35_verify_now != DS4_QWEN35_VERIFY_OFF) {
+         const bool shared = g->qwen35_verify_now == DS4_QWEN35_VERIFY_MMA && DS4_N_HEAD_DIM == 256u &&
+                             DS4_N_HEAD == 6u * DS4_N_HEAD_KV && !getenv("DS4_QWEN35_VERIFY_ATTN_PER_ROW");
+@@ -61604,8 +61741,8 @@ static bool qwen35_graph_attention(ds4_qwen4_gpu_graph *g, const ds4_model *m, c
+     return attn && qwen4_graph_gemv(g, g->blk, m, l->attn_output, g->attn_o, T);
+ }
+ 
+-#if defined(__APPLE__)
+-/* The verify mode of one qwen35 forward.  The session's DFlash mode MMA
++#if defined(DS4_HAS_QWEN4_GPU)
++/* The verify mode of one qwen35 forward.  The session's verify mode MMA
+  * takes every forward of 1..8 rows.  Off, the diagnostics decide (read per
+  * call, as the attention split keys are, so a tool can switch them per
+  * step): DS4_QWEN35_VERIFY=exact|mma for 2..8 rows, and for one row
+@@ -61805,10 +61942,11 @@ static void qwen35_dflash_capture_end(ds4_qwen35_dflash *d, uint32_t pos0, uint3
+ 
+ #endif
+ 
+-/* Verify selection, the split-key row counts and the DFlash capture are
+- * Metal-only. The forward below calls these five helpers unconditionally, so the
+- * backend difference lives here and not in the graph's control flow. */
+-#if defined(__APPLE__)
++/* Verify selection and the split-key row counts are shared by the GPU
++ * backends.  The DFlash capture beside them stays Metal-only; the forward
++ * calls these helpers unconditionally, so the backend difference lives here
++ * and not in the graph's control flow. */
++#if defined(DS4_HAS_QWEN4_GPU)
+ static uint32_t qwen35_graph_verify_select(ds4_qwen4_gpu_graph *g, uint32_t T, bool *ok) {
+     const uint32_t verify = qwen35_graph_verify_mode(g, T);
+     if (verify != DS4_QWEN35_VERIFY_OFF && !qwen35_graph_verify_alloc(g)) {
+@@ -61822,21 +61960,7 @@ static void qwen35_graph_verify_rows(ds4_qwen4_gpu_graph *g, uint32_t rows) {
+     (void)g;
+     ds4_gpu_qwen35_set_verify_rows(rows);
+ }
+-
+-static void qwen35_graph_dflash_begin(ds4_qwen4_gpu_graph *g, uint32_t pos0, uint32_t T) {
+-    qwen35_dflash_capture_begin(g->dflash, pos0, T);
+-}
+-
+-static bool qwen35_graph_dflash_layer(ds4_qwen4_gpu_graph *g, uint32_t il, uint32_t pos0, uint32_t T) {
+-    return g->dflash == NULL || qwen35_dflash_capture(g, il, pos0, T);
+-}
+-
+-static void qwen35_graph_dflash_end(ds4_qwen4_gpu_graph *g, uint32_t pos0, uint32_t T, bool committed) {
+-    qwen35_dflash_capture_end(g->dflash, pos0, T, committed);
+-}
+ #else
+-/* Nothing selects verify rows and nothing captures features off Metal: the
+- * dense forward is the ordinary decode and prefill. */
+ static uint32_t qwen35_graph_verify_select(ds4_qwen4_gpu_graph *g, uint32_t T, bool *ok) {
+     (void)g;
+     (void)T;
+@@ -61848,7 +61972,23 @@ static void qwen35_graph_verify_rows(ds4_qwen4_gpu_graph *g, uint32_t rows) {
+     (void)g;
+     (void)rows;
+ }
++#endif
++
++#if defined(__APPLE__)
++static void qwen35_graph_dflash_begin(ds4_qwen4_gpu_graph *g, uint32_t pos0, uint32_t T) {
++    qwen35_dflash_capture_begin(g->dflash, pos0, T);
++}
++
++static bool qwen35_graph_dflash_layer(ds4_qwen4_gpu_graph *g, uint32_t il, uint32_t pos0, uint32_t T) {
++    return g->dflash == NULL || qwen35_dflash_capture(g, il, pos0, T);
++}
+ 
++static void qwen35_graph_dflash_end(ds4_qwen4_gpu_graph *g, uint32_t pos0, uint32_t T, bool committed) {
++    qwen35_dflash_capture_end(g->dflash, pos0, T, committed);
++}
++#else
++/* Nothing captures features off Metal: the dense forward is the ordinary
++ * decode and prefill. */
+ static void qwen35_graph_dflash_begin(ds4_qwen4_gpu_graph *g, uint32_t pos0, uint32_t T) {
+     (void)g;
+     (void)pos0;
+@@ -61871,6 +62011,167 @@ static void qwen35_graph_dflash_end(ds4_qwen4_gpu_graph *g, uint32_t pos0, uint3
+ }
+ #endif
+ 
++/* One NextN pass over T <= 8 known rows: the target embedding of each row,
++ * the rotated-basis inverse, enorm/hnorm and the projection, the block's
++ * gated attention into the MTP cache, its dense FFN, and optionally the
++ * shared head's argmax.  The K/V rows land at absolute positions pos0... */
++static bool builtin_mtp_forward_rows(ds4_qwen4_gpu_graph *g, const ds4_model *m, const ds4_weights *w,
++                                     const int *tokens, uint32_t T, uint32_t pos0,
++                                     const ds4_gpu_tensor *h_rows, bool want_logits,
++                                     int *argmax_out, float *prob_out) {
++    ds4_builtin_mtp_state *mtp = g->bmtp;
++    if (!mtp || !mtp->active || T == 0 || T > DS4_BUILTIN_MTP_ROWS || pos0 + T > g->ctx_cap) return false;
++    const ds4_layer_weights *l = &w->layer[DS4_N_LAYER - 1u];
++    const uint32_t E = DS4_N_EMBD, H = DS4_N_HEAD, Hkv = DS4_N_HEAD_KV, D = DS4_N_HEAD_DIM;
++    bool ok = true;
++    for (uint32_t t = 0; t < T; t++) {
++        if (tokens[t] < 0 || tokens[t] >= (int)DS4_N_VOCAB) return false;
++        qwen4_ref_row(m, w->token_embd, (uint64_t)tokens[t], mtp->host_e + (uint64_t)t * E);
++    }
++    ok = ds4_gpu_tensor_write(mtp->e, 0, mtp->host_e, (uint64_t)T * E * sizeof(float)) != 0;
++#if !defined(__APPLE__)
++    if (ok && g->bonsai_signs && w->token_embd->bonsai_transform == 2u) {
++        const int64_t sign_off = bonsai25_sign_offset_of(E);
++        ok = sign_off >= 0 &&
++             ds4_gpu_bonsai25_transform_rows_tensor(mtp->e, mtp->e, g->bonsai_signs, (uint32_t)sign_off,
++                                                    T, E, g_bonsai25_block, 0, 0, 0, 1) != 0;
++    }
++#endif
++    if (ok) {
++        ok = ds4_gpu_bonsai25_mtp_stage_tensor(mtp->cat, mtp->e, h_rows, m->map, m->size,
++                                               l->nextn_enorm->abs_offset, l->nextn_hnorm->abs_offset,
++                                               T, E, DS4_RMS_EPS) != 0 &&
++             qwen4_graph_gemv(g, mtp->proj, m, l->nextn_eh_proj, mtp->cat, T) &&
++             ds4_gpu_rms_norm_weight_rows_tensor(mtp->mixed, mtp->proj, m->map, m->size,
++                                                 l->attn_norm->abs_offset, E, T, DS4_RMS_EPS) != 0 &&
++             qwen4_graph_gemv(g, mtp->qg, m, l->attn_q, mtp->mixed, T) &&
++             qwen4_graph_gemv(g, mtp->kp, m, l->attn_k, mtp->mixed, T) &&
++             qwen4_graph_gemv(g, mtp->vp, m, l->attn_v, mtp->mixed, T);
++    }
++    if (ok) {
++        for (uint32_t t = 0; t < T; t++) {
++            g->host_pos3[(uint64_t)t * 4u] = pos0 + t;
++            g->host_pos3[(uint64_t)t * 4u + 1u] = pos0 + t;
++            g->host_pos3[(uint64_t)t * 4u + 2u] = pos0 + t;
++            g->host_pos3[(uint64_t)t * 4u + 3u] = 0;
++        }
++        ok = ds4_gpu_tensor_write(g->pos3, (uint64_t)pos0 * 16u, g->host_pos3, (uint64_t)T * 16u) != 0 &&
++             ds4_gpu_qwen35_attn_prep_tensor(mtp->q, mtp->gate, mtp->k_cache, mtp->v_cache,
++                                             mtp->qg, mtp->kp, mtp->vp, g->pos3, m->map, m->size,
++                                             l->attn_q_norm->abs_offset, l->attn_k_norm->abs_offset,
++                                             T, H, Hkv, D, DS4_N_ROT, pos0, g->ctx_cap,
++                                             layer_rope_freq_base(DS4_N_LAYER - 1u),
++                                             DS4_RMS_EPS) != 0 &&
++             ds4_gpu_qwen4_attn_decode_tensor(mtp->attn, mtp->q, mtp->gate, mtp->k_cache, mtp->v_cache,
++                                              NULL, NULL, NULL, T, H, Hkv, D, pos0, false, 0u,
++                                              1.0f / sqrtf((float)D)) != 0 &&
++             qwen4_graph_gemv(g, mtp->blk, m, l->attn_output, mtp->attn, T) &&
++             ds4_gpu_add_tensor(mtp->proj, mtp->proj, mtp->blk, T * E) != 0;
++    }
++    if (ok) {
++        ok = ds4_gpu_rms_norm_weight_rows_tensor(mtp->mixed, mtp->proj, m->map, m->size,
++                                                 l->ffn_norm->abs_offset, E, T, DS4_RMS_EPS) != 0 &&
++             qwen4_graph_gemv(g, mtp->ffn_gate, m, l->ffn_gate, mtp->mixed, T) &&
++             qwen4_graph_gemv(g, mtp->ffn_up, m, l->ffn_up, mtp->mixed, T) &&
++             ds4_gpu_swiglu_tensor(mtp->ffn_mid, mtp->ffn_gate, mtp->ffn_up, T * DS4_N_FF_DENSE,
++                                   0.0f, 1.0f) != 0 &&
++             qwen4_graph_gemv(g, mtp->blk, m, l->ffn_down, mtp->ffn_mid, T) &&
++             ds4_gpu_add_tensor(mtp->proj, mtp->proj, mtp->blk, T * E) != 0;
++    }
++    if (ok && want_logits) {
++        ds4_gpu_tensor *last = ds4_gpu_tensor_view(mtp->proj, (uint64_t)(T - 1u) * E * sizeof(float),
++                                                   (uint64_t)E * sizeof(float));
++        ok = last && ds4_gpu_rms_norm_weight_rows_tensor(mtp->h_out, last, m->map, m->size,
++                                                         l->nextn_shared_head_norm->abs_offset,
++                                                         E, 1, DS4_RMS_EPS) != 0 &&
++             qwen4_graph_gemv(g, mtp->logits, m, w->output, mtp->h_out, 1) &&
++             ds4_gpu_argmax_tensor(mtp->argmax, mtp->logits, DS4_N_VOCAB) != 0;
++        ds4_gpu_tensor_free(last);
++    }
++    if (!ds4_gpu_end_commands()) return false;
++    if (want_logits) {
++        if (!ds4_gpu_tensor_read(mtp->argmax, 0, &mtp->host_argmax, sizeof(mtp->host_argmax))) return false;
++        if (argmax_out) *argmax_out = mtp->host_argmax;
++        if (prob_out) {
++            *prob_out = 1.0f;
++            if (mtp->host_logits &&
++                ds4_gpu_tensor_read(mtp->logits, 0, mtp->host_logits,
++                                    (uint64_t)DS4_N_VOCAB * sizeof(float))) {
++                double max = mtp->host_logits[0], sum = 0.0;
++                for (uint32_t i = 0; i < DS4_N_VOCAB; i++) max = mtp->host_logits[i] > max ? mtp->host_logits[i] : max;
++                for (uint32_t i = 0; i < DS4_N_VOCAB; i++) sum += exp((double)mtp->host_logits[i] - max);
++                *prob_out = (float)(1.0 / sum);
++            }
++        }
++    }
++    return true;
++}
++
++/* Fill the MTP cache for [pos0, pos0 + T) from the target's normalized hidden
++ * rows: row t receives h[t - 1], and the first row ever receives the zero
++ * pending h, exactly like llama.cpp's eager NextN catch-up.  rows are split
++ * into 8-row passes so the same kernels as a draft serve them. */
++static bool builtin_mtp_catch_up_rows_at(ds4_qwen4_gpu_graph *g, const ds4_model *m, const ds4_weights *w,
++                                         const int *tokens, uint32_t T, uint32_t pos0, uint32_t hidden_base,
++                                         const ds4_gpu_tensor *hidden) {
++    ds4_builtin_mtp_state *mtp = g->bmtp;
++    if (!mtp || !mtp->active || mtp->cache_pos != pos0 || pos0 + T > g->ctx_cap) return false;
++    const uint32_t E = DS4_N_EMBD;
++    float zeros[DS4_N_EMBD];
++    memset(zeros, 0, sizeof(zeros));
++    uint32_t done = 0;
++    while (done < T) {
++        uint32_t n = T - done;
++        if (n > DS4_BUILTIN_MTP_ROWS) n = DS4_BUILTIN_MTP_ROWS;
++        const uint32_t pos = pos0 + done;
++        bool ok;
++        if (pos == 0) {
++            ok = ds4_gpu_tensor_write(mtp->batch_h, 0, zeros, (uint64_t)E * sizeof(float)) != 0;
++            if (ok && n > 1) {
++                ok = ds4_gpu_tensor_copy(mtp->batch_h, (uint64_t)E * sizeof(float), hidden, 0,
++                                         (uint64_t)(n - 1u) * E * sizeof(float)) != 0;
++            }
++        } else if (pos == pos0 && hidden_base == pos0) {
++            /* A continuation chunk's first row pairs with the hidden row
++             * before the chunk; that is the handoff, not a row in `hidden`. */
++            ok = mtp->pending_h_valid &&
++                 ds4_gpu_tensor_copy(mtp->batch_h, 0, mtp->pending_h, 0,
++                                     (uint64_t)E * sizeof(float)) != 0;
++            if (ok && n > 1) {
++                ok = ds4_gpu_tensor_copy(mtp->batch_h, (uint64_t)E * sizeof(float), hidden, 0,
++                                         (uint64_t)(n - 1u) * E * sizeof(float)) != 0;
++            }
++        } else {
++            const int64_t row = (int64_t)(pos - 1u) - hidden_base;
++            if (row < 0) return false;
++            ok = ds4_gpu_tensor_copy(mtp->batch_h, 0, hidden,
++                                     (uint64_t)row * E * sizeof(float),
++                                     (uint64_t)n * E * sizeof(float)) != 0;
++        }
++        if (!ok || !builtin_mtp_forward_rows(g, m, w, tokens + done, n, pos, mtp->batch_h,
++                                             false, NULL, NULL)) {
++            return false;
++        }
++        done += n;
++    }
++    mtp->cache_pos = pos0 + T;
++    return true;
++}
++
++static bool builtin_mtp_catch_up_rows(ds4_qwen4_gpu_graph *g, const ds4_model *m, const ds4_weights *w,
++                                      const int *tokens, uint32_t T, uint32_t pos0,
++                                      const ds4_gpu_tensor *hidden) {
++    if (!builtin_mtp_catch_up_rows_at(g, m, w, tokens, T, pos0, pos0, hidden)) return false;
++    ds4_builtin_mtp_state *mtp = g->bmtp;
++    if (!ds4_gpu_tensor_copy(mtp->pending_h, 0, hidden,
++                             (uint64_t)(T - 1u) * DS4_N_EMBD * sizeof(float),
++                             (uint64_t)DS4_N_EMBD * sizeof(float))) {
++        return false;
++    }
++    mtp->pending_h_valid = true;
++    return true;
++}
++
+ /* Dense qwen35 forward, the layer order of llama.cpp's qwen35 graph:
+  *   R += mixer(rmsnorm(R) * attn_norm)
+  *   R += down(silu(gate(x)) * up(x)),  x = rmsnorm(R) * post_attention_norm
+@@ -61917,15 +62218,34 @@ static bool qwen35_graph_forward_tokens(ds4_qwen4_gpu_graph *g, const ds4_model
+         if (ok && il == 1u && n_trunk > 2u) ok = ds4_gpu_flush_commands() != 0;
+     }
+     /* A verify computes every row's logits; off computes the last row's, or
+-     * all of them with all_rows. */
++     * all of them with all_rows.  With built-in MTP on, the normalized hidden
++     * rows are the NextN drafter's input: every row is normalized so the MTP
++     * cache can catch up inline, and a verify keeps its rows for the commit. */
+     const uint32_t rows = all_rows || verify != DS4_QWEN35_VERIFY_OFF ? T : 1u;
+-    if (ok && (logits_out || verify != DS4_QWEN35_VERIFY_OFF)) {
+-        ds4_gpu_tensor *src = ds4_gpu_tensor_view(g->R, (uint64_t)(T - rows) * E * sizeof(float),
+-                                                  (uint64_t)rows * E * sizeof(float));
++    const bool bmtp_on = g->bmtp && g->bmtp->active;
++    const uint32_t norm_rows = bmtp_on ? T : rows;
++    if (ok && (logits_out || verify != DS4_QWEN35_VERIFY_OFF || bmtp_on)) {
++        ds4_gpu_tensor *src = ds4_gpu_tensor_view(g->R, (uint64_t)(T - norm_rows) * E * sizeof(float),
++                                                  (uint64_t)norm_rows * E * sizeof(float));
+         ok = src != NULL &&
+              ds4_gpu_rms_norm_weight_rows_tensor(g->mixed, src, m->map, m->size, w->output_norm->abs_offset,
+-                                                 E, rows, DS4_RMS_EPS) != 0 &&
+-             qwen4_graph_gemv(g, g->logits, m, w->output, g->mixed, rows);
++                                                 E, norm_rows, DS4_RMS_EPS) != 0;
++        if (ok && bmtp_on) {
++            if (verify != DS4_QWEN35_VERIFY_OFF) {
++                ok = T <= DS4_BUILTIN_MTP_ROWS &&
++                     ds4_gpu_tensor_copy(g->bmtp->seed, 0, g->mixed, 0,
++                                         (uint64_t)T * E * sizeof(float)) != 0;
++            } else {
++                ok = builtin_mtp_catch_up_rows(g, m, w, tokens, T, pos0, g->mixed);
++            }
++        }
++        if (ok && (logits_out || verify != DS4_QWEN35_VERIFY_OFF)) {
++            ds4_gpu_tensor *head_src = norm_rows == rows ? g->mixed
++                : ds4_gpu_tensor_view(g->mixed, (uint64_t)(norm_rows - rows) * E * sizeof(float),
++                                      (uint64_t)rows * E * sizeof(float));
++            ok = head_src && qwen4_graph_gemv(g, g->logits, m, w->output, head_src, rows);
++            if (head_src != g->mixed) ds4_gpu_tensor_free(head_src);
++        }
+         ds4_gpu_tensor_free(src);
+     }
+     qwen35_graph_verify_rows(g, 0u);
+@@ -61947,8 +62267,8 @@ static bool qwen35_graph_forward_tokens(ds4_qwen4_gpu_graph *g, const ds4_model
+     return ok;
+ }
+ 
+-#if defined(__APPLE__)
+-/* A DFlash verify of T <= 8 rows at g->pos in the graph's mode (MMA):
++#if defined(DS4_HAS_QWEN4_GPU)
++/* A verify of T <= 8 rows at g->pos in the graph's verify mode (MMA):
+  * every row's logits land in qwen35_verify_host; the GDN layers write back
+  * neither conv history nor state and keep their rows for qwen35_graph_commit;
+  * K/V and rope rows pos..pos+T-1 are written by position, as a forward
+@@ -61963,9 +62283,27 @@ static bool qwen35_graph_verify(ds4_qwen4_gpu_graph *g, const ds4_model *m, cons
+     for (uint32_t t = 0; t < T; t++) {
+         if (tokens[t] < 0 || tokens[t] >= (int)DS4_N_VOCAB) return false;
+     }
++    /* Test hook: force the row-wise path at the same dispatch boundary the
++     * production verify uses.  A serial implementation must be visible to
++     * the live engagement assertion, not self-reported by the session. */
++    if (getenv("DS4_BONSAI25_MTP_SERIAL_VERIFY")) {
++        bool row_ok = true;
++        for (uint32_t t = 0; t < T && row_ok; t++) {
++            g->qwen35_no_write_back = true;
++            row_ok = qwen35_graph_forward_tokens(g, m, w, tokens + t, 1u, NULL, false);
++            g->qwen35_no_write_back = false;
++        }
++        if (row_ok) g->qwen35_verify_serial_fallbacks += T;
++        return row_ok;
++    }
+     g->qwen35_no_write_back = true;
+     const bool ok = qwen35_graph_forward_tokens(g, m, w, tokens, T, NULL, false);
+     g->qwen35_no_write_back = false;
++    if (ok) {
++        g->qwen35_verify_dispatches++;
++        g->qwen35_verify_dispatch_rows += T;
++        if (T > g->qwen35_verify_dispatch_max_rows) g->qwen35_verify_dispatch_max_rows = T;
++    }
+     return ok;
+ }
+ 
+@@ -62004,6 +62342,7 @@ static bool qwen35_graph_commit(ds4_qwen4_gpu_graph *g, uint32_t n) {
+     return ok;
+ }
+ 
++#if defined(__APPLE__)
+ static ds4_gpu_tensor *qwen35_dflash_rows(ds4_gpu_tensor *t, uint64_t row, uint64_t rows, uint64_t floats) {
+     return ds4_gpu_tensor_view(t, row * floats * sizeof(float), rows * floats * sizeof(float));
+ }
+@@ -62105,7 +62444,8 @@ static bool qwen35_dflash_draft(ds4_qwen4_gpu_graph *g, const ds4_model *m, cons
+     }
+     return true;
+ }
+-#endif
++#endif /* __APPLE__ */
++#endif /* DS4_HAS_QWEN4_GPU */
+ 
+ /* Forward T tokens at g->pos..; logits (optional) receive the last token's
+  * row, or all T rows with all_rows (T <= n_logit_rows).  T <= cap_tokens;
+@@ -63624,6 +63964,7 @@ struct ds4_session {
+     ds4_dist_session *distributed;
+     uint64_t tp_session_id;
+     uint64_t glm_reserved_graph_bytes;
++    ds4_builtin_mtp builtin_mtp;
+ #ifndef DS4_NO_GPU
+ #ifdef DS4_HAS_DEEPSEEK41_GPU
+     ds41_gpu_graph ds41_graph;
+@@ -63742,6 +64083,14 @@ struct ds4_session {
+  * session has not taken: every call that moves, reads out or replaces the
+  * session's state refuses, naming the open verify. */
+ static bool ds4_session_verify_refuses(const ds4_session *s, const char *what, char *err, size_t errlen) {
++    if (s && s->builtin_mtp.verify_open) {
++        if (err && errlen) {
++            snprintf(err, errlen,
++                     "%s refused: a built-in MTP verify of %u rows at position %d is open; commit it first",
++                     what, s->builtin_mtp.verify_rows, s->checkpoint.len);
++        }
++        return true;
++    }
+ #ifdef DS4_HAS_QWEN4_GPU
+     if (s && s->qwen35_verify_open) {
+         if (err && errlen) {
+@@ -65993,6 +66342,7 @@ bool ds4_session_supports_payload(ds4_session *s) {
+ }
+ 
+ uint64_t ds4_session_payload_bytes(ds4_session *s) {
++    if (!s) return 0;
+     if (s && !s->distributed && ds4_session_is_qwen4(s)) {
+ #ifndef DS4_HAS_QWEN4_GPU
+         return 0;
+@@ -66409,6 +66759,22 @@ static int qwen35_session_load_payload(ds4_session *s, FILE *fp, const uint32_t
+     s->checkpoint = new_checkpoint;
+     s->checkpoint_valid = true;
+     s->qwen4_rewound = false;
++    if (s->builtin_mtp.active) {
++        /* The payload carries the target state but not the MTP cache or the
++         * pending target hidden row.  Replaying the restored tokens through
++         * the target rebuilds both from the same weights, so the restored
++         * session matches the uninterrupted one; it costs one prefill. */
++        ds4_tokens replay = {0};
++        for (int i = 0; i < s->checkpoint.len; i++) ds4_tokens_push(&replay, s->checkpoint.v[i]);
++        qwen4_graph_reset(g);
++        s->checkpoint.len = 0;
++        s->checkpoint_valid = false;
++        s->builtin_mtp.draft_pending = false;
++        s->builtin_mtp.verify_open = false;
++        const int rr = ds4_session_sync(s, &replay, err, errlen);
++        free(replay.v);
++        if (rr != 0) return rr;
++    }
+     return 0;
+ }
+ 
+@@ -76034,7 +76400,7 @@ int ds4_engine_model_id(ds4_engine *e) {
+     return (int)DS4_MODEL_VARIANT;
+ }
+ 
+-ds4_variant ds4_engine_model_variant(const ds4_engine *e) {
++int ds4_engine_model_variant(const ds4_engine *e) {
+     (void)e;
+     return DS4_MODEL_VARIANT;
+ }
+@@ -76058,6 +76424,62 @@ bool ds4_engine_has_dflash(ds4_engine *e) {
+     return e && e->dflash_ready;
+ }
+ 
++/* Backend AUTO defaults.  CUDA selects the datacenter/Blackwell 3/0.1
++ * profile; the consumer live gate passes 3/0 explicitly.  Metal keeps 1/0.6
++ * for the implementation that is still pending. */
++static void ds4_builtin_mtp_defaults(int backend, int *draft_tokens, float *p_min) {
++    if (draft_tokens) *draft_tokens = backend == DS4_BACKEND_CUDA ? 3 : 1;
++    if (p_min) *p_min = backend == DS4_BACKEND_CUDA ? 0.1f : 0.6f;
++}
++
++/* Validate and resolve a configuration before any state changes.  NaN is the
++ * unset p-min sentinel; every other non-finite value is invalid. */
++static bool ds4_builtin_mtp_resolve(int mode, int draft_tokens, float p_min, bool has_head,
++                                    int backend, int *out_mode, int *out_draft,
++                                    float *out_pmin, const char **error) {
++    if (out_mode) *out_mode = DS4_BUILTIN_MTP_OFF;
++    if (out_draft) *out_draft = 0;
++    if (out_pmin) *out_pmin = 0.0f;
++    if (mode != DS4_BUILTIN_MTP_OFF && mode != DS4_BUILTIN_MTP_AUTO && mode != DS4_BUILTIN_MTP_ON) {
++        *error = "built-in MTP mode must be 0 (off), 1 (auto) or 2 (on)";
++        return false;
++    }
++    if (draft_tokens < 0 || draft_tokens > (int)DS4_BUILTIN_MTP_MAX_DRAFTS) {
++        *error = "built-in MTP draft tokens must be 0 or 1..7";
++        return false;
++    }
++    if (!isnan(p_min) && (!isfinite(p_min) || p_min < 0.0f || p_min > 1.0f)) {
++        *error = "built-in MTP p-min must be NaN or a finite value in [0, 1]";
++        return false;
++    }
++    int draft = 0;
++    float resolved_pmin = 0.0f;
++    ds4_builtin_mtp_defaults(backend, &draft, &resolved_pmin);
++    if (draft_tokens != 0) draft = draft_tokens;
++    if (!isnan(p_min)) resolved_pmin = p_min;
++    int resolved = mode;
++    if (mode == DS4_BUILTIN_MTP_AUTO) resolved = has_head ? DS4_BUILTIN_MTP_ON : DS4_BUILTIN_MTP_OFF;
++    if (resolved == DS4_BUILTIN_MTP_ON && !has_head) {
++        *error = "this model or backend does not have a supported built-in MTP head";
++        return false;
++    }
++    if (out_mode) *out_mode = resolved;
++    if (out_draft) *out_draft = draft;
++    if (out_pmin) *out_pmin = resolved_pmin;
++    return true;
++}
++
++bool ds4_engine_has_builtin_mtp(ds4_engine *e) {
++    /* CUDA is the only implemented backend in this slice.  Metal keeps its
++     * pending state visible to AUTO (off) until the Metal graph lands. */
++    return e && e->backend == DS4_BACKEND_CUDA && ds4_model_is_qwen35() &&
++           DS4_MODEL_VARIANT == DS4_VARIANT_BONSAI25 && DS4_N_NEXTN_PREDICT == 1u;
++}
++
++int ds4_engine_builtin_mtp_verify_rows(ds4_engine *e) {
++    return ds4_engine_has_builtin_mtp(e) ? (int)DS4_BUILTIN_MTP_ROWS : 0;
++}
++
+ void ds4_engine_sampling_defaults(ds4_engine *e, float *temperature,
+                                   int *top_k, float *top_p, float *min_p) {
+     if (!temperature || !top_k || !top_p || !min_p) return;
+@@ -79504,6 +79926,21 @@ int ds4_session_sync(ds4_session *s, const ds4_tokens *prompt, char *err, size_t
+         snprintf(err, errlen, "unable to retain image prompt identity");
+         return 1;
+     }
++#ifdef DS4_HAS_QWEN4_GPU
++    /* The prompt forward caught the MTP cache up inline.  If it did not end
++     * exactly at the checkpoint (a truncated or replayed sync), drop the
++     * handoff so a draft refuses instead of attending to stale rows. */
++    if (rc == 0 && s->builtin_mtp.active) {
++        ds4_builtin_mtp_state *b = s->qwen4_graph_ready ? s->qwen4_graph.bmtp : NULL;
++        if (!b || b->cache_pos != (uint32_t)s->checkpoint.len) {
++            if (b) {
++                b->pending_h_valid = false;
++                b->cache_pos = 0;
++            }
++            s->builtin_mtp.draft_pending = false;
++        }
++    }
++#endif
+     return rc;
+ }
+ 
+@@ -79629,6 +80066,8 @@ static int ds4_session_sync_internal(ds4_session *s, const ds4_tokens *prompt, c
+             qwen4_graph_reset(&s->qwen4_graph);
+             s->checkpoint.len = 0;
+             s->checkpoint_valid = false;
++            s->builtin_mtp.draft_pending = false;
++            s->builtin_mtp.verify_open = false;
+         }
+         for (int i = start; i < prompt->len; i++) {
+             if (prompt->v[i] < 0 || prompt->v[i] >= (int)DS4_N_VOCAB) {
+@@ -90387,6 +90826,366 @@ int ds4_session_dflash_ring(ds4_session *s, int block, int pos, float *k, float
+ #endif
+ }
+ 
++/* ---- Bonsai 2.5 built-in MTP ------------------------------------------- */
++
++static void ds4_builtin_mtp_record_commit(ds4_builtin_mtp *m, int n_draft, int n_rows) {
++    m->committed_blocks++;
++    m->drafts_offered += (uint64_t)n_draft;
++    const uint64_t accepted = (uint64_t)(n_rows - 1);
++    m->drafts_accepted += accepted;
++    if ((uint64_t)n_draft > accepted) m->discarded_tails += (uint64_t)n_draft - accepted;
++}
++
++int ds4_session_builtin_mtp_configure(ds4_session *s, int mode, int draft_tokens, float p_min,
++                                      char *err, size_t errlen) {
++    if (!s) {
++        payload_set_err(err, errlen, "invalid built-in MTP configuration");
++        return 1;
++    }
++    if (s->builtin_mtp.verify_open) {
++        payload_set_err(err, errlen, "built-in MTP configuration refused: a verify is open");
++        return 1;
++    }
++    if (ds4_session_verify_refuses(s, "built-in MTP configuration", err, errlen)) return 1;
++    const bool has_head = ds4_engine_has_builtin_mtp(s->engine);
++    int resolved = 0, draft = 0;
++    float pmin = 0.0f;
++    const char *why = NULL;
++    if (!ds4_builtin_mtp_resolve(mode, draft_tokens, p_min, has_head,
++                                 s->engine ? s->engine->backend : DS4_BACKEND_CPU,
++                                 &resolved, &draft, &pmin, &why)) {
++        if (err && errlen) snprintf(err, errlen, "%s", why ? why : "invalid built-in MTP configuration");
++        return 1;
++    }
++#ifdef DS4_HAS_QWEN4_GPU
++    ds4_qwen4_gpu_graph *g = s->qwen4_graph_ready ? &s->qwen4_graph : NULL;
++    if (resolved == DS4_BUILTIN_MTP_ON) {
++        if (!g) {
++            payload_set_err(err, errlen, "built-in MTP is not ready: the graph is not initialized");
++            return 1;
++        }
++        if (g->dflash) {
++            payload_set_err(err, errlen, "built-in MTP cannot be enabled with a DFlash drafter");
++            return 1;
++        }
++        if (s->checkpoint_valid && !g->bmtp) {
++            payload_set_err(err, errlen,
++                            "built-in MTP must be configured before the prompt is synchronized");
++            return 1;
++        }
++        if (!g->bmtp) {
++            g->bmtp = builtin_mtp_alloc(g->ctx_cap);
++            if (!g->bmtp) {
++                payload_set_err(err, errlen, "built-in MTP buffer allocation failed");
++                return 1;
++            }
++        }
++        g->bmtp->active = true;
++        g->qwen35_verify = DS4_QWEN35_VERIFY_MMA;
++    } else if (g && g->bmtp) {
++        builtin_mtp_free(g->bmtp);
++        g->bmtp = NULL;
++        if (!s->qwen35_verify_open) g->qwen35_verify = DS4_QWEN35_VERIFY_OFF;
++    }
++#endif
++    if (resolved == DS4_BUILTIN_MTP_ON && !s->builtin_mtp.active) {
++        memset(&s->builtin_mtp, 0, sizeof(s->builtin_mtp));
++    }
++    s->builtin_mtp.mode = resolved;
++    s->builtin_mtp.draft_tokens = draft;
++    s->builtin_mtp.p_min = pmin;
++    s->builtin_mtp.active = resolved == DS4_BUILTIN_MTP_ON;
++    return 0;
++}
++
++int ds4_session_builtin_mtp_draft(ds4_session *s, int anchor, int n_max, int *draft,
++                                  char *err, size_t errlen) {
++    if (!s) {
++        payload_set_err(err, errlen, "invalid built-in MTP draft");
++        return -1;
++    }
++    ds4_builtin_mtp *m = &s->builtin_mtp;
++    if (!m->active) {
++        payload_set_err(err, errlen, "built-in MTP is off: not enabled (configure it first)");
++        return -1;
++    }
++    if (m->verify_open) {
++        payload_set_err(err, errlen, "built-in MTP draft refused: a verify is open");
++        return -1;
++    }
++    if (m->draft_pending) {
++        payload_set_err(err, errlen, "built-in MTP draft refused: a draft is already pending");
++        return -1;
++    }
++    if (n_max < 0 || n_max > (int)DS4_BUILTIN_MTP_MAX_DRAFTS || (n_max > 0 && !draft) ||
++        anchor < 0 || anchor >= (int)DS4_N_VOCAB) {
++        payload_set_err(err, errlen, "built-in MTP draft takes 0..7 drafts and an anchor in the vocabulary");
++        return -1;
++    }
++    if (!s->checkpoint_valid) {
++        payload_set_err(err, errlen, "built-in MTP draft requires a synchronized checkpoint");
++        return -1;
++    }
++#ifdef DS4_HAS_QWEN4_GPU
++    if (!s->qwen4_graph_ready || !s->qwen4_graph.bmtp || !s->qwen4_graph.bmtp->active) {
++        payload_set_err(err, errlen, "built-in MTP is not ready");
++        return -1;
++    }
++    ds4_qwen4_gpu_graph *g = &s->qwen4_graph;
++    ds4_builtin_mtp_state *b = g->bmtp;
++    if (g->pos != (uint32_t)s->checkpoint.len) {
++        payload_set_err(err, errlen, "built-in MTP cache is not at the checkpoint position");
++        return -1;
++    }
++    if (!b->pending_h_valid) {
++        payload_set_err(err, errlen, "built-in MTP has no synchronized target hidden state");
++        return -1;
++    }
++    uint32_t n = (uint32_t)n_max;
++    if (g->pos + 1u + n > g->ctx_cap) n = g->ctx_cap - g->pos - 1u;
++    const uint32_t pos = g->pos;
++    uint32_t computed = 0;
++    int returned = 0;
++    int token = anchor;
++    for (uint32_t k = 0; k < n; k++) {
++        const ds4_gpu_tensor *h = k == 0 ? b->pending_h : b->h_out;
++        int next = -1;
++        float prob = 1.0f;
++        if (!builtin_mtp_forward_rows(g, &s->engine->model, &s->engine->weights, &token, 1,
++                                      pos + k, h, true, &next, m->p_min > 0.0f ? &prob : NULL) ||
++            next < 0 || next >= (int)DS4_N_VOCAB) {
++            b->cache_pos = pos;
++            b->pending_h_valid = false;
++            payload_set_err(err, errlen, "Bonsai 2.5 built-in MTP draft failed");
++            return -1;
++        }
++        computed++;
++        if (m->p_min > 0.0f && prob < m->p_min) break;
++        draft[returned++] = next;
++        token = next;
++    }
++    b->cache_pos = pos + computed;
++    m->draft_pending = true;
++    m->draft_anchor = anchor;
++    m->draft_count = returned;
++    m->draft_computed = (int)computed;
++    m->draft_start = pos;
++    return returned;
++#else
++    (void)anchor; (void)n_max; (void)draft;
++    payload_set_err(err, errlen, "built-in MTP is not ready in this build");
++    return -1;
++#endif
++}
++
++int ds4_session_builtin_mtp_verify(ds4_session *s, int anchor, const int *draft, int n_draft,
++                                   char *err, size_t errlen) {
++    if (!s) {
++        payload_set_err(err, errlen, "invalid built-in MTP verify");
++        return 1;
++    }
++    ds4_builtin_mtp *m = &s->builtin_mtp;
++    if (!m->active) {
++        payload_set_err(err, errlen, "built-in MTP is off");
++        return 1;
++    }
++    if (m->verify_open) {
++        payload_set_err(err, errlen, "built-in MTP verify refused: a verify is already open");
++        return 1;
++    }
++    if (!m->draft_pending) {
++        payload_set_err(err, errlen, "built-in MTP verify needs a pending draft");
++        return 1;
++    }
++    if (anchor != m->draft_anchor) {
++        payload_set_err(err, errlen, "built-in MTP verify must follow the drafted anchor");
++        return 1;
++    }
++    if (n_draft < 0 || n_draft > m->draft_count || n_draft > (int)DS4_BUILTIN_MTP_MAX_DRAFTS ||
++        (n_draft > 0 && !draft)) {
++        payload_set_err(err, errlen, "built-in MTP verify takes 1..8 rows including the anchor");
++        return 1;
++    }
++    int tokens[DS4_BUILTIN_MTP_ROWS];
++    tokens[0] = anchor;
++    for (int i = 0; i < n_draft; i++) tokens[i + 1] = draft[i];
++    const uint32_t rows = (uint32_t)n_draft + 1u;
++    for (uint32_t i = 0; i < rows; i++) {
++        if (tokens[i] < 0 || tokens[i] >= (int)DS4_N_VOCAB) {
++            payload_set_err(err, errlen, "built-in MTP verify token is outside the vocabulary");
++            return 1;
++        }
++    }
++#ifdef DS4_HAS_QWEN4_GPU
++    if (!s->qwen4_graph_ready || !s->qwen4_graph.bmtp || !s->qwen4_graph.bmtp->active) {
++        payload_set_err(err, errlen, "built-in MTP is not ready");
++        return 1;
++    }
++    ds4_qwen4_gpu_graph *g = &s->qwen4_graph;
++    if (g->pos + rows > g->ctx_cap || g->pos != (uint32_t)s->checkpoint.len) {
++        payload_set_err(err, errlen, "built-in MTP verify is outside the context or the checkpoint position");
++        return 1;
++    }
++    if (!qwen35_graph_verify(g, &s->engine->model, &s->engine->weights, tokens, rows)) {
++        m->draft_pending = false;
++        g->bmtp->cache_pos = g->pos;
++        g->bmtp->pending_h_valid = false;
++        payload_set_err(err, errlen, "Bonsai 2.5 built-in MTP target verification failed");
++        return 1;
++    }
++    memcpy(m->verify_tokens, tokens, sizeof(tokens));
++    m->verify_rows = rows;
++    m->verify_open = true;
++    m->draft_pending = false;
++    return 0;
++#else
++    (void)anchor; (void)draft; (void)n_draft;
++    payload_set_err(err, errlen, "built-in MTP is not supported in this build");
++    return 1;
++#endif
++}
++
++int ds4_session_builtin_mtp_verify_select(ds4_session *s, int row) {
++#ifdef DS4_HAS_QWEN4_GPU
++    if (!s || !s->builtin_mtp.verify_open || row < 0 ||
++        (uint32_t)row >= s->builtin_mtp.verify_rows || !s->qwen4_graph.qwen35_verify_host) {
++        return 1;
++    }
++    memcpy(s->logits, s->qwen4_graph.qwen35_verify_host + (size_t)row * DS4_N_VOCAB,
++           (size_t)DS4_N_VOCAB * sizeof(float));
++    return 0;
++#else
++    (void)s; (void)row;
++    return 1;
++#endif
++}
++
++int ds4_session_builtin_mtp_verify_commit(ds4_session *s, int n_rows, char *err, size_t errlen) {
++    if (!s) {
++        payload_set_err(err, errlen, "invalid built-in MTP commit");
++        return 1;
++    }
++    ds4_builtin_mtp *m = &s->builtin_mtp;
++    if (!m->verify_open) {
++        payload_set_err(err, errlen, "built-in MTP commit needs an open verify");
++        return 1;
++    }
++    if (n_rows < 1 || (uint32_t)n_rows > m->verify_rows) {
++        if (err && errlen) snprintf(err, errlen, "built-in MTP commit keeps 1..%u rows; got %d",
++                                    m->verify_rows, n_rows);
++        return 1;
++    }
++#ifdef DS4_HAS_QWEN4_GPU
++    ds4_qwen4_gpu_graph *g = &s->qwen4_graph;
++    ds4_builtin_mtp_state *b = g->bmtp;
++    if (!b || !b->active) {
++        m->verify_open = false;
++        payload_set_err(err, errlen, "built-in MTP is not ready");
++        return 1;
++    }
++    const uint32_t block = g->pos;
++    m->verify_open = false;
++    if (!qwen35_graph_commit(g, (uint32_t)n_rows)) {
++        b->cache_pos = 0;
++        b->pending_h_valid = false;
++        s->checkpoint_valid = false;
++        payload_set_err(err, errlen, "Bonsai 2.5 built-in MTP target commit failed");
++        return 1;
++    }
++    /* The draft row at the block start already used the anchor and the
++     * previous target hidden row.  If no draft ran, catch it up here from
++     * pending_h; rows above it pair with the verify's target hidden rows. */
++    bool ok = true;
++    b->cache_pos = block;
++    if (m->draft_computed == 0) {
++        ok = ds4_gpu_tensor_copy(b->batch_h, 0, b->pending_h, 0,
++                                 (uint64_t)DS4_N_EMBD * sizeof(float)) != 0 &&
++             builtin_mtp_forward_rows(g, &s->engine->model, &s->engine->weights, m->verify_tokens, 1,
++                                      block, b->batch_h, false, NULL, NULL);
++        b->cache_pos = block + 1u;
++    } else {
++        b->cache_pos = block + 1u;
++    }
++    if (ok && n_rows > 1) {
++        ds4_gpu_tensor *seed_view = ds4_gpu_tensor_view(b->seed, 0,
++                                                        (uint64_t)m->verify_rows * DS4_N_EMBD * sizeof(float));
++        const uint32_t first = block + 1u;
++        const uint32_t n = (uint32_t)n_rows - 1u;
++        ok = seed_view && builtin_mtp_catch_up_rows_at(g, &s->engine->model, &s->engine->weights,
++                                                       m->verify_tokens + 1, n, first, block, seed_view);
++        ds4_gpu_tensor_free(seed_view);
++    }
++    if (!ok) {
++        b->cache_pos = 0;
++        b->pending_h_valid = false;
++        s->checkpoint_valid = false;
++        payload_set_err(err, errlen, "Bonsai 2.5 built-in MTP cache catch-up failed");
++        return 1;
++    }
++    if (!ds4_gpu_tensor_copy(b->pending_h, 0, b->seed,
++                             (uint64_t)(n_rows - 1) * DS4_N_EMBD * sizeof(float),
++                             (uint64_t)DS4_N_EMBD * sizeof(float))) {
++        b->pending_h_valid = false;
++        s->checkpoint_valid = false;
++        payload_set_err(err, errlen, "Bonsai 2.5 built-in MTP hidden handoff failed");
++        return 1;
++    }
++    b->pending_h_valid = true;
++    b->cache_pos = block + (uint32_t)n_rows;
++    for (int i = 0; i < n_rows; i++) token_vec_push(&s->checkpoint, m->verify_tokens[i]);
++    s->checkpoint_valid = true;
++    s->qwen4_rewound = false;
++    s->mtp_draft_valid = false;
++    memcpy(s->logits, g->qwen35_verify_host + (size_t)(n_rows - 1) * DS4_N_VOCAB,
++           (size_t)DS4_N_VOCAB * sizeof(float));
++    ds4_builtin_mtp_record_commit(m, m->draft_count, n_rows);
++    m->draft_pending = false;
++    m->draft_count = 0;
++    m->draft_computed = 0;
++    return 0;
++#else
++    (void)n_rows;
++    payload_set_err(err, errlen, "built-in MTP is not supported in this build");
++    return 1;
++#endif
++}
++
++int ds4_session_builtin_mtp_metrics(ds4_session *s, uint64_t *committed_blocks,
++                                    uint64_t *drafts_offered, uint64_t *drafts_accepted,
++                                    uint64_t *discarded_tails) {
++    if (!s) return 1;
++    if (committed_blocks) *committed_blocks = s->builtin_mtp.committed_blocks;
++    if (drafts_offered) *drafts_offered = s->builtin_mtp.drafts_offered;
++    if (drafts_accepted) *drafts_accepted = s->builtin_mtp.drafts_accepted;
++    if (discarded_tails) *discarded_tails = s->builtin_mtp.discarded_tails;
++    return 0;
++}
++
++int ds4_session_builtin_mtp_resolved(ds4_session *s, int *mode, int *draft_tokens, float *p_min) {
++    if (!s) return 1;
++    if (mode) *mode = s->builtin_mtp.mode;
++    if (draft_tokens) *draft_tokens = s->builtin_mtp.draft_tokens;
++    if (p_min) *p_min = s->builtin_mtp.p_min;
++    return 0;
++}
++
++int ds4_session_builtin_mtp_verify_stats(ds4_session *s, uint64_t *calls, uint64_t *rows,
++                                         uint64_t *serial_calls, uint32_t *max_rows) {
++    if (!s) return 1;
++#ifdef DS4_HAS_QWEN4_GPU
++    if (calls) *calls = s->qwen4_graph.qwen35_verify_dispatches;
++    if (rows) *rows = s->qwen4_graph.qwen35_verify_dispatch_rows;
++    if (serial_calls) *serial_calls = s->qwen4_graph.qwen35_verify_serial_fallbacks;
++    if (max_rows) *max_rows = s->qwen4_graph.qwen35_verify_dispatch_max_rows;
++#else
++    if (calls) *calls = 0;
++    if (rows) *rows = 0;
++    if (serial_calls) *serial_calls = 0;
++    if (max_rows) *max_rows = 0;
++#endif
++    return 0;
++}
++
+ void ds4_session_spec_stats(ds4_session *s, ds4_spec_stats *out) {
+     if (!out) return;
+     memset(out, 0, sizeof(*out));
+@@ -90406,8 +91205,14 @@ void ds4_session_invalidate(ds4_session *s) {
+     s->checkpoint_valid = false;
+     s->checkpoint.len = 0;
+     s->mtp_draft_valid = false;
++    s->builtin_mtp.verify_open = false;
++    s->builtin_mtp.draft_pending = false;
+ #ifdef DS4_HAS_QWEN4_GPU
+     s->qwen35_verify_open = false;
++    if (s->qwen4_graph_ready && s->qwen4_graph.bmtp) {
++        s->qwen4_graph.bmtp->cache_pos = 0;
++        s->qwen4_graph.bmtp->pending_h_valid = false;
++    }
+ #endif
+     free(s->checkpoint_images);
+     s->checkpoint_images = NULL;
+@@ -90586,7 +91391,14 @@ void ds4_session_rewind(ds4_session *s, int pos) {
+          * kept tokens are replayed on the next eval */
+         ds4_qwen4_gpu_graph *g = &s->qwen4_graph;
+         int logit_row = -1;
+-        if (s->qwen4_verify_logits) {
++        if (s->builtin_mtp.active) {
++            /* The MTP cache and its hidden handoff have no snapshot; reset
++             * both and let the next eval replay the kept transcript, which
++             * catches the cache up from position zero. */
++            qwen4_graph_reset(g);
++            state_ok = true;
++            s->qwen4_rewound = true;
++        } else if (s->qwen4_verify_logits) {
+             if (g->snap_valid && g->snap_pos == (uint32_t)pos && qwen4_graph_state_copy(g, false))
+                 logit_row = 0;
+             else if (g->snap2_valid && g->snap2_pos == (uint32_t)pos && qwen4_graph_state_copy2(g, false))
+diff --git a/ds4.h b/ds4.h
+index 3e929a3c..0dbb0aac 100644
+--- a/ds4.h
++++ b/ds4.h
+@@ -333,7 +333,7 @@ bool ds4_engine_glm_layer_payload_bytes(ds4_engine *e,
+ int ds4_engine_model_id(ds4_engine *e);
+ /* The variant recorded by the Stage 0 fingerprint. Bonsai 2.5 reports
+  * DS4_VARIANT_BONSAI25 while sharing the dense qwen35 session path. */
+-ds4_variant ds4_engine_model_variant(const ds4_engine *e);
++int ds4_engine_model_variant(const ds4_engine *e);
+ /* Whether the loaded chat template exposes reasoning_effort. This is the
+  * capability, not the rendered text: medium is a supported effort whose
+  * template text is empty. */
+@@ -693,6 +693,57 @@ int ds4_engine_dflash_top_k(ds4_engine *e);
+ int ds4_session_dflash_set_features(ds4_session *s, int pos0, int n_rows, const float *features);
+ int ds4_session_dflash_draft_at(ds4_session *s, int pos, int anchor, int n_max, int *draft,
+                                 int *cand, float *scores, char *err, size_t errlen);
++
++/* Bonsai 2.5 built-in MTP (the checkpoint's own NextN head).
++ *
++ * Modes: DS4_BUILTIN_MTP_OFF never drafts but keeps an MTP checkpoint
++ * usable; DS4_BUILTIN_MTP_AUTO resolves to ON only when the backend and the
++ * loaded model expose the head, otherwise to OFF; DS4_BUILTIN_MTP_ON requires
++ * that head and fails clearly without it.
++ *
++ * ds4_session_builtin_mtp_configure takes a draft cap and p-min.  A zero cap
++ * selects the backend default (CUDA 3, Metal 1) and a NaN p-min selects the
++ * backend default (CUDA 0.1, Metal 0.6).  NaN is the only unset sentinel:
++ * finite values must be in [0, 1] and every other non-finite or out-of-range
++ * value is refused.  Mode, cap and p-min are validated before any session,
++ * target or MTP state changes.
++ *
++ * ds4_session_builtin_mtp_draft writes up to n_max greedy NextN drafts after
++ * `anchor`, the host's sampled token at the session position.  It returns the
++ * count, 0..n_max, or -1 with err set.  ds4_session_builtin_mtp_verify
++ * evaluates [anchor, draft...] as one multi-row target pass without advancing
++ * the session; select(row) copies a row's logits into the session logits and
++ * commit(n_rows) publishes 1 + accepted drafts on the same anchor/bonus
++ * contract as the host's speculative loop.  Metrics are separate from the
++ * DFlash counters.  While a built-in MTP verify is open, eval, sync, payload
++ * and snapshot operations, rewind, a mode change and another verify refuse.
++ *
++ * Built-in MTP is currently implemented on CUDA for Bonsai 2.5 only.  Metal
++ * keeps ds4_engine_has_builtin_mtp false until its own implementation lands.
++ */
++#define DS4_BUILTIN_MTP_OFF 0
++#define DS4_BUILTIN_MTP_AUTO 1
++#define DS4_BUILTIN_MTP_ON 2
++bool ds4_engine_has_builtin_mtp(ds4_engine *e);
++int  ds4_engine_builtin_mtp_verify_rows(ds4_engine *e);
++int  ds4_session_builtin_mtp_configure(ds4_session *s, int mode, int draft_tokens, float p_min,
++                                       char *err, size_t errlen);
++int  ds4_session_builtin_mtp_draft(ds4_session *s, int anchor, int n_max, int *draft,
++                                   char *err, size_t errlen);
++int  ds4_session_builtin_mtp_verify(ds4_session *s, int anchor, const int *draft, int n_draft,
++                                    char *err, size_t errlen);
++int  ds4_session_builtin_mtp_verify_select(ds4_session *s, int row);
++int  ds4_session_builtin_mtp_verify_commit(ds4_session *s, int n_rows, char *err, size_t errlen);
++int  ds4_session_builtin_mtp_metrics(ds4_session *s, uint64_t *committed_blocks,
++                                     uint64_t *drafts_offered, uint64_t *drafts_accepted,
++                                     uint64_t *discarded_tails);
++/* Native test/live instrumentation: the resolved configuration, the number
++ * of target verification dispatches, their rows and the serial fallbacks
++ * (always 0 while the built-in path is in use). */
++int  ds4_session_builtin_mtp_resolved(ds4_session *s, int *mode, int *draft_tokens, float *p_min);
++int  ds4_session_builtin_mtp_verify_stats(ds4_session *s, uint64_t *calls, uint64_t *rows,
++                                          uint64_t *serial_calls, uint32_t *max_rows);
++
+ /* TP worker side of a mirrored speculative-verify block: run its half of the
+  * batch verify for KV side effects, then obey the leader's commit frame
+  * (keep, or roll back and replay). flags are the VERIFY frame's
+diff --git a/ds4_gpu.h b/ds4_gpu.h
+index b86e9f24..e103fd3c 100644
+--- a/ds4_gpu.h
++++ b/ds4_gpu.h
+@@ -3599,8 +3599,8 @@ int ds4_gpu_qwen4_gdn_out_tensor(
+         ds4_gpu_tensor *o, const ds4_gpu_tensor *z,
+         const void *model_map, uint64_t model_size, uint64_t weight_offset,
+         uint32_t n_tokens, uint32_t n_head, uint32_t head_dim, float eps);
+-/* Dense qwen35 (Metal only): the gated norm with silu(z), and the attention
+- * prep without the QSA indexer. */
++/* Dense qwen35 (Metal and CUDA): the gated norm with silu(z), and the
++ * attention prep without the QSA indexer. */
+ int ds4_gpu_qwen35_gdn_out_tensor(
+         ds4_gpu_tensor *o, const ds4_gpu_tensor *z,
+         const void *model_map, uint64_t model_size, uint64_t weight_offset,
+@@ -3650,6 +3650,10 @@ int ds4_gpu_qwen35_attn_fa_tensor(
+         const ds4_gpu_tensor *k_cache, const ds4_gpu_tensor *v_cache,
+         uint32_t n_tokens, uint32_t n_head, uint32_t n_head_kv, uint32_t head_dim,
+         uint32_t pos0, float scale);
++/* The active row count of a split-key verify attention.  CUDA's per-row
++ * decode kernel needs no launch hint, so this is a no-op there; Metal selects
++ * its split keys with it. */
++void ds4_gpu_qwen35_set_verify_rows(uint32_t rows);
+ int ds4_gpu_qwen4_ple_gate_tensor(
+         ds4_gpu_tensor *gated, ds4_gpu_tensor *normed, const ds4_gpu_tensor *R,
+         const ds4_gpu_tensor *key, const ds4_gpu_tensor *value,
+@@ -3826,6 +3830,15 @@ int ds4_gpu_bonsai25_transform_rows_tensor(
+         uint32_t sign_offset, uint32_t rows, uint32_t width, uint32_t block,
+         uint32_t perm_hd, uint32_t perm_nk, uint32_t perm_rep, int inverse);
+ 
++/* Bonsai 2.5 built-in MTP staging (CUDA): for each row t, cat[t] =
++ * [enorm(e[t]); hnorm(h[t])] with per-row RMS norms from the mapped
++ * enorm/hnorm weights.  `e` is [rows][width] and `h` is [rows][width]; the
++ * output is [rows][2*width].  Refusals return 0 before launch. */
++int ds4_gpu_bonsai25_mtp_stage_tensor(
++        ds4_gpu_tensor *cat, const ds4_gpu_tensor *e, const ds4_gpu_tensor *h,
++        const void *model_map, uint64_t model_size, uint64_t enorm_offset, uint64_t hnorm_offset,
++        uint32_t rows, uint32_t width, float eps);
++
+ /* Bonsai 2.5 Q2_0 projection over the group-64 Q2_0 rows at weight_offset:
+  * out[t][row] = sum_k w[row][k] * x[t][k], where a block stores an fp16
+  * magnitude and 64 2-bit codes (-1, 0, +1, +2) times it.  `x` holds the
+diff --git a/ds4_qwen35_cuda.cuh b/ds4_qwen35_cuda.cuh
+index 9b1d35d8..acb1bb65 100644
+--- a/ds4_qwen35_cuda.cuh
++++ b/ds4_qwen35_cuda.cuh
+@@ -26,6 +26,64 @@ __global__ void gdn_out(float *o, const float *z, const float *w, float eps,
+         o[base + i] = o[base + i] * r * w[lane * npt + i] * silu(z[base + i]);
+ }
+ 
++/* Verify front's conv: identical arithmetic to qwen4_cuda::conv but the
++ * per-row pre-conv input is saved for the commit and the history is left
++ * untouched.  Rows are causal within the chunk because the loop is in
++ * position order. */
++__global__ void conv_verify(float *x, const float *history, const float *w,
++                            unsigned T, unsigned C, unsigned K, float *saved) {
++    const unsigned c = blockIdx.x * blockDim.x + threadIdx.x;
++    if (c >= C) return;
++    float win[3], taps[4];
++    for (unsigned i = 0; i < K - 1; i++) win[i] = history[(uint64_t)i * C + c];
++    for (unsigned i = 0; i < K; i++) taps[i] = w[c * K + i];
++    for (unsigned t = 0; t < T; t++) {
++        const uint64_t pos = (uint64_t)t * C + c;
++        const float raw = x[pos];
++        float v = taps[K - 1] * raw;
++        for (unsigned i = 0; i < K - 1; i++) v += taps[i] * win[i];
++        for (unsigned i = 0; i + 2 < K; i++) win[i] = win[i + 1];
++        win[K - 2] = raw;
++        saved[pos] = raw;
++        x[pos] = silu(v);
++    }
++}
++
++/* Commit's history half: the last K - 1 rows of [history; saved[0..n-1]]. */
++__global__ void gdn_hist_commit(float *history, const float *saved,
++                                unsigned n, unsigned C, unsigned K) {
++    const unsigned c = blockIdx.x * blockDim.x + threadIdx.x;
++    if (c >= C) return;
++    const unsigned total = (K - 1u) + n;
++    for (unsigned i = 0; i < K - 1; i++) {
++        const unsigned row = total - (K - 1u) + i;
++        history[(uint64_t)i * C + c] = row < K - 1u
++            ? history[(uint64_t)row * C + c]
++            : saved[(uint64_t)(row - (K - 1u)) * C + c];
++    }
++}
++
++/* Bonsai built-in MTP: cat[t] = [enorm(e[t]); hnorm(h[t])], one block per
++ * row, 256 threads, the same block reduction the other norms use. */
++__global__ void mtp_stage_rows(float *cat, const float *e, const float *h,
++                               const float *en, const float *hn,
++                               unsigned T, unsigned E, float eps) {
++    __shared__ float red[32];
++    const unsigned t = blockIdx.x;
++    if (t >= T) return;
++    float ss = 0;
++    for (unsigned i = threadIdx.x; i < E; i += blockDim.x) ss += e[(uint64_t)t * E + i] * e[(uint64_t)t * E + i];
++    const float inv_e = rsqrtf(block_sum(ss, red) / (float)E + eps);
++    for (unsigned i = threadIdx.x; i < E; i += blockDim.x)
++        cat[(uint64_t)t * 2u * E + i] = e[(uint64_t)t * E + i] * inv_e * en[i];
++    __syncthreads();
++    ss = 0;
++    for (unsigned i = threadIdx.x; i < E; i += blockDim.x) ss += h[(uint64_t)t * E + i] * h[(uint64_t)t * E + i];
++    const float inv_h = rsqrtf(block_sum(ss, red) / (float)E + eps);
++    for (unsigned i = threadIdx.x; i < E; i += blockDim.x)
++        cat[(uint64_t)t * 2u * E + E + i] = h[(uint64_t)t * E + i] * inv_h * hn[i];
++}
++
+ } // namespace qwen35_cuda
+ 
+ extern "C" int ds4_gpu_qwen35_gdn_out_tensor(
+@@ -88,3 +146,81 @@ extern "C" int ds4_gpu_qwen35_attn_fa_tensor(
+     return ds4_gpu_qwen4_attn_decode_tensor(out, q, gate, kc, vc, NULL, NULL, NULL,
+                                             T, H, Hkv, D, pos0, false, 0u, scale);
+ }
++
++/* Verify mode on CUDA: the target forward writes no recurrent state or
++ * history.  The front saves each row's pre-conv input for the commit and the
++ * scan runs from the state the verify leaves alone. */
++extern "C" int ds4_gpu_qwen35_gdn_front_verify_tensor(
++        ds4_gpu_tensor *qkv, ds4_gpu_tensor *state, const ds4_gpu_tensor *mixed,
++        ds4_gpu_tensor *ga, ds4_gpu_tensor *gb, ds4_gpu_tensor *saved_rows,
++        const void *map, uint64_t size, uint64_t co,
++        uint64_t ao, uint64_t bo, uint64_t so, uint64_t dto,
++        uint32_t type, uint32_t T, uint32_t Hk, uint32_t Hv, uint32_t D, uint32_t CK, uint32_t K) {
++    using namespace qwen4_cuda;
++    using namespace qwen35_cuda;
++    const uint64_t C = ((uint64_t)2 * Hk + Hv) * D, hb = (uint64_t)(CK - 1) * C * 4;
++    if (!T || !Hk || !Hv || !D || !K || C > UINT_MAX || CK < 2 || CK > 4 ||
++        !tensor(qkv, (uint64_t)T * C * 4) || !tensor(saved_rows, (uint64_t)T * C * 4) ||
++        !tensor(state, hb)) return 0;
++    const char *w = weight(map, size, co, C * CK * 4);
++    if (!w || !ds4_gpu_qwen4_dense_mm_tensor(ga, mixed, map, size, ao, type, T, K, Hv) ||
++              !ds4_gpu_qwen4_dense_mm_tensor(gb, mixed, map, size, bo, type, T, K, Hv)) return 0;
++    conv_verify<<<(C + 255) / 256, 256, 0, cuda_decode_stream()>>>(
++        (float *)qkv->ptr, (const float *)state->ptr, (const float *)w, T, (unsigned)C, CK,
++        (float *)saved_rows->ptr);
++    return launched() &&
++           ds4_gpu_qwen4_gdn_prep_tensor(qkv, ga, gb, map, size, so, dto, T, Hk, Hv, D);
++}
++
++extern "C" int ds4_gpu_qwen35_gdn_scan_verify_tensor(
++        ds4_gpu_tensor *out, ds4_gpu_tensor *state, const ds4_gpu_tensor *qkv,
++        const ds4_gpu_tensor *a, const ds4_gpu_tensor *b,
++        uint32_t T, uint32_t Hk, uint32_t Hv, uint32_t D) {
++    using namespace qwen4_cuda;
++    const uint64_t bytes = (uint64_t)Hv * D * D * 4;
++    if (!T || !Hk || !Hv || Hv % Hk || D < 32 || D > 128 || D % 32 ||
++        !tensor(out, (uint64_t)T * Hv * D * 4) || !tensor(state, bytes) ||
++        !tensor(qkv, (uint64_t)T * (2 * Hk + Hv) * D * 4) ||
++        !tensor(a, (uint64_t)T * Hv * 4) || !tensor(b, (uint64_t)T * Hv * 4)) return 0;
++#define QWEN35_GDN_VERIFY(ROWS, DIM) gdn_scan<ROWS, DIM, false><<<dim3((DIM + 4 * ROWS - 1) / (4 * ROWS), Hv), 128, 0, cuda_decode_stream()>>>( \
++        (float *)out->ptr, (float *)state->ptr, (const float *)qkv->ptr, \
++        (const float *)a->ptr, (const float *)b->ptr, T, Hk, Hv, NULL, 0u, NULL, 0u)
++#define QWEN35_GDN_VERIFY_DIM(DIM) case DIM: QWEN35_GDN_VERIFY(4, DIM); break
++    switch (D) { QWEN35_GDN_VERIFY_DIM(32); QWEN35_GDN_VERIFY_DIM(64); QWEN35_GDN_VERIFY_DIM(96); QWEN35_GDN_VERIFY_DIM(128); }
++#undef QWEN35_GDN_VERIFY_DIM
++#undef QWEN35_GDN_VERIFY
++    return launched();
++}
++
++extern "C" int ds4_gpu_qwen35_gdn_hist_commit_tensor(
++        ds4_gpu_tensor *history, const ds4_gpu_tensor *saved_rows,
++        uint32_t n_rows, uint32_t conv_dim, uint32_t conv_kernel) {
++    using namespace qwen4_cuda;
++    using namespace qwen35_cuda;
++    if (!n_rows || n_rows > 8u || !conv_dim || conv_kernel < 2u || conv_kernel > 4u ||
++        !tensor(history, (uint64_t)(conv_kernel - 1u) * conv_dim * 4) ||
++        !tensor(saved_rows, (uint64_t)n_rows * conv_dim * 4)) return 0;
++    gdn_hist_commit<<<(conv_dim + 255) / 256, 256, 0, cuda_decode_stream()>>>(
++        (float *)history->ptr, (const float *)saved_rows->ptr, n_rows, conv_dim, conv_kernel);
++    return launched();
++}
++
++extern "C" int ds4_gpu_bonsai25_mtp_stage_tensor(
++        ds4_gpu_tensor *cat, const ds4_gpu_tensor *e, const ds4_gpu_tensor *h,
++        const void *map, uint64_t size, uint64_t enorm_offset, uint64_t hnorm_offset,
++        uint32_t rows, uint32_t width, float eps) {
++    using namespace qwen4_cuda;
++    using namespace qwen35_cuda;
++    if (!rows || !width || !(eps > 0.0f && eps < 3.402823466e+38f) ||
++        !tensor(cat, (uint64_t)rows * 2u * width * 4) ||
++        !tensor(e, (uint64_t)rows * width * 4) || !tensor(h, (uint64_t)rows * width * 4)) return 0;
++    const char *en = weight(map, size, enorm_offset, (uint64_t)width * 4);
++    const char *hn = weight(map, size, hnorm_offset, (uint64_t)width * 4);
++    if (!en || !hn) return 0;
++    mtp_stage_rows<<<rows, 256, 0, cuda_decode_stream()>>>(
++        (float *)cat->ptr, (const float *)e->ptr, (const float *)h->ptr,
++        (const float *)en, (const float *)hn, rows, width, eps);
++    return launched();
++}
++
++extern "C" void ds4_gpu_qwen35_set_verify_rows(uint32_t rows) { (void)rows; }
+diff --git a/ds4_qwen4_cuda.cuh b/ds4_qwen4_cuda.cuh
+index 6ebd148c..fc77040c 100644
+--- a/ds4_qwen4_cuda.cuh
++++ b/ds4_qwen4_cuda.cuh
+@@ -1776,7 +1776,7 @@ __global__ void gdn_prep(float *qkv, float *a, float *b, const float *A, const f
+ 
+ /* One warp owns a state row across the whole chunk. In particular, MTP
+  * snapshots contain the state after the requested token, not the final row. */
+-template<unsigned ROWS, unsigned D>
++template<unsigned ROWS, unsigned D, bool WRITE = true>
+ __global__ void gdn_scan(float *out, float *state, const float *qkv,
+                          const float *a, const float *b, unsigned T, unsigned Hk,
+                          unsigned Hv, float *snap, unsigned st,
+@@ -1810,10 +1810,12 @@ __global__ void gdn_scan(float *out, float *state, const float *qkv,
+             if (snap2 && t == st2) for (unsigned i = 0; i < npt; i++) snap2[idx+(uint64_t)r*D+i] = s[r][i];
+         }
+     }
+-    #pragma unroll
+-    for (unsigned r = 0; r < ROWS; r++)
++    if (WRITE) {
+         #pragma unroll
+-        for (unsigned i = 0; i < npt; i++) state[idx+(uint64_t)r*D+i] = s[r][i];
++        for (unsigned r = 0; r < ROWS; r++)
++            #pragma unroll
++            for (unsigned i = 0; i < npt; i++) state[idx+(uint64_t)r*D+i] = s[r][i];
++    }
+ }
+ 
+ __global__ void gdn_out(float *o, const float *z, const float *w, unsigned H, unsigned D, float eps) {
+diff --git a/tests/test_bonsai25_cuda.c b/tests/test_bonsai25_cuda.c
+index d054dd27..77e7bffc 100644
+--- a/tests/test_bonsai25_cuda.c
++++ b/tests/test_bonsai25_cuda.c
+@@ -1074,6 +1074,75 @@ static void check_graph(void) {
+ 
+ /* The GDN value-head permutation the reference folds into ssm_out: the tiled
+  * [hd][n_v] input is read in grouped [hd][rep][nk] order before the signs. */
++
++/* ------------------------------------------------------------------ */
++/* Built-in MTP ops: staging, verify history commit, verify scan        */
++/* ------------------------------------------------------------------ */
++
++static void check_mtp_ops(void) {
++    enum { E = 64, T = 4, C = 8, K = 3, D = 32, Hk = 1, Hv = 2 };
++    q35_arena arena;
++    q35_arena_init(&arena, 16384);
++    float en[E], hn[E], e[T * E], h[T * E];
++    for (unsigned i = 0; i < E; i++) { en[i] = 0.5f + (float)(i % 7u) * 0.125f; hn[i] = 1.0f + (float)(i % 5u) * 0.25f; }
++    fill_random(e, T * E);
++    fill_random(h, T * E);
++    const uint64_t en_off = q35_arena_add(&arena, en, sizeof(en));
++    const uint64_t hn_off = q35_arena_add(&arena, hn, sizeof(hn));
++    q35_arena_bind(&arena);
++    ds4_gpu_tensor *de = q35_upload(e, T * E), *dh = q35_upload(h, T * E);
++    float cat_zero[T * 2u * E];
++    memset(cat_zero, 0, sizeof(cat_zero));
++    ds4_gpu_tensor *dcat = q35_upload(cat_zero, T * 2u * E);
++    q35_require(ds4_gpu_bonsai25_mtp_stage_tensor(dcat, de, dh, arena.base, arena.size, en_off, hn_off,
++                                                  T, E, 1e-6f) != 0, "MTP stage launch");
++    float got[T * 2u * E];
++    double want[T * 2u * E];
++    q35_require(ds4_gpu_tensor_read(dcat, 0, got, sizeof(got)) != 0, "MTP stage read");
++    for (unsigned t = 0; t < T; t++) {
++        double se = 0.0, sh = 0.0;
++        for (unsigned i = 0; i < E; i++) { se += (double)e[t * E + i] * e[t * E + i]; sh += (double)h[t * E + i] * h[t * E + i]; }
++        const double ie = 1.0 / sqrt(se / E + 1e-6), ih = 1.0 / sqrt(sh / E + 1e-6);
++        for (unsigned i = 0; i < E; i++) {
++            want[t * 2u * E + i] = e[t * E + i] * ie * en[i];
++            want[t * 2u * E + E + i] = h[t * E + i] * ih * hn[i];
++        }
++    }
++    q35_check_tensor("MTP stage", dcat, want, T * 2u * E, 1e-5);
++
++    /* The commit's history half: the last K-1 rows of [history; saved]. */
++    float hist[(K - 1) * C], saved[T * C], want_hist[(K - 1) * C];
++    fill_random(hist, (K - 1) * C);
++    fill_random(saved, T * C);
++    for (unsigned i = 0; i < K - 1; i++) {
++        const unsigned row = (K - 1) + T - (K - 1) + i;
++        for (unsigned c = 0; c < C; c++)
++            want_hist[i * C + c] = row < K - 1 ? hist[row * C + c] : saved[(row - (K - 1)) * C + c];
++    }
++    ds4_gpu_tensor *dhist = q35_upload(hist, (K - 1) * C), *dsaved = q35_upload(saved, T * C);
++    q35_require(ds4_gpu_qwen35_gdn_hist_commit_tensor(dhist, dsaved, T, C, K) != 0, "MTP history commit launch");
++    float got_hist[(K - 1) * C];
++    q35_require(ds4_gpu_tensor_read(dhist, 0, got_hist, sizeof(got_hist)) != 0, "MTP history commit read");
++    for (unsigned i = 0; i < (K - 1) * C; i++) q35_require(got_hist[i] == want_hist[i], "MTP history commit");
++
++    /* The verify scan leaves the recurrent state alone. */
++    float state[Hv * D * D], qkv[T * (2 * Hk + Hv) * D], ga[T * Hv], gb[T * Hv];
++    fill_random(state, Hv * D * D);
++    fill_random(qkv, T * (2 * Hk + Hv) * D);
++    for (unsigned i = 0; i < T * Hv; i++) { ga[i] = 0.9f; gb[i] = 0.5f; }
++    ds4_gpu_tensor *dstate = q35_upload(state, Hv * D * D), *dqkv = q35_upload(qkv, T * (2 * Hk + Hv) * D);
++    ds4_gpu_tensor *dga = q35_upload(ga, T * Hv), *dgb = q35_upload(gb, T * Hv);
++    float out_zero[T * Hv * D];
++    memset(out_zero, 0, sizeof(out_zero));
++    ds4_gpu_tensor *dout = q35_upload(out_zero, T * Hv * D);
++    q35_require(ds4_gpu_qwen35_gdn_scan_verify_tensor(dout, dstate, dqkv, dga, dgb, T, Hk, Hv, D) != 0,
++                "MTP verify scan launch");
++    float got_state[Hv * D * D];
++    q35_require(ds4_gpu_tensor_read(dstate, 0, got_state, sizeof(got_state)) != 0, "MTP verify state read");
++    for (unsigned i = 0; i < Hv * D * D; i++) q35_require(got_state[i] == state[i], "MTP verify scan wrote state");
++    q35_arena_free(&arena);
++}
++
+ static void check_gdn_permutation(void) {
+     const uint32_t width = BONSAI_V, block = BONSAI_BLOCK, rows = 2;
+     float *x = q35_alloc((uint64_t)rows * width * sizeof(float));
+@@ -1151,6 +1220,7 @@ int main(void) {
+     check_graph();
+     check_ptq1_0_graph();
+     check_gdn_permutation();
++    check_mtp_ops();
+     q35_cleanup();
+     printf("all Bonsai 2.5 CUDA tests passed\n");
+     return 0;
+diff --git a/tests/test_bonsai25_live.c b/tests/test_bonsai25_live.c
+index 80c94faf..9785b97a 100644
+--- a/tests/test_bonsai25_live.c
++++ b/tests/test_bonsai25_live.c
+@@ -27,9 +27,10 @@
+  * packing: the packing it can open is whatever the model file says, and a
+  * build without that packing's dispatch refuses it before any launch.
+  *
+- * BONSAI25_MTP_MODE must be off or unset.  The built-in MTP head is inert in
+- * this build; a run that asked for auto/on would not be testing what it says,
+- * so it is refused rather than silently ignored. */
++ * BONSAI25_MTP_MODE selects off (ordinary greedy), auto (backend defaults) or
++ * on (the built-in MTP head).  AUTO and ON also accept BONSAI25_MTP_DRAFT_TOKENS
++ * and BONSAI25_MTP_P_MIN; when they are unset the native defaults resolve
++ * (CUDA 3/0.1).  The live consumer profile is explicit 3/0. */
+ #define _POSIX_C_SOURCE 200809L
+ #include "../ds4.h"
+ #include "../ds4_gpu.h"
+@@ -774,8 +775,22 @@ int main(int argc, char **argv) {
+     }
+     if (self_test) return contract_self_test();
+     const char *mtp_mode = getenv("BONSAI25_MTP_MODE");
+-    if (mtp_mode && mtp_mode[0] && strcmp(mtp_mode, "off") != 0) {
+-        die("BONSAI25_MTP_MODE must be off: the built-in MTP head is inert in this build", mtp_mode);
++    if (!mtp_mode || !mtp_mode[0]) mtp_mode = "off";
++    const bool mtp_on = !strcmp(mtp_mode, "on") || !strcmp(mtp_mode, "auto");
++    if (!mtp_on && strcmp(mtp_mode, "off") != 0) {
++        die("BONSAI25_MTP_MODE must be off, auto or on", mtp_mode);
++    }
++    int mtp_draft_tokens = 0;
++    if (getenv("BONSAI25_MTP_DRAFT_TOKENS") && getenv("BONSAI25_MTP_DRAFT_TOKENS")[0]) {
++        mtp_draft_tokens = atoi(getenv("BONSAI25_MTP_DRAFT_TOKENS"));
++        if (mtp_draft_tokens < 0) die("BONSAI25_MTP_DRAFT_TOKENS must be non-negative", NULL);
++    }
++    float mtp_p_min = NAN;
++    if (getenv("BONSAI25_MTP_P_MIN") && getenv("BONSAI25_MTP_P_MIN")[0]) {
++        mtp_p_min = strtof(getenv("BONSAI25_MTP_P_MIN"), NULL);
++        if (!isfinite(mtp_p_min) || mtp_p_min < 0.0f || mtp_p_min > 1.0f) {
++            die("BONSAI25_MTP_P_MIN must be finite and in [0, 1]", getenv("BONSAI25_MTP_P_MIN"));
++        }
+     }
+     const char *model_path = getenv("BONSAI25_MODEL");
+     if (!model_path || !model_path[0]) die("BONSAI25_MODEL is not set", NULL);
+@@ -840,6 +855,26 @@ int main(int argc, char **argv) {
+     ds4_session *session = NULL;
+     if (ds4_session_create(&session, engine, 4096) != 0) die("session create failed", NULL);
+ 
++    char mtp_err[256] = {0};
++    int mtp_resolved_mode = DS4_BUILTIN_MTP_OFF, mtp_resolved_cap = 0;
++    float mtp_resolved_p_min = 0.0f;
++    if (ds4_session_builtin_mtp_configure(session,
++                                          mtp_on ? (strcmp(mtp_mode, "auto") == 0 ? DS4_BUILTIN_MTP_AUTO
++                                                                                  : DS4_BUILTIN_MTP_ON)
++                                                 : DS4_BUILTIN_MTP_OFF,
++                                          mtp_draft_tokens, mtp_p_min, mtp_err, sizeof(mtp_err)) != 0) {
++        die("built-in MTP configure failed", mtp_err);
++    }
++    if (ds4_session_builtin_mtp_resolved(session, &mtp_resolved_mode, &mtp_resolved_cap,
++                                         &mtp_resolved_p_min) != 0) {
++        die("built-in MTP resolved read failed", NULL);
++    }
++    if (mtp_on && mtp_resolved_mode != DS4_BUILTIN_MTP_ON) {
++        die("the MTP checkpoint did not expose its built-in head", NULL);
++    }
++    uint64_t total_offered = 0, total_verify_calls = 0, total_serial_calls = 0, total_verify_rows = 0;
++    uint32_t total_max_rows = 0;
++
+     float *logits = malloc((size_t)vocab * sizeof(float));
+     double *logprobs = malloc((size_t)vocab * sizeof(double));
+     if (!logits || !logprobs) js_die("out of memory");
+@@ -909,14 +944,63 @@ int main(int argc, char **argv) {
+ 
+         int got_tokens[256];
+         int n_got = 0, mismatches = 0;
++        uint64_t offered = 0, verify_calls = 0, serial_calls = 0, verify_rows = 0;
++        uint32_t max_rows = 0;
+         const double t_decode0 = now_ms();
+-        for (int k = 0; k < n_generate && n_got < 256; k++) {
+-            const int next = ds4_session_argmax(session);
+-            if (next < 0 || next >= vocab) die("argmax out of range", name);
+-            got_tokens[n_got++] = next;
+-            if (k + 1 < n_generate) {
+-                err[0] = 0;
+-                if (ds4_session_eval(session, next, err, sizeof(err)) != 0) die("eval failed", err);
++        if (mtp_on) {
++            int anchor = ds4_session_argmax(session);
++            while (n_got < n_generate) {
++                int cap = n_generate - n_got - 1;
++                if (cap > 3) cap = 3;
++                int drafts[8];
++                const int k = ds4_session_builtin_mtp_draft(session, anchor, cap, drafts,
++                                                            err, sizeof(err));
++                if (k < 0) die("built-in MTP draft failed", err);
++                if (ds4_session_builtin_mtp_verify(session, anchor, drafts, k, err, sizeof(err)) != 0) {
++                    die("built-in MTP verify failed", err);
++                }
++                int accepted = 0, next_anchor = -1;
++                for (int row = 0; row <= k; row++) {
++                    if (ds4_session_builtin_mtp_verify_select(session, row) != 0) {
++                        die("built-in MTP verify select failed", name);
++                    }
++                    const int candidate = ds4_session_argmax(session);
++                    if (row < k && candidate == drafts[row]) {
++                        accepted++;
++                        continue;
++                    }
++                    next_anchor = candidate;
++                    break;
++                }
++                if (next_anchor < 0) die("the MTP loop lost its next anchor", name);
++                if (ds4_session_builtin_mtp_verify_commit(session, 1 + accepted, err, sizeof(err)) != 0) {
++                    die("built-in MTP commit failed", err);
++                }
++                if (n_got < n_generate) got_tokens[n_got++] = anchor;
++                for (int j = 0; j < accepted && n_got < n_generate; j++) got_tokens[n_got++] = drafts[j];
++                anchor = next_anchor;
++            }
++            uint64_t blocks = 0, discarded = 0, accepted_total = 0;
++            if (ds4_session_builtin_mtp_metrics(session, &blocks, &offered, &accepted_total,
++                                                &discarded) != 0 ||
++                ds4_session_builtin_mtp_verify_stats(session, &verify_calls, &verify_rows,
++                                                     &serial_calls, &max_rows) != 0) {
++                die("built-in MTP metrics failed", name);
++            }
++            total_offered += offered;
++            total_verify_calls += verify_calls;
++            total_verify_rows += verify_rows;
++            total_serial_calls += serial_calls;
++            if (max_rows > total_max_rows) total_max_rows = max_rows;
++        } else {
++            for (int k = 0; k < n_generate && n_got < 256; k++) {
++                const int next = ds4_session_argmax(session);
++                if (next < 0 || next >= vocab) die("argmax out of range", name);
++                got_tokens[n_got++] = next;
++                if (k + 1 < n_generate) {
++                    err[0] = 0;
++                    if (ds4_session_eval(session, next, err, sizeof(err)) != 0) die("eval failed", err);
++                }
+             }
+         }
+         const double decode_ms = now_ms() - t_decode0;
+@@ -967,23 +1051,36 @@ int main(int argc, char **argv) {
+         printf("],\"reference_token_ids\":[");
+         for (int k = 0; k < want_len; k++) printf("%s%d", k ? "," : "", want_tokens[k]);
+         printf("],\"stock_max_abs_logprob_delta\":%.6f,\"prompt_tokens\":%d,\"prefill_ms\":%.1f,"
+-               "\"decode_ms\":%.1f}\n",
+-               stock_abs, prompt_len, prefill_ms, decode_ms);
++               "\"decode_ms\":%.1f,\"drafts_offered\":%llu,\"verify_calls\":%llu,"
++               "\"verify_rows\":%llu,\"max_rows\":%u,\"serial_calls\":%llu}\n",
++               stock_abs, prompt_len, prefill_ms, decode_ms,
++               (unsigned long long)offered, (unsigned long long)verify_calls,
++               (unsigned long long)verify_rows, max_rows, (unsigned long long)serial_calls);
+         free(tokens.v);
+     }
+ 
+     printf("{\"harness\":\"bonsai25-live\",\"backend\":\"%s\",\"device\":\"%s\",\"packing\":\"%s\","
++           "\"mtp_mode\":\"%s\",\"resolved_draft_tokens\":%d,\"resolved_p_min\":%.6f,"
+            "\"prompts\":%d,\"passed\":%d,"
++           "\"drafts_offered\":%llu,\"verify_calls\":%llu,\"verify_rows\":%llu,"
++           "\"max_rows\":%u,\"serial_calls\":%llu,"
+            "\"worst_abs_logprob_delta\":%.6f,\"worst_rel_logprob_delta\":%.6f,"
+            "\"worst_token_mismatches\":%d,\"truncated\":%s,\"pass\":%s}\n",
+-           backend_name(backend), device[0] ? device : "n/a", packing->name, checked, passed, worst_abs,
++           backend_name(backend), device[0] ? device : "n/a", packing->name,
++           mtp_mode, mtp_resolved_cap, (double)mtp_resolved_p_min, checked, passed,
++           (unsigned long long)total_offered, (unsigned long long)total_verify_calls,
++           (unsigned long long)total_verify_rows, total_max_rows,
++           (unsigned long long)total_serial_calls, worst_abs,
+            worst_rel, worst_mismatch, any_truncated ? "true" : "false",
+-           checked > 0 && passed == checked ? "true" : "false");
++           checked > 0 && passed == checked &&
++           (!mtp_on || (total_offered > 0 && total_max_rows >= 4 && total_serial_calls == 0))
++               ? "true" : "false");
+ 
+     free(logprobs);
+     free(logits);
+     ds4_session_free(session);
+     ds4_engine_close(engine);
+     js_free(ref);
+-    return checked > 0 && passed == checked ? 0 : 1;
++    return checked > 0 && passed == checked &&
++           (!mtp_on || (total_offered > 0 && total_max_rows >= 4 && total_serial_calls == 0)) ? 0 : 1;
+ }
+diff --git a/tests/test_bonsai25_mtp.c b/tests/test_bonsai25_mtp.c
+new file mode 100644
+index 00000000..e99f9b71
+--- /dev/null
++++ b/tests/test_bonsai25_mtp.c
+@@ -0,0 +1,1034 @@
++/* Bonsai 2.5 built-in MTP checks.
++ *
++ * Built two ways from this one source:
++ *   - host:  -DDS4_MTP_HOST_TEST -DDS4_NO_GPU, includes ../ds4.c so the
++ *            resolver, the NextN inventory and the session refusal order are
++ *            reachable without a device or a model file.
++ *   - cuda:  links the real engine and drives a recorded PTQ1_0 MTP
++ *            checkpoint named by BONSAI25_MTP_MODEL.
++ *
++ * The host half pins modes, defaults/sentinels, the inventory and
++ * refusal-before-mutation.  The CUDA half pins rows 2, 4, 5 and 8, the
++ * acceptance bookkeeping, off/on token equality, multi-row instrumentation
++ * and RF3 atomic refusal.  Metal reuses this file once its backend lands. */
++#ifdef DS4_MTP_HOST_TEST
++#include "../ds4.c"
++#else
++#include "../ds4.h"
++#include "../ds4_gpu.h"
++#endif
++
++#include <math.h>
++#include <stdint.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++
++static void fail(const char *what) {
++    fprintf(stderr, "bonsai25 mtp test: %s\n", what);
++    exit(1);
++}
++
++static void expect(bool got, const char *what) {
++    if (!got) fail(what);
++}
++
++#ifdef DS4_MTP_HOST_TEST
++
++/* ---- GGUF metadata fixture ------------------------------------------- */
++
++enum {
++    FIXTURE_CAP = 1u << 18,
++    FIXTURE_MAX_KV = 32,
++    FIXTURE_MAX_TENSORS = 32,
++};
++
++typedef struct {
++    uint8_t *buf;
++    size_t len;
++    ds4_kv kv[FIXTURE_MAX_KV];
++    uint64_t n_kv;
++    ds4_tensor tensors[FIXTURE_MAX_TENSORS];
++    char names[FIXTURE_MAX_TENSORS][96];
++    uint64_t n_tensors;
++    ds4_model model;
++} fixture;
++
++static void fixture_open(fixture *f) {
++    memset(f, 0, sizeof(*f));
++    f->buf = calloc(1, FIXTURE_CAP);
++    if (!f->buf) fail("out of memory for the fixture");
++}
++
++static void fixture_close(fixture *f) {
++    free(f->buf);
++    f->buf = NULL;
++}
++
++static void *fixture_grow(fixture *f, size_t n) {
++    if (f->len + n > FIXTURE_CAP) fail("fixture metadata buffer overflow");
++    void *p = f->buf + f->len;
++    f->len += n;
++    return p;
++}
++
++static void add_u32(fixture *f, const char *key, uint32_t value) {
++    if (f->n_kv >= FIXTURE_MAX_KV) fail("too many fixture metadata entries");
++    ds4_kv *kv = &f->kv[f->n_kv++];
++    kv->key = (ds4_str){key, strlen(key)};
++    kv->type = GGUF_VALUE_UINT32;
++    kv->value_pos = f->len;
++    memcpy(fixture_grow(f, sizeof(value)), &value, sizeof(value));
++}
++
++static void add_tensor_nd(fixture *f, const char *name, uint32_t type, uint32_t ndim,
++                          uint64_t d0, uint64_t d1) {
++    if (f->n_tensors >= FIXTURE_MAX_TENSORS) fail("too many fixture tensors");
++    ds4_tensor *t = &f->tensors[f->n_tensors];
++    char *stored = f->names[f->n_tensors];
++    memset(t, 0, sizeof(*t));
++    snprintf(stored, sizeof(f->names[0]), "%s", name);
++    t->name = (ds4_str){stored, strlen(stored)};
++    t->ndim = ndim;
++    t->dim[0] = d0;
++    if (ndim > 1) t->dim[1] = d1;
++    t->type = type;
++    t->elements = d0 * (ndim > 1 ? d1 : 1u);
++    if (!tensor_nbytes(t->type, t->elements, &t->bytes)) t->bytes = 0;
++    f->n_tensors++;
++}
++
++static void add_tensor(fixture *f, const char *name, uint32_t type, uint64_t d0, uint64_t d1) {
++    add_tensor_nd(f, name, type, 2, d0, d1);
++}
++
++static void add_tensor_1d(fixture *f, const char *name, uint32_t type, uint64_t d0) {
++    add_tensor_nd(f, name, type, 1, d0, 0);
++}
++
++static void fixture_finish(fixture *f) {
++    f->model.map = f->buf;
++    f->model.size = f->len;
++    f->model.kv = f->kv;
++    f->model.n_kv = f->n_kv;
++    f->model.tensors = f->tensors;
++    f->model.n_tensors = f->n_tensors;
++}
++
++static void drop_tensor(fixture *f, const char *name) {
++    for (uint64_t i = 0; i < f->n_tensors; i++) {
++        if (strcmp(f->tensors[i].name.ptr, name) != 0) continue;
++        for (uint64_t j = i + 1; j < f->n_tensors; j++) {
++            f->tensors[j - 1] = f->tensors[j];
++            memcpy(f->names[j - 1], f->names[j], sizeof(f->names[0]));
++            f->tensors[j - 1].name = (ds4_str){f->names[j - 1], strlen(f->names[j - 1])};
++        }
++        f->n_tensors--;
++        f->model.n_tensors = f->n_tensors;
++        return;
++    }
++    fail("fixture tensor to drop is absent");
++}
++
++static void add_mtp_tensors(fixture *f) {
++    static const struct {
++        const char *suffix;
++        uint32_t type;
++        uint64_t d0, d1;
++    } mtp[] = {
++        {"attn_k.weight", DS4_TENSOR_Q4_0, 5120, 1024},
++        {"attn_k_norm.weight", DS4_TENSOR_F32, 256, 0},
++        {"attn_norm.weight", DS4_TENSOR_F32, 5120, 0},
++        {"attn_output.weight", DS4_TENSOR_Q4_0, 6144, 5120},
++        {"attn_q.weight", DS4_TENSOR_Q4_0, 5120, 12288},
++        {"attn_q_norm.weight", DS4_TENSOR_F32, 256, 0},
++        {"attn_v.weight", DS4_TENSOR_Q4_0, 5120, 1024},
++        {"ffn_down.weight", DS4_TENSOR_Q4_0, 17408, 5120},
++        {"ffn_gate.weight", DS4_TENSOR_Q4_0, 5120, 17408},
++        {"ffn_up.weight", DS4_TENSOR_Q4_0, 5120, 17408},
++        {"nextn.eh_proj.weight", DS4_TENSOR_Q4_0, 10240, 5120},
++        {"nextn.enorm.weight", DS4_TENSOR_F32, 5120, 0},
++        {"nextn.hnorm.weight", DS4_TENSOR_F32, 5120, 0},
++        {"nextn.shared_head_norm.weight", DS4_TENSOR_F32, 5120, 0},
++        {"post_attention_norm.weight", DS4_TENSOR_F32, 5120, 0},
++    };
++    for (size_t i = 0; i < sizeof(mtp) / sizeof(mtp[0]); i++) {
++        char name[96];
++        snprintf(name, sizeof(name), "blk.64.%s", mtp[i].suffix);
++        if (mtp[i].d1 == 0) add_tensor_1d(f, name, mtp[i].type, mtp[i].d0);
++        else add_tensor(f, name, mtp[i].type, mtp[i].d0, mtp[i].d1);
++    }
++}
++
++static void set_shape(uint32_t nextn) {
++    g_ds4_shape = DS4_SHAPE_QWEN35;
++    g_ds4_shape.variant = nextn ? DS4_VARIANT_BONSAI25 : DS4_VARIANT_QWEN35;
++    g_ds4_shape.n_layer = 64u + nextn;
++    g_ds4_shape.n_nextn_predict = nextn;
++    g_ds4_shape.n_embd = 5120u;
++    g_ds4_shape.n_ff_dense = 17408u;
++    g_ds4_shape.n_vocab = 248320u;
++    g_ds4_shape.n_head = 24u;
++    g_ds4_shape.n_head_kv = 4u;
++    g_ds4_shape.n_head_dim = 256u;
++    g_ds4_shape.n_value_dim = 256u;
++    g_ds4_shape.n_rot = 64u;
++    g_ds4_shape.n_lin_head_dim = 128u;
++    g_ds4_shape.n_lin_k_head = 16u;
++    g_ds4_shape.n_lin_v_head = 48u;
++    g_ds4_shape.n_lin_conv = 4u;
++    g_ds4_shape.n_full_attn_interval = 4u;
++}
++
++static bool validate_inventory(fixture *f, const char **why) {
++    set_shape(1u);
++    const char *error = NULL;
++    const bool ok = bonsai25_validate_mtp(&f->model, &error);
++    *why = error;
++    return ok;
++}
++
++static void check_inventory(void) {
++    fixture f;
++    fixture_open(&f);
++    add_mtp_tensors(&f);
++    fixture_finish(&f);
++    const char *why = NULL;
++    expect(validate_inventory(&f, &why), "a complete NextN block is accepted");
++
++    fixture missing;
++    fixture_open(&missing);
++    add_mtp_tensors(&missing);
++    fixture_finish(&missing);
++    drop_tensor(&missing, "blk.64.nextn.hnorm.weight");
++    expect(!validate_inventory(&missing, &why), "a missing NextN tensor is refused");
++    expect(why && strstr(why, "missing") != NULL, "the missing NextN refusal names the cause");
++    fixture_close(&missing);
++
++    fixture wrong;
++    fixture_open(&wrong);
++    add_mtp_tensors(&wrong);
++    fixture_finish(&wrong);
++    /* A NextN projection with the wrong second dimension. */
++    for (uint64_t i = 0; i < wrong.n_tensors; i++) {
++        if (strcmp(wrong.tensors[i].name.ptr, "blk.64.nextn.eh_proj.weight") == 0) {
++            wrong.tensors[i].dim[0] = 5120u;
++        }
++    }
++    expect(!validate_inventory(&wrong, &why), "a wrong NextN layout is refused");
++    expect(why && strstr(why, "layout") != NULL, "the wrong-layout refusal names the cause");
++    fixture_close(&wrong);
++
++    fixture mapped;
++    fixture_open(&mapped);
++    add_mtp_tensors(&mapped);
++    add_tensor(&mapped, "blk.64.nextn.shared_head_head.weight", DS4_TENSOR_Q4_0, 5120, 248320);
++    fixture_finish(&mapped);
++    expect(!validate_inventory(&mapped, &why), "a NextN draft head mapping is refused");
++    expect(why && strstr(why, "mapping") != NULL, "the mapping refusal names the cause");
++    fixture_close(&mapped);
++
++    fixture_close(&f);
++}
++
++/* ---- defaults, resolution and session refusal order ------------------ */
++
++static void check_defaults(void) {
++    int draft = -1;
++    float p_min = -1.0f;
++    ds4_builtin_mtp_defaults(DS4_BACKEND_CUDA, &draft, &p_min);
++    expect(draft == 3 && p_min == 0.1f, "CUDA AUTO defaults are 3 and 0.1");
++    ds4_builtin_mtp_defaults(DS4_BACKEND_METAL, &draft, &p_min);
++    expect(draft == 1 && p_min == 0.6f, "Metal AUTO defaults are 1 and 0.6");
++}
++
++static void resolve_case(int mode, int draft, float p_min, bool has, int backend,
++                         bool want_ok, int want_mode, int want_draft, float want_pmin) {
++    int out_mode = -1, out_draft = -1;
++    float out_pmin = -1.0f;
++    const char *error = NULL;
++    const bool ok = ds4_builtin_mtp_resolve(mode, draft, p_min, has, backend, &out_mode,
++                                            &out_draft, &out_pmin, &error);
++    expect(ok == want_ok, "the resolver returns the expected status");
++    if (!want_ok) {
++        expect(error && error[0], "a refused resolution carries a reason");
++        return;
++    }
++    expect(out_mode == want_mode, "the resolved mode is pinned");
++    expect(out_draft == want_draft, "the resolved draft cap is pinned");
++    expect(out_pmin == want_pmin, "the resolved p-min is pinned");
++}
++
++static void check_resolve(void) {
++    set_shape(1u);
++    resolve_case(DS4_BUILTIN_MTP_OFF, 0, NAN, true, DS4_BACKEND_CUDA, true,
++                 DS4_BUILTIN_MTP_OFF, 3, 0.1f);
++    resolve_case(DS4_BUILTIN_MTP_AUTO, 0, NAN, true, DS4_BACKEND_CUDA, true,
++                 DS4_BUILTIN_MTP_ON, 3, 0.1f);
++    resolve_case(DS4_BUILTIN_MTP_AUTO, 0, NAN, false, DS4_BACKEND_CUDA, true,
++                 DS4_BUILTIN_MTP_OFF, 3, 0.1f);
++    resolve_case(DS4_BUILTIN_MTP_ON, 0, NAN, false, DS4_BACKEND_CUDA, false, 0, 0, 0);
++    resolve_case(DS4_BUILTIN_MTP_OFF, 0, NAN, true, DS4_BACKEND_METAL, true,
++                 DS4_BUILTIN_MTP_OFF, 1, 0.6f);
++    resolve_case(DS4_BUILTIN_MTP_AUTO, 0, NAN, false, DS4_BACKEND_METAL, true,
++                 DS4_BUILTIN_MTP_OFF, 1, 0.6f);
++    resolve_case(DS4_BUILTIN_MTP_ON, 7, 0.0f, true, DS4_BACKEND_CUDA, true,
++                 DS4_BUILTIN_MTP_ON, 7, 0.0f);
++    resolve_case(DS4_BUILTIN_MTP_ON, 1, 1.0f, true, DS4_BACKEND_CUDA, true,
++                 DS4_BUILTIN_MTP_ON, 1, 1.0f);
++    /* Invalid modes, caps and p-min must fail before any state change. */
++    resolve_case(3, 0, NAN, true, DS4_BACKEND_CUDA, false, 0, 0, 0);
++    resolve_case(-1, 0, NAN, true, DS4_BACKEND_CUDA, false, 0, 0, 0);
++    resolve_case(DS4_BUILTIN_MTP_ON, -1, NAN, true, DS4_BACKEND_CUDA, false, 0, 0, 0);
++    resolve_case(DS4_BUILTIN_MTP_ON, 8, NAN, true, DS4_BACKEND_CUDA, false, 0, 0, 0);
++    resolve_case(DS4_BUILTIN_MTP_ON, 0, -0.1f, true, DS4_BACKEND_CUDA, false, 0, 0, 0);
++    resolve_case(DS4_BUILTIN_MTP_ON, 0, 1.1f, true, DS4_BACKEND_CUDA, false, 0, 0, 0);
++    resolve_case(DS4_BUILTIN_MTP_ON, 0, INFINITY, true, DS4_BACKEND_CUDA, false, 0, 0, 0);
++    resolve_case(DS4_BUILTIN_MTP_ON, 0, -INFINITY, true, DS4_BACKEND_CUDA, false, 0, 0, 0);
++}
++
++static void check_capability(void) {
++    set_shape(1u);
++    ds4_engine engine;
++    memset(&engine, 0, sizeof(engine));
++    engine.backend = DS4_BACKEND_CUDA;
++    expect(ds4_engine_has_builtin_mtp(&engine), "CUDA Bonsai exposes the built-in head");
++    expect(ds4_engine_builtin_mtp_verify_rows(&engine) == 8, "CUDA verify takes 8 rows");
++    engine.backend = DS4_BACKEND_CPU;
++    expect(!ds4_engine_has_builtin_mtp(&engine), "CPU does not expose the built-in head");
++    expect(ds4_engine_builtin_mtp_verify_rows(&engine) == 0, "CPU has no verify rows");
++    engine.backend = DS4_BACKEND_METAL;
++    expect(!ds4_engine_has_builtin_mtp(&engine),
++           "Metal stays pending and does not expose the built-in head");
++    expect(ds4_engine_builtin_mtp_verify_rows(&engine) == 0, "Metal has no verify rows yet");
++
++    g_ds4_shape = DS4_SHAPE_QWEN35;
++    g_ds4_shape.n_nextn_predict = 1u;
++    g_ds4_shape.n_layer = 65u;
++    engine.backend = DS4_BACKEND_CUDA;
++    expect(!ds4_engine_has_builtin_mtp(&engine),
++           "a plain Qwen3.5 NextN checkpoint is not a Bonsai built-in head");
++
++    engine.backend = DS4_BACKEND_CUDA;
++    set_shape(0u);
++    expect(!ds4_engine_has_builtin_mtp(&engine),
++           "Bonsai without a NextN block has no built-in head");
++}
++
++static void check_session_order(void) {
++    set_shape(1u);
++    ds4_engine engine;
++    ds4_session session;
++    memset(&engine, 0, sizeof(engine));
++    memset(&session, 0, sizeof(session));
++    engine.backend = DS4_BACKEND_CUDA;
++    session.engine = &engine;
++    char err[256] = {0};
++
++    int draft[8];
++    expect(ds4_session_builtin_mtp_draft(&session, 1, 3, draft, err, sizeof(err)) == -1,
++           "drafting before configuring is refused");
++    expect(strstr(err, "not enabled") != NULL, "the pre-configuration refusal names the mode");
++
++    err[0] = 0;
++    expect(ds4_session_builtin_mtp_configure(&session, DS4_BUILTIN_MTP_ON, 0, NAN, err, sizeof(err)) == 0,
++           "ON configures on a capable CUDA Bonsai session");
++    int mode = -1, cap = -1;
++    float pmin = NAN;
++    expect(ds4_session_builtin_mtp_resolved(&session, &mode, &cap, &pmin) == 0, "resolved config is readable");
++    expect(mode == DS4_BUILTIN_MTP_ON && cap == 3 && pmin == 0.1f,
++           "ON resolves the CUDA defaults when asked for zero/NaN");
++
++    err[0] = 0;
++    expect(ds4_session_builtin_mtp_draft(&session, 1, 3, draft, err, sizeof(err)) == -1,
++           "drafting without a synchronized checkpoint is refused");
++    expect(strstr(err, "checkpoint") != NULL, "the refusal names the checkpoint");
++
++    session.checkpoint_valid = true;
++    err[0] = 0;
++    expect(ds4_session_builtin_mtp_draft(&session, 1, 3, draft, err, sizeof(err)) == -1,
++           "drafting without a ready graph is refused");
++    expect(strstr(err, "not ready") != NULL, "the refusal names the graph");
++
++    const uint64_t blocks_before = session.builtin_mtp.committed_blocks;
++    const int cap_before = session.builtin_mtp.draft_tokens;
++    err[0] = 0;
++    expect(ds4_session_builtin_mtp_configure(&session, 9, 0, NAN, err, sizeof(err)) != 0,
++           "an unknown mode is refused");
++    expect(session.builtin_mtp.committed_blocks == blocks_before &&
++           session.builtin_mtp.draft_tokens == cap_before,
++           "a refused mode leaves the MTP configuration untouched");
++    err[0] = 0;
++    expect(ds4_session_builtin_mtp_configure(&session, DS4_BUILTIN_MTP_ON, 0, -0.5f, err, sizeof(err)) != 0,
++           "a negative p-min is refused");
++    expect(session.builtin_mtp.draft_tokens == cap_before,
++           "a refused p-min leaves the MTP configuration untouched");
++
++    /* Refusal order: an open verify wins over a missing checkpoint. */
++    session.builtin_mtp.verify_open = true;
++    session.checkpoint_valid = false;
++    err[0] = 0;
++    expect(ds4_session_builtin_mtp_configure(&session, DS4_BUILTIN_MTP_OFF, 0, NAN, err, sizeof(err)) != 0,
++           "a mode change during an open MTP verify is refused");
++    expect(strstr(err, "verify") != NULL, "the refusal names the open verify");
++    session.builtin_mtp.verify_open = false;
++
++    /* OFF on a capable checkpoint keeps the head available but never drafts. */
++    expect(ds4_session_builtin_mtp_configure(&session, DS4_BUILTIN_MTP_OFF, 0, NAN, err, sizeof(err)) == 0,
++           "OFF configures on an MTP checkpoint");
++    expect(ds4_session_builtin_mtp_resolved(&session, &mode, &cap, &pmin) == 0, "OFF config is readable");
++    expect(mode == DS4_BUILTIN_MTP_OFF && cap == 3 && pmin == 0.1f, "OFF keeps the resolved defaults");
++    err[0] = 0;
++    expect(ds4_session_builtin_mtp_draft(&session, 1, 3, draft, err, sizeof(err)) == -1,
++           "OFF never drafts");
++    expect(strstr(err, "off") != NULL, "the OFF refusal names the mode");
++
++    /* A plain Qwen3.5 checkpoint: AUTO resolves off, ON fails, OFF succeeds. */
++    g_ds4_shape = DS4_SHAPE_QWEN35;
++    g_ds4_shape.n_nextn_predict = 0u;
++    g_ds4_shape.n_layer = 64u;
++    session.checkpoint_valid = false;
++    expect(ds4_session_builtin_mtp_configure(&session, DS4_BUILTIN_MTP_AUTO, 0, NAN, err, sizeof(err)) == 0,
++           "AUTO falls back off on a plain checkpoint");
++    expect(ds4_session_builtin_mtp_resolved(&session, &mode, &cap, &pmin) == 0, "plain AUTO config is readable");
++    expect(mode == DS4_BUILTIN_MTP_OFF && cap == 3 && pmin == 0.1f,
++           "plain AUTO keeps the backend defaults but resolves off");
++    err[0] = 0;
++    expect(ds4_session_builtin_mtp_configure(&session, DS4_BUILTIN_MTP_ON, 0, NAN, err, sizeof(err)) != 0,
++           "ON fails clearly on a plain checkpoint");
++    expect(strstr(err, "does not have") != NULL, "the ON/plain refusal names the missing head");
++    expect(ds4_session_builtin_mtp_configure(&session, DS4_BUILTIN_MTP_OFF, 0, NAN, err, sizeof(err)) == 0,
++           "OFF succeeds on a plain checkpoint");
++}
++
++static void check_bookkeeping(void) {
++    ds4_builtin_mtp state;
++    memset(&state, 0, sizeof(state));
++    const int checkpoints[][2] = {
++        {3, 4},  /* full: 3 drafts, 1 + 3 rows */
++        {3, 3},  /* partial: 2 accepted */
++        {3, 1},  /* zero: anchor only */
++        {0, 1},  /* no drafts offered */
++    };
++    const uint64_t want_blocks[] = {1, 2, 3, 4};
++    const uint64_t want_offered[] = {3, 6, 9, 9};
++    const uint64_t want_accepted[] = {3, 5, 5, 5};
++    const uint64_t want_discarded[] = {0, 1, 4, 4};
++    for (size_t i = 0; i < sizeof(checkpoints) / sizeof(checkpoints[0]); i++) {
++        ds4_builtin_mtp_record_commit(&state, checkpoints[i][0], checkpoints[i][1]);
++        if (state.committed_blocks != want_blocks[i] ||
++            state.drafts_offered != want_offered[i] ||
++            state.drafts_accepted != want_accepted[i] ||
++            state.discarded_tails != want_discarded[i]) {
++            fail("the full/partial/zero acceptance counters are pinned");
++        }
++    }
++}
++
++int main(void) {
++    check_defaults();
++    check_resolve();
++    check_inventory();
++    check_capability();
++    check_session_order();
++    check_bookkeeping();
++    printf("all Bonsai 2.5 built-in MTP host tests passed\n");
++    return 0;
++}
++
++#else /* CUDA device tests */
++
++static void read_prompt(const int **tokens, int *n) {
++    static const int fixed[] = {
++        760, 1156, 6587, 728, 310, 9559, 440, 6681,
++        328, 3793, 3158, 1061, 369, 264, 4145, 1622,
++    };
++    *tokens = fixed;
++    *n = (int)(sizeof(fixed) / sizeof(fixed[0]));
++}
++
++static ds4_tokens make_tokens(const int *ids, int n) {
++    ds4_tokens tokens = {0};
++    for (int i = 0; i < n; i++) ds4_tokens_push(&tokens, ids[i]);
++    return tokens;
++}
++
++static ds4_engine *open_engine(const char *path) {
++    ds4_engine_options opt = {
++        .model_path = path,
++        .backend = DS4_BACKEND_CUDA,
++        .n_threads = 4,
++        .context_size = 4096,
++    };
++    ds4_engine *engine = NULL;
++    if (ds4_engine_open(&engine, &opt) != 0) fail("engine open failed");
++    return engine;
++}
++
++static ds4_session *open_session(ds4_engine *engine) {
++    ds4_session *session = NULL;
++    if (ds4_session_create(&session, engine, 4096) != 0) fail("session create failed");
++    return session;
++}
++
++/* Off-mode control: greedy ordinary decode. */
++static int serial_decode(ds4_engine *engine, const int *prompt, int prompt_len, int n, int *out) {
++    ds4_session *session = open_session(engine);
++    ds4_tokens tokens = make_tokens(prompt, prompt_len);
++    char err[256] = {0};
++    if (ds4_session_sync(session, &tokens, err, sizeof(err)) != 0) fail(err);
++    int got = 0;
++    while (got < n) {
++        const int next = ds4_session_argmax(session);
++        if (next < 0) fail("serial argmax failed");
++        out[got++] = next;
++        if (got < n && ds4_session_eval(session, next, err, sizeof(err)) != 0) fail(err);
++    }
++    free(tokens.v);
++    ds4_session_free(session);
++    return got;
++}
++
++typedef struct {
++    uint64_t blocks, offered, accepted, discarded;
++    uint64_t calls, rows, serial_calls;
++    uint32_t max_rows;
++    int mismatches;
++    int full, partial, zero;
++} mtp_run;
++
++static int mtp_decode(ds4_engine *engine, const int *prompt, int prompt_len, int n, int *out,
++                      int cap, mtp_run *run) {
++    memset(run, 0, sizeof(*run));
++    ds4_session *session = open_session(engine);
++    char err[256] = {0};
++    if (ds4_session_builtin_mtp_configure(session, DS4_BUILTIN_MTP_ON, cap, 0.0f, err, sizeof(err)) != 0) {
++        fail(err);
++    }
++    ds4_tokens tokens = make_tokens(prompt, prompt_len);
++    if (ds4_session_sync(session, &tokens, err, sizeof(err)) != 0) fail(err);
++    int got = 0;
++    int anchor = ds4_session_argmax(session);
++    while (got < n) {
++        int drafts[8];
++        const int k = ds4_session_builtin_mtp_draft(session, anchor, cap, drafts, err, sizeof(err));
++        if (k < 0) fail(err);
++        if (ds4_session_builtin_mtp_verify(session, anchor, drafts, k, err, sizeof(err)) != 0) fail(err);
++        int accepted = 0, next_anchor = -1;
++        for (int row = 0; row <= k; row++) {
++            if (ds4_session_builtin_mtp_verify_select(session, row) != 0) fail("verify select failed");
++            const int candidate = ds4_session_argmax(session);
++            if (candidate < 0) fail("verify argmax failed");
++            if (row < k && candidate == drafts[row]) {
++                accepted++;
++                continue;
++            }
++            next_anchor = candidate;
++            break;
++        }
++        if (next_anchor < 0) fail("the speculative loop lost its next anchor");
++        if (ds4_session_builtin_mtp_verify_commit(session, 1 + accepted, err, sizeof(err)) != 0) fail(err);
++        if (k == 0) {
++            run->zero++;
++        } else if (accepted == k) {
++            run->full++;
++        } else if (accepted == 0) {
++            run->zero++;
++        } else {
++            run->partial++;
++        }
++        if (accepted < k) run->mismatches++;
++        if (got < n) out[got++] = anchor;
++        for (int i = 0; i < accepted && got < n; i++) out[got++] = drafts[i];
++        anchor = next_anchor;
++    }
++    if (ds4_session_builtin_mtp_metrics(session, &run->blocks, &run->offered,
++                                        &run->accepted, &run->discarded) != 0) {
++        fail("metrics failed");
++    }
++    if (ds4_session_builtin_mtp_verify_stats(session, &run->calls, &run->rows,
++                                             &run->serial_calls, &run->max_rows) != 0) {
++        fail("verify stats failed");
++    }
++    free(tokens.v);
++    ds4_session_free(session);
++    return got;
++}
++
++static void check_auto_defaults(ds4_engine *engine) {
++    ds4_session *session = open_session(engine);
++    char err[256] = {0};
++    if (ds4_session_builtin_mtp_configure(session, DS4_BUILTIN_MTP_AUTO, 0, NAN, err, sizeof(err)) != 0) {
++        fail(err);
++    }
++    int mode = -1, cap = -1;
++    float pmin = NAN;
++    if (ds4_session_builtin_mtp_resolved(session, &mode, &cap, &pmin) != 0) fail("resolved config failed");
++    if (mode != DS4_BUILTIN_MTP_ON || cap != 3 || pmin != 0.1f) {
++        fail("unmodified CUDA AUTO must resolve 3/0.1");
++    }
++    printf("{\"check\":\"cuda-auto-defaults\",\"has_builtin_mtp\":true,\"mode\":%d,"
++           "\"draft_tokens\":%d,\"p_min\":%.3f}\n", mode, cap, (double)pmin);
++    ds4_session_free(session);
++}
++
++static void check_rows(ds4_engine *engine) {
++    const int *prompt;
++    int prompt_len;
++    read_prompt(&prompt, &prompt_len);
++    ds4_session *session = open_session(engine);
++    char err[256] = {0};
++    if (ds4_session_builtin_mtp_configure(session, DS4_BUILTIN_MTP_ON, 7, 0.0f, err, sizeof(err)) != 0) {
++        fail(err);
++    }
++    ds4_tokens tokens = make_tokens(prompt, prompt_len);
++    if (ds4_session_sync(session, &tokens, err, sizeof(err)) != 0) fail(err);
++    static const int wants[] = {1, 3, 4, 7};
++    for (size_t i = 0; i < sizeof(wants) / sizeof(wants[0]); i++) {
++        uint64_t calls0 = 0, rows0 = 0, serial0 = 0;
++        uint32_t max0 = 0;
++        if (ds4_session_builtin_mtp_verify_stats(session, &calls0, &rows0, &serial0, &max0) != 0) {
++            fail("verify stats failed");
++        }
++        const int anchor = ds4_session_argmax(session);
++        int drafts[8];
++        const int k = ds4_session_builtin_mtp_draft(session, anchor, wants[i], drafts, err, sizeof(err));
++        if (k != wants[i]) fail("a draft cap below seven is honoured");
++        if (ds4_session_builtin_mtp_verify(session, anchor, drafts, k, err, sizeof(err)) != 0) fail(err);
++        uint64_t calls = 0, rows = 0, serial = 0;
++        uint32_t max_rows = 0;
++        if (ds4_session_builtin_mtp_verify_stats(session, &calls, &rows, &serial, &max_rows) != 0) {
++            fail("verify stats failed");
++        }
++        const int want_rows = wants[i] + 1;
++        if (calls != calls0 + 1 || rows != rows0 + (uint64_t)want_rows ||
++            serial != serial0 || max_rows < (uint32_t)want_rows) {
++            fail("one multi-row target verification carries the actual row count");
++        }
++        int accepted = 0, next_anchor = -1;
++        for (int row = 0; row <= k; row++) {
++            if (ds4_session_builtin_mtp_verify_select(session, row) != 0) fail("verify select failed");
++            const int candidate = ds4_session_argmax(session);
++            if (row < k && candidate == drafts[row]) {
++                accepted++;
++                continue;
++            }
++            next_anchor = candidate;
++            break;
++        }
++        if (next_anchor < 0) fail("the row test lost its next anchor");
++        if (ds4_session_builtin_mtp_verify_commit(session, 1 + accepted, err, sizeof(err)) != 0) fail(err);
++        printf("{\"check\":\"verify-rows\",\"drafts\":%d,\"rows\":%d,\"accepted\":%d}\n",
++               k, want_rows, accepted);
++    }
++    uint64_t calls = 0, rows = 0, serial = 0;
++    uint32_t max_rows = 0;
++    if (ds4_session_builtin_mtp_verify_stats(session, &calls, &rows, &serial, &max_rows) != 0) {
++        fail("verify stats failed");
++    }
++    if (serial != 0) fail("the built-in path must never fall back to serial verification");
++    free(tokens.v);
++    ds4_session_free(session);
++}
++
++static void check_serial_detection(ds4_engine *engine) {
++    const int *prompt;
++    int prompt_len;
++    read_prompt(&prompt, &prompt_len);
++    ds4_session *session = open_session(engine);
++    char err[256] = {0};
++    if (ds4_session_builtin_mtp_configure(session, DS4_BUILTIN_MTP_ON, 3, 0.0f, err, sizeof(err)) != 0) {
++        fail(err);
++    }
++    ds4_tokens tokens = make_tokens(prompt, prompt_len);
++    if (ds4_session_sync(session, &tokens, err, sizeof(err)) != 0) fail(err);
++    setenv("DS4_BONSAI25_MTP_SERIAL_VERIFY", "1", 1);
++    const int anchor = ds4_session_argmax(session);
++    int drafts[8];
++    const int k = ds4_session_builtin_mtp_draft(session, anchor, 3, drafts, err, sizeof(err));
++    if (k != 3) fail("three drafts are offered for the serial-detection hook");
++    if (ds4_session_builtin_mtp_verify(session, anchor, drafts, k, err, sizeof(err)) != 0) fail(err);
++    unsetenv("DS4_BONSAI25_MTP_SERIAL_VERIFY");
++    uint64_t calls = 0, rows = 0, serial = 0;
++    uint32_t max_rows = 0;
++    if (ds4_session_builtin_mtp_verify_stats(session, &calls, &rows, &serial, &max_rows) != 0) {
++        fail("verify stats failed");
++    }
++    if (calls != 0 || rows != 0 || serial != (uint64_t)k + 1u) {
++        fail("a row-wise path must increment the lifetime serial counter at the graph dispatch boundary");
++    }
++    if (serial == 0) fail("the engagement assertion must reject a serial-only verification");
++    printf("{\"check\":\"serial-detection\",\"dispatches\":%llu,\"serial_rows\":%llu,\"max_rows\":%u}\n",
++           (unsigned long long)calls, (unsigned long long)serial, max_rows);
++    free(tokens.v);
++    ds4_session_free(session);
++}
++
++static void check_mismatch_replacement(ds4_engine *engine) {
++    const int *prompt;
++    int prompt_len;
++    read_prompt(&prompt, &prompt_len);
++    ds4_session *session = open_session(engine);
++    char err[256] = {0};
++    if (ds4_session_builtin_mtp_configure(session, DS4_BUILTIN_MTP_ON, 3, 0.0f, err, sizeof(err)) != 0) {
++        fail(err);
++    }
++    ds4_tokens tokens = make_tokens(prompt, prompt_len);
++    if (ds4_session_sync(session, &tokens, err, sizeof(err)) != 0) fail(err);
++    const int anchor = ds4_session_argmax(session);
++    int drafts[8];
++    const int k = ds4_session_builtin_mtp_draft(session, anchor, 3, drafts, err, sizeof(err));
++    if (k != 3) fail("three drafts are offered");
++    /* Force the first row to disagree with the proposal. */
++    drafts[0] = (drafts[0] + 1) % ds4_engine_vocab_size(engine);
++    if (ds4_session_builtin_mtp_verify(session, anchor, drafts, k, err, sizeof(err)) != 0) fail(err);
++    if (ds4_session_builtin_mtp_verify_select(session, 0) != 0) fail("verify select failed");
++    const int replacement = ds4_session_argmax(session);
++    if (replacement == drafts[0]) fail("the forced mismatch was not observed");
++    if (ds4_session_builtin_mtp_verify_commit(session, 1, err, sizeof(err)) != 0) fail(err);
++    uint64_t blocks = 0, offered = 0, accepted = 0, discarded = 0;
++    if (ds4_session_builtin_mtp_metrics(session, &blocks, &offered, &accepted, &discarded) != 0) {
++        fail("metrics failed");
++    }
++    if (blocks != 1 || offered != 3 || accepted != 0 || discarded != 3) {
++        fail("a zero-acceptance block keeps the anchor and discards the tail");
++    }
++    printf("{\"check\":\"mismatch-replacement\",\"replacement\":%d,\"accepted\":0,\"discarded\":3}\n",
++           replacement);
++    free(tokens.v);
++    ds4_session_free(session);
++}
++
++/* One built-in speculative block, appending the anchor and accepted drafts
++ * (at most `room`) and leaving `anchor` at the next unverified token. */
++static void mtp_step(ds4_session *session, int cap, int *anchor, int *out, int *got, int room,
++                     char *err) {
++    int drafts[8];
++    const int k = ds4_session_builtin_mtp_draft(session, *anchor, cap, drafts, err, 256);
++    if (k < 0) fail(err);
++    if (ds4_session_builtin_mtp_verify(session, *anchor, drafts, k, err, 256) != 0) fail(err);
++    int accepted = 0, next_anchor = -1;
++    for (int row = 0; row <= k; row++) {
++        if (ds4_session_builtin_mtp_verify_select(session, row) != 0) fail("verify select failed");
++        const int candidate = ds4_session_argmax(session);
++        if (row < k && candidate == drafts[row]) {
++            accepted++;
++            continue;
++        }
++        next_anchor = candidate;
++        break;
++    }
++    if (next_anchor < 0) fail("the speculative loop lost its next anchor");
++    if (ds4_session_builtin_mtp_verify_commit(session, 1 + accepted, err, 256) != 0) fail(err);
++    if (*got < room) out[(*got)++] = *anchor;
++    for (int i = 0; i < accepted && *got < room; i++) out[(*got)++] = drafts[i];
++    *anchor = next_anchor;
++}
++
++static void check_rf3(ds4_engine *engine) {
++    const int *prompt;
++    int prompt_len;
++    read_prompt(&prompt, &prompt_len);
++    int control[8], first[8], cont[8], redo[8];
++    mtp_run control_run;
++    mtp_decode(engine, prompt, prompt_len, 8, control, 3, &control_run);
++
++    ds4_session *session = open_session(engine);
++    char err[256] = {0};
++    if (ds4_session_builtin_mtp_configure(session, DS4_BUILTIN_MTP_ON, 3, 0.0f, err, sizeof(err)) != 0) {
++        fail(err);
++    }
++    ds4_tokens tokens = make_tokens(prompt, prompt_len);
++    if (ds4_session_sync(session, &tokens, err, sizeof(err)) != 0) fail(err);
++    int anchor = ds4_session_argmax(session), got = 0;
++    while (got < 2) mtp_step(session, 3, &anchor, first, &got, 8, err);
++
++    ds4_session_snapshot snapshot = {0};
++    if (ds4_session_save_snapshot(session, &snapshot, err, sizeof(err)) != 0) fail(err);
++    int cont_got = 0;
++    while (cont_got < 2) mtp_step(session, 3, &anchor, cont, &cont_got, 8, err);
++
++    if (ds4_session_load_snapshot(session, &snapshot, err, sizeof(err)) != 0) fail(err);
++    ds4_session_snapshot_free(&snapshot);
++    anchor = ds4_session_argmax(session);
++    int redo_got = 0;
++    while (redo_got < 2) mtp_step(session, 3, &anchor, redo, &redo_got, 8, err);
++
++    for (int i = 0; i < got; i++)
++        if (first[i] != control[i]) fail("the MTP snapshot prefix changed generation");
++    for (int i = 0; i < cont_got; i++)
++        if (redo[i] != cont[i] || redo[i] != control[got + i])
++            fail("an MTP snapshot round trip changed generation");
++    printf("{\"check\":\"rf3-snapshot-round-trip\",\"tokens_equal\":true,\"blocks\":%llu}\n",
++           (unsigned long long)control_run.blocks);
++    free(tokens.v);
++    ds4_session_free(session);
++}
++
++static void expect_refused(int rc, const char *what, const char *err, const char *needle) {
++    if (rc == 0) {
++        fprintf(stderr, "bonsai25 mtp test: %s was not refused\n", what);
++        exit(1);
++    }
++    if (needle && !strstr(err, needle)) {
++        fprintf(stderr, "bonsai25 mtp test: %s refused without naming %s: %s\n", what, needle, err);
++        exit(1);
++    }
++}
++
++/* RF3: every public state operation refuses an open built-in verify before
++ * mutation or I/O.  The open block must still commit exactly as the
++ * uninterrupted control does, which proves the refusals did not clear or
++ * advance the verifier state. */
++static void check_open_verify_refusals(ds4_engine *engine) {
++    const int *prompt;
++    int prompt_len;
++    read_prompt(&prompt, &prompt_len);
++    int control[8];
++    mtp_run control_run;
++    mtp_decode(engine, prompt, prompt_len, 8, control, 3, &control_run);
++
++    ds4_session *session = open_session(engine);
++    char err[256] = {0};
++    if (ds4_session_builtin_mtp_configure(session, DS4_BUILTIN_MTP_ON, 3, 0.0f, err, sizeof(err)) != 0) {
++        fail(err);
++    }
++    ds4_tokens tokens = make_tokens(prompt, prompt_len);
++    if (ds4_session_sync(session, &tokens, err, sizeof(err)) != 0) fail(err);
++    ds4_session_snapshot before = {0};
++    if (ds4_session_save_snapshot(session, &before, err, sizeof(err)) != 0) fail(err);
++    const uint64_t bytes_before = ds4_session_payload_bytes(session);
++    if (bytes_before == 0) fail("the refusal control needs a valid checkpoint");
++
++    int anchor = ds4_session_argmax(session);
++    int drafts[8];
++    const int k = ds4_session_builtin_mtp_draft(session, anchor, 3, drafts, err, sizeof(err));
++    if (k != 3) fail("three drafts are offered for the open-verify control");
++    if (ds4_session_builtin_mtp_verify(session, anchor, drafts, k, err, sizeof(err)) != 0) fail(err);
++
++    err[0] = 0;
++    expect_refused(ds4_session_eval(session, anchor, err, sizeof(err)), "eval during an open verify", err,
++                   "built-in MTP verify");
++    err[0] = 0;
++    ds4_tokens again = make_tokens(prompt, prompt_len);
++    expect_refused(ds4_session_sync(session, &again, err, sizeof(err)), "sync during an open verify", err,
++                   "built-in MTP verify");
++    free(again.v);
++
++    ds4_session_rewind(session, 0);
++    if (ds4_session_payload_bytes(session) != bytes_before) fail("rewind changed state during an open verify");
++
++    ds4_session_payload_file staged = {0};
++    err[0] = 0;
++    expect_refused(ds4_session_stage_payload(session, &staged, err, sizeof(err)),
++                   "payload staging during an open verify", err, "built-in MTP verify");
++    if (staged.path) fail("a refused payload staging left a staged file");
++    FILE *fp = tmpfile();
++    if (!fp) fail("tmpfile failed");
++    err[0] = 0;
++    expect_refused(ds4_session_save_payload(session, fp, err, sizeof(err)),
++                   "payload save during an open verify", err, "built-in MTP verify");
++    err[0] = 0;
++    expect_refused(ds4_session_load_payload(session, fp, bytes_before, err, sizeof(err)),
++                   "payload load during an open verify", err, "built-in MTP verify");
++    fclose(fp);
++
++    ds4_session_snapshot during = {0};
++    err[0] = 0;
++    expect_refused(ds4_session_save_snapshot(session, &during, err, sizeof(err)),
++                   "snapshot save during an open verify", err, "built-in MTP verify");
++    ds4_session_snapshot_free(&during);
++    err[0] = 0;
++    expect_refused(ds4_session_load_snapshot(session, &before, err, sizeof(err)),
++                   "snapshot load during an open verify", err, "built-in MTP verify");
++    if (ds4_session_payload_bytes(session) != bytes_before) {
++        fail("state changed while operations were refused");
++    }
++
++    int accepted = 0, next_anchor = -1;
++    for (int row = 0; row <= k; row++) {
++        if (ds4_session_builtin_mtp_verify_select(session, row) != 0) fail("verify select failed");
++        const int candidate = ds4_session_argmax(session);
++        if (row < k && candidate == drafts[row]) {
++            accepted++;
++            continue;
++        }
++        next_anchor = candidate;
++        break;
++    }
++    if (next_anchor < 0) fail("the refusal control lost its next anchor");
++    if (ds4_session_builtin_mtp_verify_commit(session, 1 + accepted, err, sizeof(err)) != 0) {
++        fail("the open verify did not survive the refusals");
++    }
++    int got[8];
++    int n_got = 0;
++    got[n_got++] = anchor;
++    for (int i = 0; i < accepted && n_got < 8; i++) got[n_got++] = drafts[i];
++    anchor = next_anchor;
++    while (n_got < 8) mtp_step(session, 3, &anchor, got, &n_got, 8, err);
++    for (int i = 0; i < 8; i++) {
++        if (got[i] != control[i]) fail("refused operations changed continued generation");
++    }
++    printf("{\"check\":\"open-verify-refusals\",\"refused\":8,\"tokens_equal\":true}\n");
++    ds4_session_snapshot_free(&before);
++    free(tokens.v);
++    ds4_session_free(session);
++}
++
++/* A bounded real-model profile for compute-sanitizer: one prefill, one
++ * four-row verify, a snapshot round trip, a mismatch/zero-acceptance block,
++ * one two-row verify and the open-verify refusal guard.  The full gate stays
++ * the default; this only keeps memcheck's launch overhead tractable. */
++static void check_sanitizer(ds4_engine *engine) {
++    const int *prompt;
++    int prompt_len;
++    read_prompt(&prompt, &prompt_len);
++    ds4_session *session = open_session(engine);
++    char err[256] = {0};
++    if (ds4_session_builtin_mtp_configure(session, DS4_BUILTIN_MTP_ON, 3, 0.0f, err, sizeof(err)) != 0) {
++        fail(err);
++    }
++    ds4_tokens tokens = make_tokens(prompt, prompt_len);
++    if (ds4_session_sync(session, &tokens, err, sizeof(err)) != 0) fail(err);
++    int anchor = ds4_session_argmax(session);
++    int first[4], second[4], redo[4];
++    int n_first = 0, n_second = 0, n_redo = 0;
++    mtp_step(session, 3, &anchor, first, &n_first, 4, err);
++
++    ds4_session_snapshot snap = {0};
++    if (ds4_session_save_snapshot(session, &snap, err, sizeof(err)) != 0) fail(err);
++    mtp_step(session, 3, &anchor, second, &n_second, 4, err);
++    if (ds4_session_load_snapshot(session, &snap, err, sizeof(err)) != 0) fail(err);
++    ds4_session_snapshot_free(&snap);
++    anchor = ds4_session_argmax(session);
++    mtp_step(session, 3, &anchor, redo, &n_redo, 4, err);
++    for (int i = 0; i < n_second; i++)
++        if (redo[i] != second[i]) fail("the sanitizer snapshot round trip changed generation");
++
++    int drafts[8];
++    const int k = ds4_session_builtin_mtp_draft(session, anchor, 3, drafts, err, sizeof(err));
++    if (k != 3) fail("the sanitizer profile offers three drafts");
++    drafts[0] = (drafts[0] + 1) % ds4_engine_vocab_size(engine);
++    if (ds4_session_builtin_mtp_verify(session, anchor, drafts, k, err, sizeof(err)) != 0) fail(err);
++    ds4_session_snapshot during = {0};
++    err[0] = 0;
++    expect_refused(ds4_session_save_snapshot(session, &during, err, sizeof(err)),
++                   "sanitizer snapshot save during an open verify", err, "built-in MTP verify");
++    ds4_session_snapshot_free(&during);
++    err[0] = 0;
++    expect_refused(ds4_session_eval(session, anchor, err, sizeof(err)),
++                   "sanitizer eval during an open verify", err, "built-in MTP verify");
++    if (ds4_session_builtin_mtp_verify_select(session, 0) != 0) fail("sanitizer verify select failed");
++    const int replacement = ds4_session_argmax(session);
++    if (replacement == drafts[0]) fail("the sanitizer mismatch was not observed");
++    if (ds4_session_builtin_mtp_verify_commit(session, 1, err, sizeof(err)) != 0) fail(err);
++    anchor = replacement;
++
++    const int k2 = ds4_session_builtin_mtp_draft(session, anchor, 1, drafts, err, sizeof(err));
++    if (k2 != 1) fail("the sanitizer profile offers one draft for a two-row verify");
++    if (ds4_session_builtin_mtp_verify(session, anchor, drafts, k2, err, sizeof(err)) != 0) fail(err);
++    int accepted = 0, next_anchor = -1;
++    for (int row = 0; row <= k2; row++) {
++        if (ds4_session_builtin_mtp_verify_select(session, row) != 0) fail("sanitizer verify select failed");
++        const int candidate = ds4_session_argmax(session);
++        if (row < k2 && candidate == drafts[row]) {
++            accepted++;
++            continue;
++        }
++        next_anchor = candidate;
++        break;
++    }
++    if (next_anchor < 0) fail("the sanitizer two-row verify lost its next anchor");
++    if (ds4_session_builtin_mtp_verify_commit(session, 1 + accepted, err, sizeof(err)) != 0) fail(err);
++    printf("{\"check\":\"sanitizer-profile\",\"tokens_equal\":true,\"rows\":4}\n");
++    free(tokens.v);
++    ds4_session_free(session);
++}
++
++static void check_plain(const char *path) {
++    ds4_engine *engine = open_engine(path);
++    if (ds4_engine_has_builtin_mtp(engine)) fail("a plain checkpoint must not expose the built-in head");
++    if (ds4_engine_builtin_mtp_verify_rows(engine) != 0) fail("a plain checkpoint has no verify rows");
++    ds4_session *session = open_session(engine);
++    char err[256] = {0};
++    if (ds4_session_builtin_mtp_configure(session, DS4_BUILTIN_MTP_AUTO, 0, NAN, err, sizeof(err)) != 0) {
++        fail(err);
++    }
++    int mode = -1, cap = 0;
++    float pmin = 0.0f;
++    if (ds4_session_builtin_mtp_resolved(session, &mode, &cap, &pmin) != 0) fail("resolved config failed");
++    if (mode != DS4_BUILTIN_MTP_OFF || cap != 3 || pmin != 0.1f) fail("plain AUTO must resolve off at 3/0.1");
++    err[0] = 0;
++    if (ds4_session_builtin_mtp_configure(session, DS4_BUILTIN_MTP_ON, 0, NAN, err, sizeof(err)) == 0) {
++        fail("ON must fail on a plain checkpoint");
++    }
++    const int *prompt;
++    int prompt_len;
++    read_prompt(&prompt, &prompt_len);
++    int control[2];
++    serial_decode(engine, prompt, prompt_len, 2, control);
++    ds4_tokens tokens = make_tokens(prompt, prompt_len);
++    if (ds4_session_sync(session, &tokens, err, sizeof(err)) != 0) fail(err);
++    for (int i = 0; i < 2; i++) {
++        if (ds4_session_argmax(session) != control[i]) fail("plain decoding is unchanged");
++        if (i == 0 && ds4_session_eval(session, control[i], err, sizeof(err)) != 0) fail(err);
++    }
++    printf("{\"check\":\"rf4-plain\",\"mode\":%d,\"draft_tokens\":%d,\"p_min\":%.3f,\"tokens_equal\":true}\n",
++           mode, cap, (double)pmin);
++    free(tokens.v);
++    ds4_session_free(session);
++    ds4_engine_close(engine);
++}
++
++int main(int argc, char **argv) {
++    const char *model = getenv("BONSAI25_MTP_MODEL");
++    if (!model || !model[0]) fail("BONSAI25_MTP_MODEL is not set");
++    ds4_engine *engine = open_engine(model);
++    if (ds4_engine_model_variant(engine) != DS4_VARIANT_BONSAI25) fail("the model is not Bonsai 2.5");
++    if (!ds4_engine_has_builtin_mtp(engine)) fail("the MTP checkpoint does not expose the built-in head");
++    if (ds4_engine_builtin_mtp_verify_rows(engine) != 8) fail("CUDA verify rows must be 8");
++    check_auto_defaults(engine);
++    if (getenv("BONSAI25_MTP_SANITIZER")) {
++        check_sanitizer(engine);
++        ds4_engine_close(engine);
++        printf("all Bonsai 2.5 built-in MTP sanitizer-profile tests passed\n");
++        return 0;
++    }
++    check_rows(engine);
++    check_serial_detection(engine);
++    check_mismatch_replacement(engine);
++
++    const int *prompt;
++    int prompt_len;
++    read_prompt(&prompt, &prompt_len);
++    int serial[12], spec[12];
++    mtp_run run;
++    serial_decode(engine, prompt, prompt_len, 12, serial);
++    mtp_decode(engine, prompt, prompt_len, 12, spec, 3, &run);
++    for (int i = 0; i < 12; i++) if (serial[i] != spec[i]) fail("off/on tokens differ at temperature zero");
++    if (run.offered == 0 || run.blocks == 0 || run.calls == 0 || run.max_rows < 4) {
++        fail("drafting and multi-row verification must engage");
++    }
++    if (run.serial_calls != 0) fail("the built-in path must reject serial-only verification");
++    if (run.full == 0 || run.partial == 0 || run.zero == 0) {
++        fail("off/on must exercise full, partial and zero acceptance");
++    }
++    if (run.mismatches == 0) fail("off/on must exercise a mismatch");
++    printf("{\"check\":\"off-on\",\"tokens_equal\":true,\"committed_blocks\":%llu,\"drafts_offered\":%llu,"
++           "\"drafts_accepted\":%llu,\"discarded_tails\":%llu,\"verify_calls\":%llu,\"verify_rows\":%llu,"
++           "\"serial_calls\":%llu,\"max_rows\":%u,\"full\":%d,\"partial\":%d,\"zero\":%d}\n",
++           (unsigned long long)run.blocks, (unsigned long long)run.offered,
++           (unsigned long long)run.accepted, (unsigned long long)run.discarded,
++           (unsigned long long)run.calls, (unsigned long long)run.rows,
++           (unsigned long long)run.serial_calls, run.max_rows, run.full, run.partial, run.zero);
++    check_rf3(engine);
++    check_open_verify_refusals(engine);
++    ds4_engine_close(engine);
++
++    const char *plain = argc > 1 ? argv[1] : getenv("BONSAI25_PLAIN_MODEL");
++    if (plain && plain[0]) check_plain(plain);
++    printf("all Bonsai 2.5 built-in MTP CUDA tests passed\n");
++    return 0;
++}
++
++#endif
