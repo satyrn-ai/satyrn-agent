@@ -1,9 +1,29 @@
-From 922699dac036697ff40a1b745866476111dc256c Mon Sep 17 00:00:00 2001
+From e8d0b1cb5770c7a3982d347e12aa988819819b9e Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Roch=C3=A9=20Compaan?= <roche@upfrontsoftware.co.za>
 Date: Thu, 3 Dec 2026 21:05:59 +0200
 Subject: [PATCH 25/25] fix(ds4): rebuild built-in MTP after checkpoint
  reactivation
 
+Built-in MTP could not be re-enabled once a checkpoint had been
+synchronized: ds4_session_builtin_mtp_configure refused with "built-in MTP
+must be configured before the prompt is synchronized", so a session that
+turned MTP off and on again, or forked with it off, lost drafting for good.
+
+Re-enablement at a synchronized checkpoint now replays the committed
+transcript into a fresh MTP cache instead of refusing.  The rebuild frees a
+partly built cache and invalidates the session when the replay fails, so a
+failed rebuild never publishes a half caught-up state.
+
+Add a compute-capability binding so a caller can verify the device the
+backend actually opened (86 for the consumer sm_86 gate) instead of trusting
+the requested device name.  Metal reports no CUDA identity.
+
+Extend the native regression with off/on at a synchronized prompt, off/on
+after plain generation, and a checkpoint rebuild under the sanitizer.
+
+Upstream: not offered, fork only
+Retire-when: upstream supports Bonsai 2.5 built-in MTP
+Carried-commits: none (authored here)
 ---
  ds4.c                     |  60 ++++++++++-
  ds4.h                     |   3 +
