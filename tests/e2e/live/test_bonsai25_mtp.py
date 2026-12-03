@@ -344,8 +344,10 @@ def test_bonsai_live_mtp_query_update_new_switch_fork_and_round_trips(
 
         async def prompt(text: str, expected: type[DecodeStep] = MTPStep) -> tuple[int, ...]:
             assert isinstance(wrapper.decode_step, expected)
+            start = len(messages)
             await harness.tui.dispatch(text)
-            assert not any(item.startswith("error:") for item in messages), messages
+            feedback = messages[start:]
+            assert not any(item.startswith("error:") for item in feedback), feedback
             assert _assistant_tokens(harness.runtime.model.session)
             return _last_assistant_tokens(harness.runtime.model.session)
 
