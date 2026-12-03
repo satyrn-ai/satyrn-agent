@@ -291,6 +291,13 @@ def test_device_compute_capability_reports_the_opened_backend_device() -> None:
     other.close()
 
 
+def test_device_compute_capability_is_none_before_the_session_exists() -> None:
+    native = bonsai_native(backend="cuda")
+    wrapper = satyrn_agent.open("scenario.gguf", config=SatyrnConfig(), native=native)
+
+    assert wrapper.device_compute_capability is None
+
+
 def test_bonsai_explicit_mtp_on_with_partial_bindings_is_rejected() -> None:
     native = bonsai_native()
     native.absent.add("ds4_session_builtin_mtp_metrics")

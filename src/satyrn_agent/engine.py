@@ -124,9 +124,9 @@ class SatyrnEngine:
     @property
     def device_compute_capability(self) -> int | None:
         """The opened CUDA device's capability as major * 10 + minor, if known."""
-        if self._closed:
+        if self._closed or self._session is None:
             return None
-        session = cast("Session", self._session)
+        session = self._session
         return session.on_worker(lambda handles: self._native.device_compute_capability(handles.engine)).result()
 
     @property

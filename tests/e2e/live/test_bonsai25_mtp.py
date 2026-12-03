@@ -150,15 +150,18 @@ def _assert_native_identity(wrapper: satyrn_agent.SatyrnEngine, settings: Bonsai
     assert wrapper.mtp_native_metrics is not None
     assert settings.target["architecture"] == "bonsai25"
     policy = wrapper.controller.state.mtp_policy
-    expected_p_min = {
-        "metal-demo-default": 0.6,
-        "cuda-consumer-rtx4090": 0.0,
-        "cuda-datacenter-blackwell": 0.1,
+    # The demo defaults differ per backend, and the consumer CUDA profile is an
+    # explicit p-min override of the CUDA demo default rather than the default.
+    expected = {
+        "metal-demo-default": (1, 0.6),
+        "cuda-datacenter-blackwell": (3, 0.1),
+        "cuda-consumer-rtx4090": (3, 0.0),
     }.get(settings.profile)
-    if expected_p_min is not None:
+    if expected is not None:
+        draft_tokens, p_min = expected
         assert policy.mode is MTPMode.ON
-        assert policy.draft_tokens == 3
-        assert policy.p_min == pytest.approx(expected_p_min)
+        assert policy.draft_tokens == draft_tokens
+        assert policy.p_min == pytest.approx(p_min)
     if settings.backend == "cuda":
         assert wrapper.device_compute_capability == 86
     print(
