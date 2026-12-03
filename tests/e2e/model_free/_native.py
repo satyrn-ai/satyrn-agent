@@ -28,6 +28,7 @@ _OPERATIONS = (
     "model_family",
     "has_builtin_mtp",
     "has_reasoning_effort",
+    "device_compute_capability",
     "mtp_verify_rows",
     "configure_mtp",
     "mtp_draft",
@@ -81,6 +82,7 @@ class ScenarioFakeNative(FakeNative):
                 "ds4_engine_sampling_defaults": self._sampling_defaults,
                 "ds4_engine_model_variant": self._model_variant,
                 "ds4_engine_has_reasoning_effort": self._has_reasoning_effort,
+                "ds4_engine_device_compute_capability": self._device_compute_capability,
                 "ds4_engine_has_builtin_mtp": self._has_builtin_mtp,
                 "ds4_engine_builtin_mtp_verify_rows": self._mtp_verify_rows,
                 "ds4_session_builtin_mtp_configure": self._configure_mtp,
@@ -232,6 +234,14 @@ class ScenarioFakeNative(FakeNative):
             if call is not None and "value" in call
             else bool(self.config.get("has_reasoning_effort", False))
         )
+
+    def _device_compute_capability(self, raw: int) -> int:
+        call = self._response("device_compute_capability")
+        if call is not None and (message := call.get("error")) is not None:
+            raise DFlashError("ds4_engine_device_compute_capability", message)
+        value = int(call["value"]) if call is not None and "value" in call else (86 if self.backend == "cuda" else -1)
+        self.call_log.append({"op": "device_compute_capability", "value": value})
+        return value
 
     def _has_builtin_mtp(self, raw: int) -> bool:
         call = self._response("has_builtin_mtp")

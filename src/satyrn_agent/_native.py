@@ -169,6 +169,14 @@ class CtypesDFlashNative:
             raise MTPError("ds4_engine_builtin_mtp_verify_rows", f"negative row count {rows}")
         return rows
 
+    def device_compute_capability(self, engine_raw: int) -> int | None:
+        try:
+            function = self._bind("ds4_engine_device_compute_capability")
+        except MissingBinding:
+            return None
+        value = int(function(engine_raw))
+        return value if value >= 0 else None
+
     def mtp_configure(self, session_raw: int, mode: int, draft_tokens: int, p_min: float) -> None:
         error = C.create_string_buffer(_ERROR_BYTES)
         status = self._bind("ds4_session_builtin_mtp_configure")(

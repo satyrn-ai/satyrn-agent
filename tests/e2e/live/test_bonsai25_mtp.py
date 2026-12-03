@@ -149,13 +149,24 @@ def _assert_native_identity(wrapper: satyrn_agent.SatyrnEngine, settings: Bonsai
     assert wrapper._engine.native.backend == settings.backend
     assert wrapper.mtp_native_metrics is not None
     assert settings.target["architecture"] == "bonsai25"
+    policy = wrapper.controller.state.mtp_policy
     expected_p_min = {
         "metal-demo-default": 0.6,
         "cuda-consumer-rtx4090": 0.0,
         "cuda-datacenter-blackwell": 0.1,
     }.get(settings.profile)
     if expected_p_min is not None:
-        assert wrapper.controller.state.mtp_policy.p_min == pytest.approx(expected_p_min)
+        assert policy.mode is MTPMode.ON
+        assert policy.draft_tokens == 3
+        assert policy.p_min == pytest.approx(expected_p_min)
+    if settings.backend == "cuda":
+        assert wrapper.device_compute_capability == 86
+    print(
+        f'{{"check":"native-identity","backend":"{settings.backend}",'
+        f'"profile":"{settings.profile}","device_capability":{wrapper.device_compute_capability},'
+        f'"draft_tokens":{policy.draft_tokens},"p_min":{policy.p_min}}}',
+        flush=True,
+    )
 
 
 def _run_prompt(session: Any, prompt: str, *, max_tokens: int, tools: tuple[ToolDefinition, ...] = ()) -> Any:
@@ -359,10 +370,16 @@ def test_bonsai_live_mtp_query_update_new_switch_fork_and_round_trips(
             assert (await command("/mtp auto")).startswith("mtp: auto/on")
             assert isinstance(controller.state.step, MTPStep)
 
-            await prompt("Reply with exactly: OK")
+            lifecycle_prompt = _case("multi-turn")["prompt"]
+            before = wrapper.mtp_native_metrics
+            assert before is not None
+            await prompt(lifecycle_prompt)
+            after = wrapper.mtp_native_metrics
+            assert after is not None
+            assert after.drafts_offered > before.drafts_offered
             saved = await harness.runtime.save()
             assert saved.session_id
-            control = await prompt("Reply with exactly: OK")
+            control = await prompt(lifecycle_prompt)
 
             await command("/mtp off")
             await harness.runtime.fork()
@@ -381,7 +398,11 @@ def test_bonsai_live_mtp_query_update_new_switch_fork_and_round_trips(
             assert "does not support DFlash" in refusal
             assert controller.state.mtp_requested is MTPMode.AUTO
             assert isinstance(controller.state.step, MTPStep)
-            assert await prompt("Reply with exactly: OK") == control
+            assert await prompt(lifecycle_prompt) == control
+            final = wrapper.mtp_native_metrics
+            assert final is not None
+            assert final.drafts_offered > before.drafts_offered
+            assert final.drafts_accepted > before.drafts_accepted
 
         asyncio.run(scenario())
 

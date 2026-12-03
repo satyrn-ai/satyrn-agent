@@ -668,21 +668,36 @@ the next sync and draft to keep working. It fails before the fix
 (`the MTP cache did not survive a short continuation sync`) and passes after
 it.
 
-The complete default-context live file then passed with `8.45 GiB free` at
+Patch 0025 `fix(ds4): rebuild built-in MTP after checkpoint reactivation`
+removes the remaining state-integrity refusal: after `OFF`, the next explicit
+`ON` at a synchronized checkpoint allocates a fresh MTP cache and replays the
+committed transcript through the ordinary sync path. This includes ordinary
+generation performed while MTP was off. A replay failure drops the fresh cache,
+invalidates the session and leaves MTP off rather than publishing a partly
+initialized state. The native regression now covers `OFF -> ON` immediately
+after a prompt and after plain generation; both require three drafts, nonzero
+accepted drafts and bounded-continuation token equality. The agent gate records
+the resolved `cuda-consumer-rtx4090` policy as explicit `3/0`, requires positive
+offered/accepted deltas and asserts the native device capability is `86`.
+
+The complete default-context live file then passed with `8.98 GiB free` at
 engine startup on the same RTX 3060: `6 passed`, including ordinary text, xhigh thinking, medium
-reasoning effort, native tools, multi-turn, RF3 supported-state round-trips,
-open-verify refusals and unchanged continued generation. The test helper was
-also corrected to inspect only feedback produced by the current dispatch; it
-had been re-reading the earlier expected `/dflash on` refusal. This is a test
-harness fix, not a tolerance change.
+reasoning effort, native tools, multi-turn, the `/dflash on` atomic refusal and
+unchanged continued generation. The live helper was also corrected to inspect
+only feedback produced by the current dispatch; it had been re-reading the
+earlier expected `/dflash on` refusal. This is a test harness fix, not a
+tolerance change. Native payload/snapshot RF3 round-trips and open-verify
+refusals belong to `test_bonsai25_mtp_cuda`, not the Python six-test file; the
+Python matrix does not call payload/snapshot APIs while a verify is open.
 
 The consumer native live harness passed `5/5` with explicit `3/0`, `320`
 drafts offered, `114` verify calls over `434` rows, `max_rows=4`,
 `serial_calls=0`, worst absolute log-probability delta `0.048434` and relative
 delta `0.034661`, and zero token mismatches. Compute Sanitizer `2025.2.1.0
 (build 35969825)` memcheck with `--leak-check=no` reported `ERROR SUMMARY: 0
-errors` on both `tests/test_bonsai25_cuda` and the real-model
-`tests/test_bonsai25_mtp_cuda` sanitizer profile. `test-qwen35-host`,
+errors` on both `tests/test_bonsai25_cuda` and the
+`tests/test_bonsai25_mtp_cuda` sanitizer profile, which also exercises a
+checkpoint MTP rebuild (`reactivated_drafts=3`). `test-qwen35-host`,
 `test-qwen35-oracle`, `test-qwen35-cuda-quant`, `test-qwen35-cuda-recurrent`
 and `test-qwen35-cuda-attention` also exited zero.
 

@@ -48,6 +48,11 @@ BINDINGS: tuple[Binding, ...] = (
         "bool ds4_engine_has_reasoning_effort(ds4_engine *e)",
         required=False,
     ),
+    Binding(
+        "ds4_engine_device_compute_capability",
+        "int ds4_engine_device_compute_capability(ds4_engine *e)",
+        required=False,
+    ),
     # Task 7 built-in MTP ABI. These stay separate from the DFlash bindings so
     # an older Qwen library still resolves DFlash normally.
     Binding(
