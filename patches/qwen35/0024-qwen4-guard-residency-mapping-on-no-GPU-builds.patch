@@ -1,0 +1,37 @@
+From 68ecbfa5d576510a079d1afea53965f6fde2b1a5 Mon Sep 17 00:00:00 2001
+From: Koudai Aono <koxudaxi@gmail.com>
+Date: Fri, 4 Dec 2026 18:07:23 +0900
+Subject: [PATCH 24/24] qwen4: guard residency mapping on no-GPU builds
+
+Return success without mapping when DS4_NO_GPU is set so host-only n-gram tests keep compiling while embedded-table residency handling remains active on Metal.
+
+Upstream: not offered, fork only
+Retire-when: embedded Qwen n-gram tables are excluded from Metal residency upstream
+Carried-commits: none (authored here)
+---
+ ds4.c | 5 +++++
+ 1 file changed, 5 insertions(+)
+
+diff --git a/ds4.c b/ds4.c
+index aefe302f..423ea198 100644
+--- a/ds4.c
++++ b/ds4.c
+@@ -73916,6 +73916,10 @@ static bool qwen4_model_map_spans(const ds4_engine *e, ds4_model_map_span_vec *s
+ }
+ 
+ static bool qwen4_set_model_map(const ds4_engine *e) {
++#ifdef DS4_NO_GPU
++    (void)e;
++    return true;
++#else
+     ds4_model_map_span_vec spans;
+     if (!qwen4_model_map_spans(e, &spans)) return ds4_gpu_set_model_map(e->model.map, e->model.size);
+     uint64_t *offsets = xmalloc((size_t)spans.len * sizeof(offsets[0]));
+@@ -73930,6 +73934,7 @@ static bool qwen4_set_model_map(const ds4_engine *e) {
+     free(sizes);
+     free(spans.v);
+     return ok;
++#endif
+ }
+ 
+ static int ds4_engine_open_internal(ds4_engine **out,

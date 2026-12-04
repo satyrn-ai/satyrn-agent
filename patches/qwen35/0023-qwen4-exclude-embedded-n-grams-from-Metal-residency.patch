@@ -1,7 +1,7 @@
 From 5dc50b0a06d0213a5faed11584ad2272a3248357 Mon Sep 17 00:00:00 2001
 From: Koudai Aono <koxudaxi@gmail.com>
 Date: Fri, 4 Dec 2026 17:34:10 +0900
-Subject: [PATCH 23/23] qwen4: exclude embedded n-grams from Metal residency
+Subject: [PATCH 23/24] qwen4: exclude embedded n-grams from Metal residency
 
 Build Metal model maps from weighted tensor spans for embedded n-gram tables. The trailing BF16 layout keeps its contiguous map, while stock Q5_0 tables stay accessible through CPU pread without joining Metal views or the residency set. This avoids requesting the full 33.54 GiB GGUF on a 36 GB host.
 
