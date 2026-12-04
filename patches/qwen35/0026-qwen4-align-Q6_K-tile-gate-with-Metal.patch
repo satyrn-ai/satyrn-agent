@@ -1,14 +1,11 @@
-From ba59b2f3599538f442c53571c7b438191749ab0a Mon Sep 17 00:00:00 2001
+From a3a503ec18793379200455359c4c70be8d8c1589 Mon Sep 17 00:00:00 2001
 From: Koudai Aono <koxudaxi@gmail.com>
 Date: Fri, 4 Dec 2026 21:42:28 +0900
-Subject: [PATCH 26/27] qwen4: align Q6_K tile gate with Metal (R1-3)
+Subject: [PATCH 26/27] qwen4: align Q6_K tile gate with Metal
 
 Use DS4_HAS_QWEN4_METAL for both routed-expert admission and tiled-MoE selection so host-only and non-Metal builds cannot disagree about Q6_K availability.
-
 Upstream: not offered, fork only
-
 Retire-when: Q6_K graph admission and tiled dispatch share one backend gate upstream
-
 Carried-commits: none (authored here)
 ---
  ds4.c | 2 +-

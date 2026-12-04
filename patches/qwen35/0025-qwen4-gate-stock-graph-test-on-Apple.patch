@@ -1,14 +1,11 @@
-From 93f43c9fcb424846400a773715bf50e5523b37a8 Mon Sep 17 00:00:00 2001
+From 4c406d9e64b85a6d586489faf9e120515a0297d5 Mon Sep 17 00:00:00 2001
 From: Koudai Aono <koxudaxi@gmail.com>
 Date: Fri, 4 Dec 2026 21:41:46 +0900
-Subject: [PATCH 25/27] qwen4: gate stock graph test on Apple (R1-1)
+Subject: [PATCH 25/27] qwen4: gate stock graph test on Apple
 
 Run stock BF16/Q6_K graph admission assertions only where the Metal implementations exist, allowing non-Apple host test builds to skip them cleanly.
-
 Upstream: not offered, fork only
-
 Retire-when: stock Qwen4 graph admission has equivalent backend-specific tests upstream
-
 Carried-commits: none (authored here)
 ---
  tests/test_qwen4_model.c | 2 ++

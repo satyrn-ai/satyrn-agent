@@ -1,34 +1,43 @@
-From a005c764520fb40d354f05a18bda1e8f896e3ae6 Mon Sep 17 00:00:00 2001
+From 8bcd3727b90498ea077e3446c0df427cb7102c85 Mon Sep 17 00:00:00 2001
 From: Koudai Aono <koxudaxi@gmail.com>
 Date: Fri, 4 Dec 2026 22:22:36 +0900
 Subject: [PATCH 27/27] qwen4: add BF16 dense prefill tiles
 
 Accept BF16 in the existing dense-mm host and shader, converting each uint16 value to F32 with a 16-bit shift. Route only batches above 64 rows through the tile so every decode batch keeps its current kernels, and preserve the legacy A/B switch. Cover independent BF16 references, ragged shapes, k-splits, and dense-mm/multi-GEMV timing.
-
 Upstream: not offered, fork only
-
 Retire-when: upstream Metal dense-mm supports BF16 prefill projections with equivalent tests
-
 Carried-commits: none (authored here)
 ---
- ds4.c                      |  5 ++++-
+ ds4.c                      |  9 ++++++++-
  ds4_metal.m                |  2 +-
- metal/qwen4.metal          |  4 ++++
- tests/test_qwen4_kernels.c | 31 ++++++++++++++++++++++++++++++-
- 4 files changed, 39 insertions(+), 3 deletions(-)
+ metal/qwen4.metal          |  9 ++++++---
+ tests/test_qwen4_kernels.c | 33 +++++++++++++++++++++++++++++++--
+ tests/test_qwen4_model.c   |  4 ++++
+ 5 files changed, 50 insertions(+), 7 deletions(-)
 
 diff --git a/ds4.c b/ds4.c
-index f9c43df4..73f76afe 100644
+index f9c43df4..04b9a366 100644
 --- a/ds4.c
 +++ b/ds4.c
-@@ -60434,7 +60434,10 @@ static bool qwen4_gemv_rows(ds4_gpu_tensor *out, const ds4_model *m, const ds4_t
+@@ -60403,6 +60403,10 @@ static int qwen35_verify_gemv(ds4_gpu_tensor *out, const ds4_model *m, const ds4
+ }
+ #endif
+ 
++static bool qwen4_bf16_dense_mm_batch(uint32_t type, uint32_t n_tok, uint64_t in_dim, bool legacy) {
++    return !legacy && type == DS4_TENSOR_BF16 && n_tok > 64u && (in_dim % 32u) == 0;
++}
++
+ /* rows > 0 limits the product to a contiguous leading prefix of w.  verify
+  * is the graph's qwen35 verify mode (DS4_QWEN35_VERIFY_*). */
+ static bool qwen4_gemv_rows(ds4_gpu_tensor *out, const ds4_model *m, const ds4_tensor *w,
+@@ -60434,7 +60438,10 @@ static bool qwen4_gemv_rows(ds4_gpu_tensor *out, const ds4_model *m, const ds4_t
      const bool legacy = getenv("DS4_QWEN4_DENSE_MM_LEGACY") != NULL;
      const bool f16_batch = !legacy && n_tok > 3u && w->type == DS4_TENSOR_F16 &&
          n_tok <= 64u && (out_dim <= 512u || n_tok > 8u);
 -    if (((n_tok > 8u && w->type == DS4_TENSOR_F32) || f16_batch) &&
 +    /* Only large prefill chunks take the BF16 tile. Native session batching
 +     * is capped at 64 rows, so every decode path keeps its current kernels. */
-+    const bool bf16_batch = !legacy && n_tok > 64u && w->type == DS4_TENSOR_BF16;
++    const bool bf16_batch = qwen4_bf16_dense_mm_batch(w->type, n_tok, in_dim, legacy);
 +    if (((n_tok > 8u && w->type == DS4_TENSOR_F32) || f16_batch || bf16_batch) &&
          (in_dim % 32) == 0) {
          rc = ds4_gpu_qwen4_dense_mm_tensor(out, x, m->map, m->size, w->abs_offset, w->type, n_tok,
@@ -47,22 +56,42 @@ index 71da94d8..c8d06414 100644
          fprintf(stderr, "ds4: Qwen3.8 dense mm rejected type %u in %u out %u tokens %u\n",
                  weight_type, in_dim, out_rows, n_tokens);
 diff --git a/metal/qwen4.metal b/metal/qwen4.metal
-index b9978481..7120d089 100644
+index b9978481..addd9eb8 100644
 --- a/metal/qwen4.metal
 +++ b/metal/qwen4.metal
-@@ -4975,6 +4975,10 @@ struct ds4_metal_args_qwen4_dense_mm {
+@@ -4951,13 +4951,13 @@ template [[host_name("kernel_qwen4_moe_mm_down_naxc64")]] kernel void kernel_qwe
+ #undef QWEN4_NAX_DOWN_SIG_HALF
+ #undef QWEN4_NAX_DOWN_SIG_FLOAT
+ #endif /* DS4_METAL_HAS_TENSOR */
+-/* --- prefill: dense tiled GEMM for f32/f16/q8_0 weights ----------------- */
++/* --- prefill: dense tiled GEMM for f32/f16/q8_0/bf16 weights ------------ */
+ 
+ struct ds4_metal_args_qwen4_dense_mm {
+     uint32_t n_tokens;
+     uint32_t in_dim;
+     uint32_t out_rows;
+-    uint32_t weight_type;   /* 0 f32, 1 f16, 8 q8_0 */
++    uint32_t weight_type;   /* 0 f32, 1 f16, 8 q8_0, 30 bf16 */
+     uint32_t row_bytes;
+     /* Number of k-splits.  One (or zero) writes straight to out; more makes
+      * each grid slice cover a slice of k and write its own partial plane,
+@@ -4971,10 +4971,13 @@ struct ds4_metal_args_qwen4_dense_mm {
+ #define QWEN4_DM_K 32
+ 
+ /* 8 consecutive weights of row `row` starting at element k0 (k0 % 8 == 0);
+- * f32/f16 rows may end mid-tile (in_dim % 32 != 0), q8_0 rows cannot */
++ * f32/f16/bf16 rows may end mid-tile (in_dim % 32 != 0), q8_0 rows cannot */
  static inline void qwen4_dm_stage8(device const char *row, uint k0, uint k_end, uint type, threadgroup float *dst) {
      if (type == 8) {
          qwen4_mm_stage8<float>(row, k0 / 32, (k0 % 32) / 8, 8u, dst);
 +    } else if (type == 30) {
-+        device const ushort *w = (device const ushort *)row + k0;
-+        for (uint i = 0; i < 8; i++)
-+            dst[i] = k0 + i < k_end ? as_type<float>((uint)w[i] << 16) : 0.0f;
++        qwen4_w_bf16 w(row + (uint64_t)k0 * 2);
++        for (uint i = 0; i < 8; i++) dst[i] = k0 + i < k_end ? w.at(i) : 0.0f;
      } else if (type == 1) {
          device const half *w = (device const half *)row + k0;
          for (uint i = 0; i < 8; i++) dst[i] = k0 + i < k_end ? (float)w[i] : 0.0f;
 diff --git a/tests/test_qwen4_kernels.c b/tests/test_qwen4_kernels.c
-index 7be3abdf..62931a2d 100644
+index 7be3abdf..77043ee8 100644
 --- a/tests/test_qwen4_kernels.c
 +++ b/tests/test_qwen4_kernels.c
 @@ -3501,7 +3501,7 @@ static double bench_run(const char *name, bench_fn fn, void *ud, uint32_t reps)
@@ -117,7 +146,13 @@ index 7be3abdf..62931a2d 100644
      bench_run("hc_mix_rows T=256", bench_p_hc_mix_rows, &c, 20);
      bench_run("q8 gemm 6144x2560 T=256 (DS4)", bench_p_q8_gemm, &c, 20);
      bench_run("q8 gemm 6144x2560 T=256 (dense mm)", bench_p_q8_mm, &c, 20);
-@@ -3982,6 +4004,7 @@ static void test_dense_mm(arena_t *a, uint32_t in_dim, uint32_t rows, uint32_t T
+@@ -3977,11 +3999,12 @@ static void test_batch_mm_q8(arena_t *a, uint32_t in_dim, uint32_t rows, uint32_
+ 
+ #endif
+ 
+-/* dense tiled GEMM against a double reference for f32, f16 and q8_0 rows */
++/* dense tiled GEMM against a double reference for f32, f16, q8_0 and bf16 rows */
+ static void test_dense_mm(arena_t *a, uint32_t in_dim, uint32_t rows, uint32_t T, uint32_t wtype) {
      double *sh;
      uint64_t off = wtype == 8u ? arena_q8_0(a, rows, in_dim, &sh, 0.05f)
                   : wtype == 1u ? arena_f16(a, (uint64_t)rows * in_dim, &sh, 0.05f)
@@ -138,3 +173,18 @@ index 7be3abdf..62931a2d 100644
      test_dense_mm(&arena, 2560, 100, 9, 8u);
  #ifndef __APPLE__
      test_half_expert_tiles(&arena,33,16,10,64);
+diff --git a/tests/test_qwen4_model.c b/tests/test_qwen4_model.c
+index 2e002920..24578a50 100644
+--- a/tests/test_qwen4_model.c
++++ b/tests/test_qwen4_model.c
+@@ -415,6 +415,10 @@ static void check_stock_graph_types(void) {
+     assert(tensor_type_is_qwen4_dense(DS4_TENSOR_BF16));
+     assert(!qwen4_graph_expert_ktype_ok(DS4_TENSOR_Q6_K, false));
+     assert(qwen4_graph_expert_ktype_ok(DS4_TENSOR_Q6_K, true));
++    assert(!qwen4_bf16_dense_mm_batch(DS4_TENSOR_BF16, 64u, 10240u, false));
++    assert(qwen4_bf16_dense_mm_batch(DS4_TENSOR_BF16, 65u, 10240u, false));
++    assert(!qwen4_bf16_dense_mm_batch(DS4_TENSOR_BF16, 65u, 10240u, true));
++    assert(!qwen4_bf16_dense_mm_batch(DS4_TENSOR_BF16, 65u, 8191u, false));
+     assert(qwen4_graph_weights_supported(&w));
+ 
+     w.ple_embd->abs_offset = 100;

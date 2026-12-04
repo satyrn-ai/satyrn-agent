@@ -89,8 +89,9 @@ scratch tree and re-exported, not edited in their generated files.
 
 ### 2.2 Stock Qwen4-35B on Metal
 
-`qwen35/0019`-`0024` add the stock 35B model, quantized n-grams, stock Metal
-quantizations, chat behavior, residency/profile hardening, and Q6_K tiled MoE:
+`qwen35/0019`-`0027` add the stock 35B model, quantized n-grams, stock Metal
+quantizations, chat behavior, residency/profile hardening, Q6_K tiled MoE, and
+BF16 dense prefill tiles:
 
 | File | Patch | Carried commits | Upstream | Metal gate |
 | --- | --- | --- | --- | --- |
