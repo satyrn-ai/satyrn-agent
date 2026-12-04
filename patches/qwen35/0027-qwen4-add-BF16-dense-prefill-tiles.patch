@@ -1,0 +1,140 @@
+From a005c764520fb40d354f05a18bda1e8f896e3ae6 Mon Sep 17 00:00:00 2001
+From: Koudai Aono <koxudaxi@gmail.com>
+Date: Fri, 4 Dec 2026 22:22:36 +0900
+Subject: [PATCH 27/27] qwen4: add BF16 dense prefill tiles
+
+Accept BF16 in the existing dense-mm host and shader, converting each uint16 value to F32 with a 16-bit shift. Route only batches above 64 rows through the tile so every decode batch keeps its current kernels, and preserve the legacy A/B switch. Cover independent BF16 references, ragged shapes, k-splits, and dense-mm/multi-GEMV timing.
+
+Upstream: not offered, fork only
+
+Retire-when: upstream Metal dense-mm supports BF16 prefill projections with equivalent tests
+
+Carried-commits: none (authored here)
+---
+ ds4.c                      |  5 ++++-
+ ds4_metal.m                |  2 +-
+ metal/qwen4.metal          |  4 ++++
+ tests/test_qwen4_kernels.c | 31 ++++++++++++++++++++++++++++++-
+ 4 files changed, 39 insertions(+), 3 deletions(-)
+
+diff --git a/ds4.c b/ds4.c
+index f9c43df4..73f76afe 100644
+--- a/ds4.c
++++ b/ds4.c
+@@ -60434,7 +60434,10 @@ static bool qwen4_gemv_rows(ds4_gpu_tensor *out, const ds4_model *m, const ds4_t
+     const bool legacy = getenv("DS4_QWEN4_DENSE_MM_LEGACY") != NULL;
+     const bool f16_batch = !legacy && n_tok > 3u && w->type == DS4_TENSOR_F16 &&
+         n_tok <= 64u && (out_dim <= 512u || n_tok > 8u);
+-    if (((n_tok > 8u && w->type == DS4_TENSOR_F32) || f16_batch) &&
++    /* Only large prefill chunks take the BF16 tile. Native session batching
++     * is capped at 64 rows, so every decode path keeps its current kernels. */
++    const bool bf16_batch = !legacy && n_tok > 64u && w->type == DS4_TENSOR_BF16;
++    if (((n_tok > 8u && w->type == DS4_TENSOR_F32) || f16_batch || bf16_batch) &&
+         (in_dim % 32) == 0) {
+         rc = ds4_gpu_qwen4_dense_mm_tensor(out, x, m->map, m->size, w->abs_offset, w->type, n_tok,
+                                            (uint32_t)in_dim, (uint32_t)out_dim);
+diff --git a/ds4_metal.m b/ds4_metal.m
+index 71da94d8..c8d06414 100644
+--- a/ds4_metal.m
++++ b/ds4_metal.m
+@@ -50927,7 +50927,7 @@ int ds4_gpu_qwen4_dense_mm_tensor(
+     struct { uint32_t n_tokens, in_dim, out_rows, weight_type, row_bytes, n_split, pad1, pad2; } args =
+         { n_tokens, in_dim, out_rows, weight_type, row_bytes, 1, 0, 0 };
+     qwen4_bind b[3];
+-    if (n_tokens == 0 || row_bytes == 0 || (weight_type != 0u && weight_type != 1u && weight_type != 8u) ||
++    if (n_tokens == 0 || row_bytes == 0 || (weight_type != 0u && weight_type != 1u && weight_type != 8u && weight_type != 30u) ||
+         (weight_type == 8u && (in_dim % 32) != 0) || (in_dim % 8) != 0 || out_rows == 0) {
+         fprintf(stderr, "ds4: Qwen3.8 dense mm rejected type %u in %u out %u tokens %u\n",
+                 weight_type, in_dim, out_rows, n_tokens);
+diff --git a/metal/qwen4.metal b/metal/qwen4.metal
+index b9978481..7120d089 100644
+--- a/metal/qwen4.metal
++++ b/metal/qwen4.metal
+@@ -4975,6 +4975,10 @@ struct ds4_metal_args_qwen4_dense_mm {
+ static inline void qwen4_dm_stage8(device const char *row, uint k0, uint k_end, uint type, threadgroup float *dst) {
+     if (type == 8) {
+         qwen4_mm_stage8<float>(row, k0 / 32, (k0 % 32) / 8, 8u, dst);
++    } else if (type == 30) {
++        device const ushort *w = (device const ushort *)row + k0;
++        for (uint i = 0; i < 8; i++)
++            dst[i] = k0 + i < k_end ? as_type<float>((uint)w[i] << 16) : 0.0f;
+     } else if (type == 1) {
+         device const half *w = (device const half *)row + k0;
+         for (uint i = 0; i < 8; i++) dst[i] = k0 + i < k_end ? (float)w[i] : 0.0f;
+diff --git a/tests/test_qwen4_kernels.c b/tests/test_qwen4_kernels.c
+index 7be3abdf..62931a2d 100644
+--- a/tests/test_qwen4_kernels.c
++++ b/tests/test_qwen4_kernels.c
+@@ -3501,7 +3501,7 @@ static double bench_run(const char *name, bench_fn fn, void *ud, uint32_t reps)
+ 
+ typedef struct {
+     arena_t *a;
+-    uint64_t off[14];
++    uint64_t off[16];
+     ds4_gpu_tensor *t[43];
+     uint32_t n[3];
+ } bench_ctx;
+@@ -3567,6 +3567,22 @@ static int bench_p_hc_down_f16(void *ud) { bench_ctx *c = ud; return ds4_gpu_mat
+ static int bench_p_hc_down_mm(void *ud) { bench_ctx *c = ud; return ds4_gpu_qwen4_dense_mm_tensor(c->t[17], c->t[1], c->a->base, c->a->size, c->off[3], 1u, 256, 10240, 320); }
+ static int bench_p_hc_up_f16(void *ud) { bench_ctx *c = ud; return ds4_gpu_matmul_f16_tensor(c->t[1], c->a->base, c->a->size, c->off[5], 320, 10240, c->t[17], 256); }
+ static int bench_p_hc_up_mm(void *ud) { bench_ctx *c = ud; return ds4_gpu_qwen4_dense_mm_tensor(c->t[1], c->t[17], c->a->base, c->a->size, c->off[5], 1u, 256, 320, 10240); }
++static int bench_p_hc_down_bf16(void *ud) {
++    bench_ctx *c = ud;
++    ds4_gpu_tensor *outs[] = {c->t[17]};
++    const uint64_t offs[] = {c->off[14]};
++    const uint32_t types[] = {30u}, rows[] = {320};
++    return ds4_gpu_qwen4_multi_gemv_tensor(c->t[42], 256, 10240, 1, outs, c->a->base, c->a->size, offs, types, rows);
++}
++static int bench_p_hc_down_bf16_mm(void *ud) { bench_ctx *c = ud; return ds4_gpu_qwen4_dense_mm_tensor(c->t[17], c->t[42], c->a->base, c->a->size, c->off[14], 30u, 256, 10240, 320); }
++static int bench_p_hc_up_bf16(void *ud) {
++    bench_ctx *c = ud;
++    ds4_gpu_tensor *outs[] = {c->t[1]};
++    const uint64_t offs[] = {c->off[15]};
++    const uint32_t types[] = {30u}, rows[] = {10240};
++    return ds4_gpu_qwen4_multi_gemv_tensor(c->t[18], 256, 320, 1, outs, c->a->base, c->a->size, offs, types, rows);
++}
++static int bench_p_hc_up_bf16_mm(void *ud) { bench_ctx *c = ud; return ds4_gpu_qwen4_dense_mm_tensor(c->t[1], c->t[18], c->a->base, c->a->size, c->off[15], 30u, 256, 320, 10240); }
+ static int bench_p_hc_mix_rows(void *ud) { bench_ctx *c = ud; return ds4_gpu_qwen4_hc_mix_rows_tensor(c->t[19], c->t[1], c->t[1], 256, 2560, 4); }
+ static int bench_p_q8_gemm(void *ud) { bench_ctx *c = ud; return ds4_gpu_matmul_q8_0_tensor(c->t[1], c->a->base, c->a->size, c->off[1], 2560, 6144, c->t[18], 256); }
+ static int bench_p_q8_mm(void *ud) { bench_ctx *c = ud; return ds4_gpu_qwen4_dense_mm_tensor(c->t[1], c->t[18], c->a->base, c->a->size, c->off[1], 8u, 256, 2560, 6144); }
+@@ -3680,6 +3696,8 @@ static void bench_dispatch(arena_t *a) {
+     c.off[11] = arena_f32(a, 512ull * 2560, &sh, -0.05f, 0.05f); free(sh);
+     c.off[12] = arena_q4_K(a, 16ull * 640, 2560, &sh, 0.05f); free(sh);
+     c.off[13] = arena_q4_K(a, 16ull * 640, 2560, &sh, 0.05f); free(sh);
++    c.off[14] = arena_bf16(a, 320ull * 10240, &sh, 0.05f); free(sh);
++    c.off[15] = arena_bf16(a, 10240ull * 320, &sh, 0.05f); free(sh);
+     c.t[18] = upload(NULL, 256ull * 2560);        /* x for 256 tokens */
+     c.t[19] = upload(NULL, 256ull * 10240);       /* wide scratch */
+     c.t[1] = upload(NULL, 256ull * 10240);        /* scratch (also the GDN state) */
+@@ -3798,6 +3816,10 @@ static void bench_dispatch(arena_t *a) {
+     bench_run("hc down f16 320x10240 T=256 (dense mm)", bench_p_hc_down_mm, &c, 20);
+     bench_run("hc up f16 10240x320 T=256 (DS4)", bench_p_hc_up_f16, &c, 20);
+     bench_run("hc up f16 10240x320 T=256 (dense mm)", bench_p_hc_up_mm, &c, 20);
++    bench_run("hc down bf16 320x10240 T=256 (multi-gemv)", bench_p_hc_down_bf16, &c, 20);
++    bench_run("hc down bf16 320x10240 T=256 (dense mm)", bench_p_hc_down_bf16_mm, &c, 20);
++    bench_run("hc up bf16 10240x320 T=256 (multi-gemv)", bench_p_hc_up_bf16, &c, 20);
++    bench_run("hc up bf16 10240x320 T=256 (dense mm)", bench_p_hc_up_bf16_mm, &c, 20);
+     bench_run("hc_mix_rows T=256", bench_p_hc_mix_rows, &c, 20);
+     bench_run("q8 gemm 6144x2560 T=256 (DS4)", bench_p_q8_gemm, &c, 20);
+     bench_run("q8 gemm 6144x2560 T=256 (dense mm)", bench_p_q8_mm, &c, 20);
+@@ -3982,6 +4004,7 @@ static void test_dense_mm(arena_t *a, uint32_t in_dim, uint32_t rows, uint32_t T
+     double *sh;
+     uint64_t off = wtype == 8u ? arena_q8_0(a, rows, in_dim, &sh, 0.05f)
+                  : wtype == 1u ? arena_f16(a, (uint64_t)rows * in_dim, &sh, 0.05f)
++                 : wtype == 30u ? arena_bf16(a, (uint64_t)rows * in_dim, &sh, 0.05f)
+                                : arena_f32(a, (uint64_t)rows * in_dim, &sh, -0.05f, 0.05f);
+     float *x = rand_vec((uint64_t)T * in_dim, 1.0f);
+     double *ref = malloc((uint64_t)T * rows * sizeof(double));
+@@ -5691,6 +5714,12 @@ int main(void) {
+ #endif
+     test_dense_mm(&arena, 10240, 320, 33, 1u);
+     test_dense_mm(&arena, 320, 10240, 40, 1u);
++#ifdef __APPLE__
++    test_dense_mm(&arena, 10240, 320, 33, 30u);
++    test_dense_mm(&arena, 320, 10240, 40, 30u);
++    test_dense_mm(&arena, 64, 97, 65, 30u);
++    test_dense_mm(&arena, 96, 129, 70, 30u);
++#endif
+     test_dense_mm(&arena, 2560, 100, 9, 8u);
+ #ifndef __APPLE__
+     test_half_expert_tiles(&arena,33,16,10,64);

@@ -1,7 +1,7 @@
 From c32db532b844660fbafd2dee3982384b4c31c3ad Mon Sep 17 00:00:00 2001
 From: Koudai Aono <koxudaxi@gmail.com>
 Date: Fri, 4 Dec 2026 15:22:42 +0900
-Subject: [PATCH 21/26] qwen4: run stock quantizations on Metal
+Subject: [PATCH 21/27] qwen4: run stock quantizations on Metal
 
 Accept stock Q4_K and Q6_K dense tensors, add Q6_K routed and shared expert-down rows, and support BF16 hyper-connection and PLE convolution weights. Reuse existing Q4_K tiled prefill and Q6_K dense matvec paths; unsupported Q6_K tiled cases stay on checked row kernels.
 
