@@ -1,7 +1,7 @@
 From 80b6c6126640f51ca52c04f9b75da10ef60f9b3e Mon Sep 17 00:00:00 2001
 From: Koudai Aono <koxudaxi@gmail.com>
 Date: Fri, 4 Dec 2026 15:05:10 +0900
-Subject: [PATCH 20/29] qwen4: read stock Q5_0 n-grams directly
+Subject: [PATCH 20/30] qwen4: read stock Q5_0 n-grams directly
 
 Accept embedded Q5_0 n-gram tables as well as trailing BF16 packs. Decode requested Q5_0 rows with the same 22-byte block layout as llama.cpp, keep embedded bytes out of warm/prefetch and resident accounting, and preserve batched reads and error recovery.
 

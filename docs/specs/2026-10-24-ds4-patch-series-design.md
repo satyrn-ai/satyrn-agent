@@ -79,19 +79,19 @@ CUDA-only, so the Metal gate does not apply to them. The gate for those five was
 Qwen3.8-27B-Q4_K_M.gguf bash tests/ds4_e2e_test.sh` on an Apple M4 Max: the
 CUDA additions left the Metal paths working, which is what adoption required.
 
-`ds4-check --model qwen35` applies all 29 patches onto a pristine clone of the
+`ds4-check --model qwen35` applies all 30 patches onto a pristine clone of the
 pin, and the reconstructed tree matches `.ds4/tree` byte for byte in every file
 the series touches.
 
-Every one of the 29 carries `Upstream:`, `Retire-when:` and
+Every one of the 30 carries `Upstream:`, `Retire-when:` and
 `Carried-commits:`. `0014`-`0018` shipped without them and were reworded in the
 scratch tree and re-exported, not edited in their generated files.
 
 ### 2.2 Stock Qwen4-35B on Metal
 
-`qwen35/0019`-`0028` add the stock 35B model, quantized n-grams, stock Metal
+`qwen35/0019`-`0030` add the stock 35B model, quantized n-grams, stock Metal
 quantizations, chat behavior, residency/profile hardening, Q6_K tiled MoE,
-BF16 dense prefill tiles, and PLE hash validation:
+BF16 dense prefill tiles, PLE hash validation, and BF16 decode combine-norm:
 
 | File | Patch | Carried commits | Upstream | Metal gate |
 | --- | --- | --- | --- | --- |
@@ -106,6 +106,7 @@ BF16 dense prefill tiles, and PLE hash validation:
 | `qwen35/0027` | add BF16 dense prefill tiles | none, authored here | not offered, fork only | pass, M4 Max |
 | `qwen35/0028` | validate stock PLE hash arrays | none, authored here | not offered, fork only | pass, M4 Max |
 | `qwen35/0029` | bound PLE table validation | none, authored here | not offered, fork only | pass, M4 Max |
+| `qwen35/0030` | add BF16 decode combine norm | none, authored here | not offered, fork only | pass, M4 Max |
 
 The Qwen4 gate includes the reconstructed native suites, live stock-GGUF
 inference and tool calls, fixed-position logit comparisons, and three-run
