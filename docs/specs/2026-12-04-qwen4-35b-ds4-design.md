@@ -107,7 +107,8 @@ The main file reports `general.architecture=qwen4exp`, 40 blocks, no embedded
 nextn block, embedding 2048, vocabulary 248320, and context 1048576. The new
 profile contains:
 
-- 16 attention heads, 2 KV heads, key/value dim 256, rotary 64, base 1e7;
+- 16 attention heads, 2 KV heads, key/value dim 256, rotary 64, base 1e7,
+  MRoPE dimension sections `[11, 11, 10, 0]`;
 - 16 linear key heads, 32 value heads, head dim 128, convolution 4;
 - 256 experts, top 8, routed/shared FFN 512;
 - four hyper-connection streams, low rank 256;
@@ -136,9 +137,11 @@ The stock file uses zero-copy row splits that the current binder lacks:
   `blk.N.hc_ffn_down_inject.weight`: low-rank down rows followed by inject rows.
 
 Create checked `ds4_tensor` views with the same payload, adjusted dimensions,
-and byte offsets computed with `tensor_nbytes`. Accept both stock fused names
-and the existing split names; reject malformed combined widths and ambiguous
-duplicates rather than selecting one silently.
+and byte offsets computed with `tensor_nbytes`. Every view must fit within the
+fused source allocation, including non-block-aligned malformed widths. Accept
+both stock fused names and the existing split names; reject missing split
+metadata, malformed combined widths, and ambiguous duplicates rather than
+selecting one silently.
 
 Q4_K_M contains Q4_K (12), Q6_K (14), BF16 (30), F32 (0), and one Q5_0 (6)
 tensor. Dense validation and Metal dispatch must accept the Q4_K/Q6_K forms
@@ -152,8 +155,11 @@ type. The `hc_*_up`, fused `hc_*_down_inject`, `output_hc_up`,
 `nextn.hc_head_up`, and `ple_conv1d` tensors are BF16. Add direct BF16
 hyper-connection norm/gate-mix and PLE-convolution variants (or a proven
 equivalent without a whole-model repack), update loader and graph admission,
-and test them against independent F32 references. Q4_K nextn `eh_proj` and
-BF16 nextn HC-head tensors are included in this contract. BF16 dense prefill
+and test them against independent F32 references. These new HC/PLE BF16
+variants and their shared-kernel tests are Metal-only; CUDA/ROCm admission
+must reject them before forward rather than failing in a missing kernel.
+Q4_K nextn `eh_proj` and BF16 nextn HC-head tensors are included in this
+contract. BF16 dense prefill
 uses the existing checked row path initially; measure its share before
 adding a tiled optimization.
 
@@ -198,7 +204,10 @@ Required text-only deltas:
   results render as `<|im_start|>tool\n` + content + `\n<|im_end|>\n`, not the
   older user-role `<tool_response>` wrapper.
 
-Keep the Qwen3.8 path unchanged. Prove token IDs against llama.cpp for direct
+Use `tokenizer.ggml.pre=qwen4` only for whole-piece BPE. Gate compact thinking,
+effort text, and tool-role results together on the validated 35B profile so a
+missing optional `pre` key cannot produce a mixed template. Keep the Qwen3.8
+path unchanged. Prove token IDs against llama.cpp for direct
 whole-piece matches, fallback merges, Unicode, thinking on/off, tool schemas,
 assistant history, and tool results. ds4-py changes are allowed only after a
 focused test demonstrates that its existing native Qwen rendering cannot
@@ -224,8 +233,9 @@ filename:
 1. Validate every shared shape and relevant metadata value against the open
    target, and require exactly one external nextn block at target block 40.
 2. Keep target `n_layer=40/nextn=0` while binding the trunk. After all trunk
-   binding succeeds and before any session or graph allocation, make one
-   explicit one-way transition to `n_layer=41/nextn=1`; never swap this global
+   binding and target-map residency-span construction succeed, and before any
+   session or graph allocation, make one explicit one-way transition to
+   `n_layer=41/nextn=1`; never swap this global
    shape during generation. Bind the external block's layer-40 and nextn
    tensors immediately after that transition and before session creation. Do
    not run global target validation on the MTP-only file or require PLE from
