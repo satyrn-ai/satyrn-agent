@@ -710,8 +710,8 @@ limit, not a context or tolerance reduction.
 
 ### Qwen live regression status
 
-Status: **pinned inputs present; reduced-context serial smoke passed; formal
-CUDA serial regression still outstanding.**
+Status: **one default-context pinned serial prompt passed on the RTX 3090;
+the full CUDA serial regression is still outstanding.**
 Both pinned files now exist under `/mnt/external/models` and match the approved
 identities by direct SHA-256 (`evidence/task11-qwen-current-hashes.log`;
 download provenance
@@ -751,6 +751,16 @@ expected Qwen sampling defaults, 16 generated tokens, transcript alignment and
 `66.115 s` generation time. Its memory plan is `KV 0.25 GiB + buffers 1.09 GiB`
 at `ctx=4096`. This is useful live serial Qwen regression evidence, but it does
 not complete the formal CUDA serial prompt set.
+
+The RTX 3090 then passed a pinned serial prompt at the default `ctx=100000`:
+`evidence/task11-qwen-rtx3090-serial-limit-stop.log` uses no drafter and DFlash
+off. The `limit-and-stop` case generated 28 tokens, reached its expected
+`stop_token`, preserved transcript alignment and took `64.766 s`. The run also
+matched the pinned sampling defaults and reported exact `sm_86` identity. Its
+memory plan is `22.84 GiB`: host-mapped model `15.65 GiB`, KV `6.11 GiB` and
+buffers `1.09 GiB`. This closes the default-context serial hardware question
+for this prompt, but it does not complete the remaining parser and generation
+cases.
 
 The earlier DFlash parity attempt (`evidence/task11-qwen-dflash-parity.log`)
 aborted in setup on a one-off identity mismatch: that fixture run reported
