@@ -710,7 +710,8 @@ limit, not a context or tolerance reduction.
 
 ### Qwen live regression status
 
-Status: **pinned inputs present; live regression blocked on device memory.**
+Status: **pinned inputs present; reduced-context serial smoke passed;
+drafter-loaded regression blocked on device memory.**
 Both pinned files now exist under `/mnt/external/models` and match the approved
 identities by direct SHA-256 (`evidence/task11-qwen-current-hashes.log`;
 download provenance
@@ -735,6 +736,19 @@ the only collected case, `test_native_qwen_sampling_defaults`, fails inside
 default-context Qwen profile cannot prepare its tensor spans, so the pinned live
 Qwen prompt set is still not executed. This is a capacity limit, not a
 tolerance, identity or context reduction.
+
+Two additional probes separate context capacity from drafter-loaded cache
+pressure. With `ctx=4096`, the pinned drafter still loaded and DFlash explicitly
+off, open still failed during tensor-cache preparation at span 8 (`998.21 MiB`):
+`evidence/task11-qwen-ctx4096-serial.log`. A smaller context alone therefore
+does not fix the drafter-loaded open.
+
+The reduced-context serial-only probe then omitted the drafter, kept DFlash off
+and passed: `evidence/task11-qwen-ctx4096-no-drafter.log` records `sm_86`, the
+expected Qwen sampling defaults, 16 generated tokens, transcript alignment and
+`66.115 s` generation time. Its memory plan is `KV 0.25 GiB + buffers 1.09 GiB`
+at `ctx=4096`. This is useful live serial Qwen regression evidence, but it does
+not execute or replace the pinned drafter-loaded prompt set.
 
 The earlier DFlash parity attempt (`evidence/task11-qwen-dflash-parity.log`)
 aborted in setup on a one-off identity mismatch: that fixture run reported
