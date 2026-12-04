@@ -64,9 +64,9 @@ Declare the predicate under `#ifdef __APPLE__`, with a non-Apple
 `static inline ... { return 0; }` fallback in `ds4_gpu.h`; keep
 `test_q6k_down_rows` and its call site Apple-gated so `test-qwen4-cuda` still
 links. The Metal predicate is initially
-`override >= 0 ? override != 0 : 0`. Append `QWEN4_K_MOE_DOWN_Q6K` and `kernel_qwen4_moe_down_q6k` after the BF16 combine-norm entries. In the new kernel use two simdgroups/two rows and the dense/llama Q6_K lane map: 16 `yl` values loaded once per superblock, four packed Q6_K parts per row, two row accumulators, one simd sum per row. Route each `(token,slot)` to its selected expert and preserve the partial layout. Use the same Q6_K loop for a type-14 shared slot and `qwen4_row_dot()` for another shared type. Guard `row0`, slot, token, and ragged rows.
+`override >= 0 ? override != 0 : 0`. Append `QWEN4_K_MOE_DOWN_Q6K` and `kernel_qwen4_moe_down_q6k` after the BF16 combine-norm entries. Preserve the generic four-simdgroup/two-row geometry, lane map, and accumulation order. For each lane derive group, n128, quarter, ql/qh bases and shifts once; for each superblock load `d` and `scale` once, decode eight packed values directly, and use an explicit float `value` plus `fma(value, y, acc)` to preserve generic bitwise outputs without per-weight helper calls or repeated index divisions. Route each `(token,slot)` with `db + ebase` and preserve the partial layout. Use the same Q6_K loop for a type-14 shared slot and `qwen4_row_dot()` with `db + ebase` for another shared type. Guard row0, slot, token, and ragged rows.
 
-For routed type 14 with `ff_dim%256==0` and the predicate true, dispatch the new kernel with grid `(ceil(out_dim/4),n_out,T)` and 64 threads; otherwise retain the existing geometry/kernel. Do not add function constants or change bindings. Export patch 0036 and update the ledger count/range/row.
+For routed type 14 with `ff_dim%256==0` and the predicate true, dispatch the new kernel with the unchanged generic grid/threadgroup geometry; otherwise retain the existing kernel. Do not add function constants or change bindings. Export patch 0036 and update the ledger count/range/row.
 
 - [ ] **Step 4: Verify focused and reconstructed GREEN**
 

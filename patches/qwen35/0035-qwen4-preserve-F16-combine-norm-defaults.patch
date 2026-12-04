@@ -1,7 +1,7 @@
 From bbd8e9d59f25e9f3ff7fac8533a0e77bc262c82d Mon Sep 17 00:00:00 2001
 From: Koudai Aono <koxudaxi@gmail.com>
 Date: Sat, 5 Dec 2026 05:09:05 +0900
-Subject: [PATCH 35/35] qwen4: preserve F16 combine norm defaults
+Subject: [PATCH 35/36] qwen4: preserve F16 combine norm defaults
 
 Keep the historical F16 combine-norm default on M3 Ultra and CUDA while making BF16 opt-in on M4 Max. Share the tool-result open/close helpers across text and multimodal rendering and assert the M4 default and enable override.
 

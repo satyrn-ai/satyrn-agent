@@ -1,0 +1,288 @@
+From ab08284dd2d8783005085bd7c8b8edb0b2d2d18b Mon Sep 17 00:00:00 2001
+From: Koudai Aono <koxudaxi@gmail.com>
+Date: Sat, 5 Dec 2026 07:25:41 +0900
+Subject: [PATCH 36/36] qwen4: add Q6_K decode down kernel
+
+Add an opt-in routed/shared Q6_K down kernel that keeps the generic lane map and accumulation order while hoisting packed offsets and scale multiplication. Cover stock and ragged shapes, shared Q6_K/Q8_0, output guards, and enable overrides.
+
+Upstream: not offered, fork only
+
+Retire-when: stock Q6_K routed down uses packed per-lane decode upstream
+
+Carried-commits: none (authored here)
+---
+ ds4_gpu.h                  |  5 ++
+ ds4_metal.m                | 13 ++++-
+ metal/qwen4.metal          | 66 +++++++++++++++++++++++++
+ tests/test_qwen4_kernels.c | 99 ++++++++++++++++++++++++++++++++++++++
+ 4 files changed, 182 insertions(+), 1 deletion(-)
+
+diff --git a/ds4_gpu.h b/ds4_gpu.h
+index a842228f..6553273e 100644
+--- a/ds4_gpu.h
++++ b/ds4_gpu.h
+@@ -3718,6 +3718,11 @@ int ds4_gpu_qwen4_moe_mid_tensor(
+         uint32_t weight_type, uint32_t n_total_expert, uint32_t n_tokens, uint32_t n_slots,
+         uint32_t in_dim, uint32_t ff_dim,
+         uint64_t shared_gate_offset, uint64_t shared_up_offset, uint32_t shared_type);
++#ifdef __APPLE__
++int ds4_gpu_qwen4_moe_down_q6k_enabled(void);
++#else
++static inline int ds4_gpu_qwen4_moe_down_q6k_enabled(void) { return 0; }
++#endif
+ int ds4_gpu_qwen4_moe_down_tensor(
+         ds4_gpu_tensor *part, const ds4_gpu_tensor *mid, const ds4_gpu_tensor *selected,
+         const void *model_map, uint64_t model_size, uint64_t down_offset,
+diff --git a/ds4_metal.m b/ds4_metal.m
+index e066c274..13daa680 100644
+--- a/ds4_metal.m
++++ b/ds4_metal.m
+@@ -48575,6 +48575,7 @@ enum {
+     QWEN4_K_HC_GATE_MIX_BF16,
+     QWEN4_K_HC_GATE_MIX_PAIR_BF16,
+     QWEN4_K_HC_COMBINE_NORM_BF16,
++    QWEN4_K_MOE_DOWN_Q6K,
+     QWEN4_K_COUNT,
+ };
+ 
+@@ -48691,6 +48692,7 @@ static const char *const qwen4_kernel_names[QWEN4_K_COUNT] = {
+     "kernel_qwen4_hc_gate_mix_bf16",
+     "kernel_qwen4_hc_gate_mix_pair_bf16",
+     "kernel_qwen4_hc_combine_norm_bf16",
++    "kernel_qwen4_moe_down_q6k",
+ };
+ 
+ _Static_assert(sizeof(qwen4_kernel_names) / sizeof(qwen4_kernel_names[0]) == QWEN4_K_COUNT,
+@@ -50240,6 +50242,11 @@ int ds4_gpu_qwen4_moe_mid_tensor(
+                           MTLSizeMake(32u * nsg, 1, 1), 0);
+ }
+ 
++int ds4_gpu_qwen4_moe_down_q6k_enabled(void) {
++    const int override = ds4_gpu_env_bool("DS4_QWEN4_Q6K_DOWN");
++    return override >= 0 ? override != 0 : 0;
++}
++
+ int ds4_gpu_qwen4_moe_down_tensor(
+         ds4_gpu_tensor *part, const ds4_gpu_tensor *mid, const ds4_gpu_tensor *selected,
+         const void *model_map, uint64_t model_size, uint64_t down_offset,
+@@ -50270,6 +50277,8 @@ int ds4_gpu_qwen4_moe_down_tensor(
+     } else {
+         b[4] = b[0];
+     }
++    const bool q6k = weight_type == 14u && (ff_dim % 256u) == 0 &&
++        ds4_gpu_qwen4_moe_down_q6k_enabled();
+     const uint32_t nsg = qwen4_moe_mv_specialize(weight_type) ? qwen4_moe_mv_groups(weight_type) : 4u;
+     const uint32_t rows_per_tg = nsg * (qwen4_moe_mv_specialize(weight_type) ? qwen4_moe_mv_rows() : 2u);
+     /* MXFP4 rows with four blocks per lane requested ahead (same lane map and
+@@ -50278,7 +50287,9 @@ int ds4_gpu_qwen4_moe_down_tensor(
+     const int prefetch_override = ds4_gpu_env_bool("DS4_QWEN4_MOE_DOWN_PREFETCH");
+     const bool prefetch = weight_type == 39u && (ff_dim % 32u) == 0 &&
+         (prefetch_override >= 0 ? prefetch_override > 0 : ds4_gpu_device_is_m5_apple_silicon());
+-    return qwen4_dispatch(prefetch ? QWEN4_K_MOE_DOWN_MXFP4_PF : QWEN4_K_MOE_DOWN, &args, sizeof(args), b, 5,
++    const int kernel = q6k ? QWEN4_K_MOE_DOWN_Q6K :
++        prefetch ? QWEN4_K_MOE_DOWN_MXFP4_PF : QWEN4_K_MOE_DOWN;
++    return qwen4_dispatch(kernel, &args, sizeof(args), b, 5,
+                           MTLSizeMake((out_dim + rows_per_tg - 1) / rows_per_tg, n_out, n_tokens),
+                           MTLSizeMake(32u * nsg, 1, 1), 0);
+ }
+diff --git a/metal/qwen4.metal b/metal/qwen4.metal
+index 7ebd7ed6..cc70c42c 100644
+--- a/metal/qwen4.metal
++++ b/metal/qwen4.metal
+@@ -3792,6 +3792,72 @@ kernel void kernel_qwen4_moe_down(
+     }
+ }
+ 
++/* Q6_K routed/shared down rows with the generic lane map and accumulation
++ * order, but with per-lane packed offsets and scales hoisted out of the inner
++ * loop.  A shared slot of another type keeps the generic row dot. */
++kernel void kernel_qwen4_moe_down_q6k(
++        constant ds4_metal_args_qwen4_moe & args,
++        device const char    *down_base,
++        device const int32_t *selected,
++        device const float   *mid,
++        device float         *part,
++        device const char    *sh_down,
++        uint3 tgpig [[threadgroup_position_in_grid]],
++        ushort tiisg [[thread_index_in_simdgroup]],
++        ushort sgitg [[simdgroup_index_in_threadgroup]],
++        ushort3 ntg [[threads_per_threadgroup]]) {
++    const uint nr = 2u;
++    const uint row0 = (tgpig.x * (ntg.x / 32u) + (uint)sgitg) * nr;
++    const uint slot = tgpig.y;
++    const uint tok = tgpig.z;
++    const uint n_out = args.n_slots + args.has_shared;
++    if (row0 >= args.out_rows || slot >= n_out || tok >= args.n_tokens) return;
++    const bool shared = slot == args.n_slots;
++    const uint type = shared ? args.shared_type : 14u;
++    const uint row_bytes = shared ? args.shared_row_bytes : args.row_bytes;
++    device const char *db = shared ? sh_down : down_base;
++    const uint64_t pair = (uint64_t)tok * n_out + slot;
++    const uint64_t ebase = shared ? 0 :
++        (uint64_t)(uint)selected[(uint64_t)tok * args.n_slots + slot] * args.expert_bytes;
++    device const float *m = mid + pair * args.in_dim;
++    if (type != 14u) {
++        for (uint r = row0; r < row0 + nr && r < args.out_rows; r++) {
++            const float v = qwen4_row_dot(db + ebase + (uint64_t)r * row_bytes, m, type, args.in_dim, tiisg);
++            if (tiisg == 0) part[pair * args.out_rows + r] = v;
++        }
++        return;
++    }
++
++    const uint nb = args.in_dim / 256u;
++    const uint group = tiisg / 2u;
++    const uint lane_offset = (tiisg & 1u) * 8u;
++    const uint n128 = group >> 3u;
++    const uint quarter = (group & 7u) >> 1u;
++    const uint l = (group & 1u) * 16u + lane_offset;
++    const uint ql_base = n128 * 64u + (quarter & 1u) * 32u + l;
++    const uint qh_base = n128 * 32u + l;
++    const uint ql_shift = quarter >= 2u ? 4u : 0u;
++    const uint qh_shift = quarter * 2u;
++    for (uint r = row0; r < row0 + nr && r < args.out_rows; r++) {
++        device const char *row = db + ebase + (uint64_t)r * row_bytes;
++        float acc = 0.0f;
++        for (uint ib = 0; ib < nb; ib++) {
++            device const block_q6_K *blk = (device const block_q6_K *)(row + (uint64_t)ib * 210u);
++            device const float *y = m + ib * 256u + group * 16u + lane_offset;
++            const half d = blk->d;
++            const char sc = blk->scales[group];
++            for (uint i = 0; i < 8u; i++) {
++                const uint q = ((blk->ql[ql_base + i] >> ql_shift) & 0x0Fu) |
++                    ((((uint)blk->qh[qh_base + i] >> qh_shift) & 3u) << 4u);
++                const float value = (float)d * (float)sc * (float)((int)q - 32);
++                acc = fma(value, y[i], acc);
++            }
++        }
++        const float sum = simd_sum(acc);
++        if (tiisg == 0) part[pair * args.out_rows + r] = sum;
++    }
++}
++
+ /* MXFP4 routed down rows with four blocks per lane requested before the
+  * accumulation chain.  The shipped qwen4_row_dot loop for type 39 compiles
+  * to s = t0*y0 + t1*y1 + t2*y16 + t3*y17 (left to right), acc += s*d; that
+diff --git a/tests/test_qwen4_kernels.c b/tests/test_qwen4_kernels.c
+index fecdf79e..e9c861b3 100644
+--- a/tests/test_qwen4_kernels.c
++++ b/tests/test_qwen4_kernels.c
+@@ -2341,6 +2341,93 @@ static void test_q6_K_split(arena_t *a) {
+ }
+ #endif
+ 
++#ifdef __APPLE__
++static void test_q6k_down_rows(arena_t *a, uint32_t out_dim, uint32_t T, uint32_t shared_type) {
++    const uint64_t arena_used = a->used;
++    const uint32_t rng = g_rng;
++    const uint32_t NE = 8, slots = 6, F = 512, n_out = slots + 1, guard = 16;
++    const uint64_t mid_n = (uint64_t)T * n_out * F;
++    const uint64_t part_n = (uint64_t)T * n_out * out_dim;
++    double *down_w, *shared_w;
++    const uint64_t down_off = arena_q6_K(a, (uint64_t)NE * out_dim, F, &down_w, 0.05f);
++    const uint64_t shared_off = shared_type == 14u
++        ? arena_q6_K(a, out_dim, F, &shared_w, 0.05f)
++        : arena_q8_0(a, out_dim, F, &shared_w, 0.05f);
++    float *mid = rand_vec(mid_n, 1.0f);
++    int32_t *selected = malloc((uint64_t)T * slots * sizeof(*selected));
++    double *ref = malloc((part_n + guard) * sizeof(*ref));
++    float *initial = malloc((part_n + guard) * sizeof(*initial));
++    require_ok(mid && selected && ref && initial, "Q6_K down test allocation");
++    for (uint32_t t = 0; t < T; t++) {
++        for (uint32_t s = 0; s < slots; s++)
++            selected[t * slots + s] = (int32_t)((t * 7u + s * 3u) % NE);
++    }
++    for (uint32_t t = 0; t < T; t++) {
++        for (uint32_t s = 0; s < n_out; s++) {
++            const bool shared = s == slots;
++            const uint32_t expert = shared ? 0u : (uint32_t)selected[t * slots + s];
++            const double *weights = shared ? shared_w : down_w + (uint64_t)expert * out_dim * F;
++            for (uint32_t d = 0; d < out_dim; d++) {
++                double acc = 0.0;
++                for (uint32_t f = 0; f < F; f++)
++                    acc += weights[(uint64_t)d * F + f] * mid[((uint64_t)t * n_out + s) * F + f];
++                ref[((uint64_t)t * n_out + s) * out_dim + d] = acc;
++            }
++        }
++    }
++    for (uint64_t i = 0; i < part_n + guard; i++) initial[i] = 127.25f;
++    for (uint64_t i = part_n; i < part_n + guard; i++) ref[i] = 127.25;
++
++    ds4_gpu_tensor *gmid = upload(mid, mid_n);
++    ds4_gpu_tensor *gsel = ds4_gpu_tensor_alloc((uint64_t)T * slots * sizeof(int32_t));
++    ds4_gpu_tensor *gpart = upload(initial, part_n + guard);
++    require_ok(gmid && gsel && gpart &&
++               ds4_gpu_tensor_write(gsel, 0, selected, (uint64_t)T * slots * sizeof(int32_t)),
++               "Q6_K down test upload");
++    float *generic = malloc(part_n * sizeof(*generic));
++    require_ok(generic != NULL, "Q6_K generic output allocation");
++    for (uint32_t mode = 0; mode < 2u; mode++) {
++        setenv("DS4_QWEN4_Q6K_DOWN", mode ? "1" : "0", 1);
++        require_ok(ds4_gpu_qwen4_moe_down_q6k_enabled() == (int)mode,
++                   mode ? "Q6_K down opt-in enabled" : "Q6_K down opt-in disabled");
++        require_ok(ds4_gpu_qwen4_moe_down_tensor(gpart, gmid, gsel, a->base, a->size,
++                                                 down_off, 14u, NE, T, slots, F, out_dim,
++                                                 shared_off, shared_type),
++                   mode ? "Q6_K specialized down" : "Q6_K generic down");
++        char name[128];
++        snprintf(name, sizeof(name), "Q6_K down mode=%u out=%u T=%u shared=%u +guard",
++                 mode, out_dim, T, shared_type);
++        check_tensor(name, gpart, ref, part_n + guard, 2e-5);
++        if (mode == 0u) {
++            float *got = download(gpart, part_n);
++            memcpy(generic, got, part_n * sizeof(*generic));
++            free(got);
++        } else {
++            float *got = download(gpart, part_n);
++            check_exact_f32("Q6_K specialized down preserves generic bits", got, generic, part_n);
++            free(got);
++        }
++    }
++    free(generic);
++    require_ok(!ds4_gpu_qwen4_moe_down_tensor(gpart, gmid, gsel, a->base, a->size,
++                                              down_off, 14u, NE, T, slots, F + 1u, out_dim,
++                                              shared_off, shared_type),
++               "Q6_K down rejects a partial activation group");
++    unsetenv("DS4_QWEN4_Q6K_DOWN");
++    ds4_gpu_tensor_free(gpart);
++    ds4_gpu_tensor_free(gsel);
++    ds4_gpu_tensor_free(gmid);
++    free(initial);
++    free(ref);
++    free(selected);
++    free(mid);
++    free(shared_w);
++    free(down_w);
++    a->used = arena_used;
++    g_rng = rng;
++}
++#endif
++
+ static void test_moe(arena_t *a, uint32_t NE, uint32_t slots, uint32_t E, uint32_t F, uint32_t T, uint32_t wtype) {
+     test_moe_types(a, NE, slots, E, F, T, wtype, wtype ? 8u : 0u);
+ }
+@@ -5551,6 +5638,14 @@ int main(void) {
+     }
+ #endif
+ #ifdef __APPLE__
++    if (getenv("DS4_TEST_QWEN4_Q6K_DOWN_ONLY")) {
++        test_q6k_down_rows(&arena, 2048, 1, 14u);
++        test_q6k_down_rows(&arena, 2048, 2, 8u);
++        test_q6k_down_rows(&arena, 2048, 9, 14u);
++        test_q6k_down_rows(&arena, 1027, 2, 14u);
++        printf("isolated Q6_K down tests passed\n");
++        return 0;
++    }
+     const char *qwen35_graph_only = getenv("DS4_TEST_QWEN35_GRAPH_ONLY");
+     if (qwen35_graph_only && qwen35_graph_only[0] && strcmp(qwen35_graph_only, "0") != 0) {
+         test_qwen35_graph(&arena);
+@@ -5699,6 +5794,10 @@ int main(void) {
+     test_moe(&arena, 16, 10, 2560, 640, 2, 12u);
+ #ifdef __APPLE__
+     test_q6_K_split(&arena);
++    test_q6k_down_rows(&arena, 2048, 1, 14u);
++    test_q6k_down_rows(&arena, 2048, 2, 8u);
++    test_q6k_down_rows(&arena, 2048, 9, 14u);
++    test_q6k_down_rows(&arena, 1027, 2, 14u);
+     test_moe_types(&arena, 8, 6, 2048, 512, 1, 12u, 14u);
+     test_moe_types(&arena, 8, 6, 2048, 512, 2, 12u, 14u);
+     test_moe_types(&arena, 8, 6, 2048, 512, 8, 12u, 14u);

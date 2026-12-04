@@ -198,21 +198,29 @@ helper reconstructs the superblock, scale group, packed-byte position, and
 high bits for every value. The generic `kernel_qwen4_moe_down` uses four
 simdgroups and two rows per group.
 
-The reference is llama.cpp's `kernel_mul_mv_q6_K_f32_impl()` in pinned
+The reference for the packed Q6_K value formula is llama.cpp's
+`kernel_mul_mv_q6_K_f32_impl()` in pinned
 `ggml/src/ggml-metal/kernels/mul_mv.metal`, already reflected by ds4's dense
 `kernel_qwen35_q6_K_matmul_f32` and routed GLM `kernel_glm_q6_K_down_f32`.
-It loads 16 activations once per lane and superblock, reuses them across two
-weight rows, decodes four Q6_K values per packed-byte group, and performs one
-simd reduction per row. The new kernel uses this algorithm directly on the
-Qwen routed/shared partial-output layout; it does not call the GLM kernel or
-change the MoE reduction.
+A direct two-row port was prototyped but rejected after independent tests and
+fixed-value diagnostics showed unstable output; those diagnostic versions are
+not shipped. The selected implementation instead preserves the generic
+four-simdgroup lane map and accumulation order. For each lane it derives the
+Q6_K superblock, quarter, ql/qh offsets, shifts, and scale index once, loads
+`d` and `scale` once per superblock, and loads the eight packed values
+directly. An explicit float `value` followed by `fma(value, y, acc)` preserves
+the generic kernel's bitwise accumulation. It removes per-weight helper calls
+and repeated index arithmetic without changing activation reuse or MoE
+reduction.
 
 ### Kernel and dispatch
 
 Add `kernel_qwen4_moe_down_q6k` and host enum/name entries at the end of the
 existing Qwen kernel tables. For routed Q6_K rows and a Q6_K shared expert,
-use two simdgroups of two rows, grid `(ceil(out_dim/4), n_slots+has_shared,
-T)`. Load `mid` once per superblock and reuse it for both rows. A non-Q6_K
+retain the generic geometry of four simdgroups and two rows per group, grid
+`(ceil(out_dim/8), n_slots+has_shared, T)`. Each lane computes its packed
+offsets once per row and its `d` and `scale` once per superblock. Explicit
+`value` plus `fma(value, y, acc)` preserves generic bitwise outputs. A non-Q6_K
 shared expert retains `qwen4_row_dot()` for that slot. Selected-expert lookup,
 partial output indexing, ragged `out_dim`, and Q4_K/other routed types retain
 their existing behavior.
