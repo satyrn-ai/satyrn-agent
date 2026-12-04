@@ -164,12 +164,22 @@ Implement Q5_0 according to llama.cpp `dequantize_row_q5_0`: 32 values per
 requested rows with `pread`, dequantize to F32, reject non-finite scales, and
 preserve the current sorted/batched request behavior and error recovery.
 
-Keep n-gram bytes out of GPU tensor spans and accelerator caches. Because the
-stock table is embedded before other weights, do not unmap the file suffix or
-require page alignment. Whole-file warming must skip the n-gram range. The
-existing trailing BF16 layout remains supported with its disk-only suffix
-mapping. Tests must cover exact Q5_0 values, duplicate/out-of-order rows,
-truncation, bad types/widths, non-finite values, and both file layouts.
+Keep n-gram bytes out of GPU tensor spans, Metal model views, residency sets,
+and accelerator caches. Flash Next avoids whole-table residency because its
+trailing BF16 table is removed from `m->size` before `ds4_gpu_set_model_map_range`.
+The stock Q5_0 table instead precedes other weights, so retaining the full mapping
+without changing the caller would request all 33.54 GiB, including its 13.11 GiB
+n-gram payload. The observed block is `requestResidency` in
+`ds4_gpu_finish_model_views`, not shader compilation. For an embedded table,
+build the Metal map from `weights_model_map_spans` and call
+`ds4_gpu_set_model_map_spans` so the table is absent from every Metal view and
+the residency set while CPU `pread` continues to serve rows. Do not unmap the
+file suffix or require page alignment. Whole-file warming must skip the n-gram
+range. The existing trailing BF16 layout and its contiguous Metal map remain
+unchanged. Tests must cover exact Q5_0 values, duplicate/out-of-order rows,
+truncation, bad types/widths, non-finite values, both file layouts, and exclusion
+of embedded n-gram ranges from the selected Metal map spans. Future model runs
+use `timeout -k 10` because plain `timeout` left a process alive after SIGTERM.
 
 ### 4.4 Tokenizer and template deltas from llama.cpp #33626
 

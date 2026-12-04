@@ -1,0 +1,141 @@
+From 5dc50b0a06d0213a5faed11584ad2272a3248357 Mon Sep 17 00:00:00 2001
+From: Koudai Aono <koxudaxi@gmail.com>
+Date: Fri, 4 Dec 2026 17:34:10 +0900
+Subject: [PATCH 23/23] qwen4: exclude embedded n-grams from Metal residency
+
+Build Metal model maps from weighted tensor spans for embedded n-gram tables. The trailing BF16 layout keeps its contiguous map, while stock Q5_0 tables stay accessible through CPU pread without joining Metal views or the residency set. This avoids requesting the full 33.54 GiB GGUF on a 36 GB host.
+
+Verified by host span assertions and a two-token Metal run: two disjoint shared buffers map 20.41 GiB instead of the whole file. Also checks the Qwen4 attention and GDN head shapes.
+
+Upstream: not offered, fork only
+Retire-when: embedded Qwen n-gram tables are excluded from Metal residency upstream
+Carried-commits: none (authored here)
+---
+ ds4.c                      | 47 ++++++++++++++++++++++++++++++--------
+ tests/test_qwen4_kernels.c |  1 +
+ tests/test_qwen4_model.c   | 21 +++++++++++++++++
+ 3 files changed, 60 insertions(+), 9 deletions(-)
+
+diff --git a/ds4.c b/ds4.c
+index 633b5085..aefe302f 100644
+--- a/ds4.c
++++ b/ds4.c
+@@ -73909,6 +73909,29 @@ static bool engine_dflash_load(ds4_engine *e, const ds4_engine_options *opt) {
+     return true;
+ }
+ 
++static bool qwen4_model_map_spans(const ds4_engine *e, ds4_model_map_span_vec *spans) {
++    if (!e || !e->model.ngram_tensor || e->model.ngram_tensor->abs_offset >= e->model.size)
++        return false;
++    return weights_model_map_spans(&e->weights, 0, DS4_N_LAYER - 1u, true, spans);
++}
++
++static bool qwen4_set_model_map(const ds4_engine *e) {
++    ds4_model_map_span_vec spans;
++    if (!qwen4_model_map_spans(e, &spans)) return ds4_gpu_set_model_map(e->model.map, e->model.size);
++    uint64_t *offsets = xmalloc((size_t)spans.len * sizeof(offsets[0]));
++    uint64_t *sizes = xmalloc((size_t)spans.len * sizeof(sizes[0]));
++    for (size_t i = 0; i < spans.len; i++) {
++        offsets[i] = spans.v[i].off;
++        sizes[i] = spans.v[i].end - spans.v[i].off;
++    }
++    const bool ok = ds4_gpu_set_model_map_spans(e->model.map, e->model.size,
++                                                offsets, sizes, spans.len, spans.max_tensor_bytes) != 0;
++    free(offsets);
++    free(sizes);
++    free(spans.v);
++    return ok;
++}
++
+ static int ds4_engine_open_internal(ds4_engine **out,
+                                      const ds4_engine_options *opt,
+                                      const ds4_gpu_config *gpu_cfg) {
+@@ -74325,8 +74348,7 @@ static int ds4_engine_open_internal(ds4_engine **out,
+             }
+ #ifndef DS4_NO_GPU
+             if (ds4_backend_uses_graph(e->backend)) {
+-                bool ready = ds4_gpu_init() &&
+-                    ds4_gpu_set_model_map(e->model.map, e->model.size);
++                bool ready = ds4_gpu_init() && qwen4_set_model_map(e);
+                 if (ready && getenv("DS4_QWEN4_GPU")) {
+                     /* Use the normal file-backed CUDA cache, not per-tensor
+                      * copies from pageable mmap during the first forward. */
+@@ -75147,13 +75169,20 @@ static int ds4_engine_open_internal(ds4_engine **out,
+                                                         spans.max_tensor_bytes);
+             free(spans.v);
+         } else {
+-            e->startup_model_span_bytes = e->model.size > e->model.tensor_data_pos ?
+-                e->model.size - e->model.tensor_data_pos : 0;
+-            model_map_ok = ds4_gpu_set_model_map_range(e->model.map,
+-                                                       e->model.size,
+-                                                       e->model.tensor_data_pos,
+-                                                       e->model.size - e->model.tensor_data_pos,
+-                                                       e->model.max_tensor_bytes);
++            ds4_model_map_span_vec spans;
++            if (qwen4_model_map_spans(e, &spans)) {
++                e->startup_model_span_bytes = model_map_span_vec_total_bytes(&spans);
++                free(spans.v);
++                model_map_ok = qwen4_set_model_map(e);
++            } else {
++                e->startup_model_span_bytes = e->model.size > e->model.tensor_data_pos ?
++                    e->model.size - e->model.tensor_data_pos : 0;
++                model_map_ok = ds4_gpu_set_model_map_range(e->model.map,
++                                                           e->model.size,
++                                                           e->model.tensor_data_pos,
++                                                           e->model.size - e->model.tensor_data_pos,
++                                                           e->model.max_tensor_bytes);
++            }
+         }
+         if (!model_map_ok) {
+             fprintf(stderr,
+diff --git a/tests/test_qwen4_kernels.c b/tests/test_qwen4_kernels.c
+index 496e6c1f..aad5f73c 100644
+--- a/tests/test_qwen4_kernels.c
++++ b/tests/test_qwen4_kernels.c
+@@ -5632,6 +5632,7 @@ int main(void) {
+     test_router(&arena, 32, 10, 5);
+     printf("attention\n");
+     test_attention(&arena, 24, 2, 256, 64, 4, 128, 2, 21);
++    test_attention(&arena, 16, 2, 256, 64, 4, 128, 2, 21);
+     test_attention(&arena, 4, 2, 32, 8, 4, 32, 2, 30);
+ #ifdef __APPLE__
+     test_attention_rows(&arena);
+diff --git a/tests/test_qwen4_model.c b/tests/test_qwen4_model.c
+index 580462ff..16ecb0b5 100644
+--- a/tests/test_qwen4_model.c
++++ b/tests/test_qwen4_model.c
+@@ -327,6 +327,7 @@ static void stock_tensor(ds4_tensor *t, uint32_t type, uint64_t d0, uint64_t d1)
+     t->dim[0] = d0;
+     t->dim[1] = d1;
+     t->elements = d0 * d1;
++    t->bytes = t->elements * 2u;
+ }
+ 
+ static void check_stock_graph_types(void) {
+@@ -383,6 +384,26 @@ static void check_stock_graph_types(void) {
+     assert(tensor_type_is_qwen4_dense(DS4_TENSOR_Q6_K));
+     assert(tensor_type_is_qwen4_dense(DS4_TENSOR_BF16));
+     assert(qwen4_graph_weights_supported(&w));
++
++    w.ple_embd->abs_offset = 100;
++    w.ple_embd->bytes = 100;
++    for (size_t i = 0; i < n; i++) {
++        if (&t[i] != w.ple_embd && t[i].abs_offset == 0) t[i].abs_offset = 1000;
++    }
++    ds4_engine engine = {0};
++    engine.model.ngram_tensor = w.ple_embd;
++    engine.model.size = 1000;
++    engine.weights = w;
++    ds4_model_map_span_vec spans;
++    assert(qwen4_model_map_spans(&engine, &spans));
++    bool found_token = false;
++    for (size_t i = 0; i < spans.len; i++) {
++        assert(spans.v[i].end <= 100 || spans.v[i].off >= 200);
++        if (spans.v[i].off <= 1000 && spans.v[i].end > 1000) found_token = true;
++    }
++    assert(found_token);
++    free(spans.v);
++
+     l->ffn_down_exps->dim[0] = 128;
+     assert(!qwen4_graph_weights_supported(&w));
+     l->ffn_down_exps->dim[0] = 512;
