@@ -828,9 +828,29 @@ reported `ds4py: command not found` because `ds4py` was off `PATH`, and
 `CUDA_ARCH=sm_86`, so `__dp4a` was undefined. The `sm_86` run above is the
 reconstruction evidence.
 
+### PR 49 CPU build regression fix
+
+Status: **fixed and independently rebuilt.** Patch 0025 placed
+`ds4_builtin_mtp_rebuild_at_checkpoint` outside `DS4_HAS_QWEN4_GPU` even though
+its graph type and allocation helpers exist only inside that guard. The CPU
+build failed with `unknown type name 'ds4_qwen4_gpu_graph'`. Native commit
+`14c2c267ae96dd17399c56a4afb7b7fc951d2d07` adds the guard around only this
+helper; its caller was already guarded. Outer commit
+`c129dadbde0589a6d6cffbb2bb84bac74c364e8a` exports that two-line source change
+without changing GPU behavior.
+
+The focused qwen35 CPU build changed from the recorded failure to exit 0. The
+complete CPU check/build, CUDA `sm_86` check/build, shell suite (`50 passed`),
+model-free suite (`492 passed`, `100.00%` coverage) and static gate all passed.
+Evidence files use the `evidence/pr49-cpu-build-fix-` prefix. The parent also
+rebuilt qwen35 on CPU successfully
+(`evidence/pr49-cpu-build-fix-parent-verification.log`). These are build and
+portable results, not new live model evidence.
+
 ### Remaining
 
 Task 7 Metal (implementation, defaults, live gates), Satyrn/Metal adoption and
-full Task 12 remain pending. The Qwen live regression also remains blocked on
-device capacity. CUDA weights remain host-mapped; no residency,
-performance-parity or adoption claim is made. Task 7 is not marked complete.
+full Task 12 remain pending. CUDA Task 11 still needs the remaining formal
+serial Qwen parser and generation cases; one default-context serial prompt
+passed on the RTX 3090. CUDA weights remain host-mapped, so no residency or
+performance-parity claim is made. Task 7 is not marked complete.
