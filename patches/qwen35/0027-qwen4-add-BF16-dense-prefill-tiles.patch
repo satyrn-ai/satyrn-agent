@@ -1,7 +1,7 @@
 From 8bcd3727b90498ea077e3446c0df427cb7102c85 Mon Sep 17 00:00:00 2001
 From: Koudai Aono <koxudaxi@gmail.com>
 Date: Fri, 4 Dec 2026 22:22:36 +0900
-Subject: [PATCH 27/38] qwen4: add BF16 dense prefill tiles
+Subject: [PATCH 27/39] qwen4: add BF16 dense prefill tiles
 
 Accept BF16 in the existing dense-mm host and shader, converting each uint16 value to F32 with a 16-bit shift. Route only batches above 64 rows through the tile so every decode batch keeps its current kernels, and preserve the legacy A/B switch. Cover independent BF16 references, ragged shapes, k-splits, and dense-mm/multi-GEMV timing.
 Upstream: not offered, fork only
