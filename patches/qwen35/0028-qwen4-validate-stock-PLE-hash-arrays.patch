@@ -1,7 +1,7 @@
 From 9fa4f8570b3b91094476c8159caa2255f4af23e1 Mon Sep 17 00:00:00 2001
 From: Koudai Aono <koxudaxi@gmail.com>
 Date: Fri, 4 Dec 2026 23:25:06 +0900
-Subject: [PATCH 28/36] qwen4: validate stock PLE hash arrays
+Subject: [PATCH 28/37] qwen4: validate stock PLE hash arrays
 
 Require the exact stock 35B multipliers, head offsets, and vocabulary sizes when selecting the 35B profile, while leaving Flash Next arrays unchanged. Add one altered-entry rejection fixture for each array.
 Upstream: not offered, fork only
