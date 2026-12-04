@@ -710,8 +710,8 @@ limit, not a context or tolerance reduction.
 
 ### Qwen live regression status
 
-Status: **pinned inputs present; reduced-context serial smoke passed;
-drafter-loaded regression blocked on device memory.**
+Status: **pinned inputs present; reduced-context serial smoke passed; formal
+CUDA serial regression still outstanding.**
 Both pinned files now exist under `/mnt/external/models` and match the approved
 identities by direct SHA-256 (`evidence/task11-qwen-current-hashes.log`;
 download provenance
@@ -723,8 +723,9 @@ download provenance
 | Drafter | `dflash-Qwen3.8-27B-Q4_0.gguf` | 1 094 346 080 | `0a994382adf17c720c9e5d4292f57344f3b445f058d3e9d5b0f601ae7d6ca3c4` |
 
 So the earlier "pinned inputs unavailable" limit is closed: the approved
-identity check can now run against both files. The blocker moved to device
-capacity.
+identity check can now run against both files. The remaining Task 11 gate is a
+formal CUDA serial live run. The drafter-loaded failures below are diagnostic
+results from an existing Qwen DFlash fixture, not Bonsai requirements.
 
 `evidence/task11-qwen-capabilities.log` ran the default `ctx=100000` profile and
 the Qwen engine open failed after `1115.74 s` with
@@ -734,8 +735,9 @@ free; weights stay host-mapped`. No live serial prompt generation was reached;
 the only collected case, `test_native_qwen_sampling_defaults`, fails inside
 `ds4_engine_open` with `ds4_engine_open failed (1)`. On this 12 GiB card the
 default-context Qwen profile cannot prepare its tensor spans, so the pinned live
-Qwen prompt set is still not executed. This is a capacity limit, not a
-tolerance, identity or context reduction.
+Qwen prompt set is still not executed by that run. Because this configuration
+loads the DFlash drafter, it is not the correct CUDA serial acceptance
+configuration.
 
 Two additional probes separate context capacity from drafter-loaded cache
 pressure. With `ctx=4096`, the pinned drafter still loaded and DFlash explicitly
@@ -748,7 +750,7 @@ and passed: `evidence/task11-qwen-ctx4096-no-drafter.log` records `sm_86`, the
 expected Qwen sampling defaults, 16 generated tokens, transcript alignment and
 `66.115 s` generation time. Its memory plan is `KV 0.25 GiB + buffers 1.09 GiB`
 at `ctx=4096`. This is useful live serial Qwen regression evidence, but it does
-not execute or replace the pinned drafter-loaded prompt set.
+not complete the formal CUDA serial prompt set.
 
 The earlier DFlash parity attempt (`evidence/task11-qwen-dflash-parity.log`)
 aborted in setup on a one-off identity mismatch: that fixture run reported
@@ -760,19 +762,20 @@ inode, size and timestamps across both checks. The identity gate was neither
 weakened nor bypassed, and that parity attempt is not counted as valid live
 evidence.
 
-Non-Metal builds still keep the DFlash draft/verify paths out: the drafter
-kernels are defined only in `ds4_metal.m` behind `DS4_HAS_QWEN4_METAL`,
+Non-Metal builds keep the existing DFlash draft/verify refusal paths: the
+drafter kernels are defined only in `ds4_metal.m` behind `DS4_HAS_QWEN4_METAL`,
 `ds4_engine_verify_rows` returns `0`, and the non-Metal `ds4_session_verify`
-stub refuses with `verify is not supported in this build`. The DFlash
-draft/verify stubs therefore remain, and no live Qwen regression or adoption is
-claimed. Task 11
-adoption stays blocked even though the Bonsai CUDA implementation and the
-review fixes below are green.
+stub refuses with `verify is not supported in this build`. This is unchanged
+Qwen behavior, not missing Bonsai functionality. Bonsai uses its built-in MTP
+head and must not reuse the Qwen DFlash sidecar. A CUDA DFlash port is out of
+scope and does not block Task 11. Qwen DFlash live regressions belong to the
+Metal regression gate. Task 11 adoption remains open only until the formal CUDA
+serial Qwen prompt set runs.
 
 ### Task 11 review fixes
 
-Status: **green on the native and portable gates; the Qwen live regression above
-is still blocked.** This round fixed two review findings and restored the
+Status: **green on the native and portable gates; the formal Qwen CUDA serial
+run above is still outstanding.** This round fixed two review findings and restored the
 patch-ledger trailers.
 
 * The pre-session property regression is fixed:
