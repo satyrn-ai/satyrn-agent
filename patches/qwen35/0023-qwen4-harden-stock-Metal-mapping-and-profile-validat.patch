@@ -1,4 +1,4 @@
-From eca5eee8b1685638c88d417faf6a28a6d61ceb00 Mon Sep 17 00:00:00 2001
+From 94ecefa55f8108fbfbad241461ad2c31d389d91f Mon Sep 17 00:00:00 2001
 From: Koudai Aono <koxudaxi@gmail.com>
 Date: Fri, 4 Dec 2026 18:37:17 +0900
 Subject: [PATCH 23/24] qwen4: harden stock Metal mapping and profile
@@ -7,11 +7,8 @@ Subject: [PATCH 23/24] qwen4: harden stock Metal mapping and profile
 Exclude embedded Q5_0 n-grams from Metal model views and residency spans while preserving trailing BF16 mappings and CPU pread. Return success for host-only builds without GPU mapping.
 
 Bound fused views to their source payloads, size the view-name arena for eight names per layer, require split metadata and exact 35B rope sections, and use one profile gate for the chat contract. Restrict BF16 HC/PLE admission and tests to Metal, cover full-attention stock graph types, and ignore the host test binary.
-
 Upstream: not offered, fork only
-
 Retire-when: embedded Qwen n-gram residency exclusion and stock Qwen4 profile validation are implemented upstream
-
 Carried-commits: none (authored here)
 ---
  .gitignore                 |   1 +
