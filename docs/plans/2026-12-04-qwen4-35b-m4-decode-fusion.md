@@ -15,7 +15,7 @@
 - `$E` means `$HOME/work/satyrn-handoff/evidence/qwen4-35b`; new evidence goes under `$E/performance/decode-fusion`.
 - Use the unmodified stock GGUF; no repack or quantization change.
 - Do not change Q6_K linear pairing, prefill (`n_tok > 64`), external MTP, CUDA/ROCm, NAX, GDN/QSA, or multi-GPU behavior.
-- Preserve F16/F32/Q8 behavior, alias rejection, output guards, and the separate HC path for prefill.
+- Preserve F16/F32/Q8 behavior, alias rejection, output guards, the separate HC path for prefill, and the historical F16 default on M3 Ultra and CUDA.
 - Before every build/model run, check `lsof | grep -E '\.gguf|libds4'`; run one model process at a time and use `timeout -k 10` for model runs.
 - Export through `ds4-export`, verify `ds4-check --model qwen35`, and include all required trailers.
 - All repository docs, evidence, commits, and PR text must be English.
@@ -24,7 +24,7 @@
 ## Review Focus
 
 - BF16 inject values and alias handling: exact F32 comparisons plus both rejection paths.
-- Dedicated enable predicate: opt-in combine-norm changes without enabling the Q8 pair; the default is explicitly off.
+- Dedicated enable predicate: opt-in BF16 combine-norm without enabling the Q8 pair; Metal defaults off while historical F16 defaults on M3 Ultra and CUDA remain enabled.
 - Decode-only state: prefill and external-MTP draft dispatch remain unchanged.
 - Numerical acceptance: same argmax, KL ≤ 0.0000416593, max absolute delta ≤ 0.607279, otherwise stop and isolate.
 - Performance claims: same-binary A/B plus medians of at least three fresh processes per context.

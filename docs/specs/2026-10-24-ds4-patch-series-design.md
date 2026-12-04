@@ -79,20 +79,21 @@ CUDA-only, so the Metal gate does not apply to them. The gate for those five was
 Qwen3.8-27B-Q4_K_M.gguf bash tests/ds4_e2e_test.sh` on an Apple M4 Max: the
 CUDA additions left the Metal paths working, which is what adoption required.
 
-`ds4-check --model qwen35` applies all 34 patches onto a pristine clone of the
+`ds4-check --model qwen35` applies all 35 patches onto a pristine clone of the
 pin, and the reconstructed tree matches `.ds4/tree` byte for byte in every file
 the series touches.
 
-Every one of the 34 carries `Upstream:`, `Retire-when:` and
+Every one of the 35 carries `Upstream:`, `Retire-when:` and
 `Carried-commits:`. `0014`-`0018` shipped without them and were reworded in the
 scratch tree and re-exported, not edited in their generated files.
 
 ### 2.2 Stock Qwen4-35B on Metal
 
-`qwen35/0019`-`0034` add the stock 35B model, quantized n-grams, stock Metal
+`qwen35/0019`-`0035` add the stock 35B model, quantized n-grams, stock Metal
 quantizations, chat behavior, residency/profile hardening, Q6_K tiled MoE,
 BF16 dense prefill tiles, PLE hash validation, opt-in BF16 decode
-combine-norm, tool-result delimiters, and backend-specific fusion tests:
+combine-norm, tool-result delimiters, backend-specific fusion tests, and
+preserved F16 combine-norm defaults:
 
 | File | Patch | Carried commits | Upstream | Metal gate |
 | --- | --- | --- | --- | --- |
@@ -112,6 +113,7 @@ combine-norm, tool-result delimiters, and backend-specific fusion tests:
 | `qwen35/0032` | close tool results with the required newline | none, authored here | not offered, fork only | pass, M4 Max |
 | `qwen35/0033` | gate decode fusion tests to Metal | none, authored here | not offered, fork only | pass, M4 Max |
 | `qwen35/0034` | align multimodal tool result rendering | none, authored here | not offered, fork only | pass, M4 Max |
+| `qwen35/0035` | preserve F16 combine norm defaults | none, authored here | not offered, fork only | pass, M4 Max |
 
 The Qwen4 gate includes the reconstructed native suites, live stock-GGUF
 inference and tool calls, fixed-position logit comparisons, and three-run
