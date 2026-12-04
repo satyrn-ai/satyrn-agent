@@ -1,4 +1,4 @@
-From e8d0b1cb5770c7a3982d347e12aa988819819b9e Mon Sep 17 00:00:00 2001
+From 14c2c267ae96dd17399c56a4afb7b7fc951d2d07 Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Roch=C3=A9=20Compaan?= <roche@upfrontsoftware.co.za>
 Date: Thu, 3 Dec 2026 21:05:59 +0200
 Subject: [PATCH 25/25] fix(ds4): rebuild built-in MTP after checkpoint
@@ -25,16 +25,16 @@ Upstream: not offered, fork only
 Retire-when: upstream supports Bonsai 2.5 built-in MTP
 Carried-commits: none (authored here)
 ---
- ds4.c                     |  60 ++++++++++-
+ ds4.c                     |  62 +++++++++++-
  ds4.h                     |   3 +
  ds4_cuda.cu               |   8 ++
  ds4_gpu.h                 |   3 +
  ds4_metal.m               |   5 +
  tests/test_bonsai25_mtp.c | 203 +++++++++++++++++++++++++++++++++++++-
- 6 files changed, 274 insertions(+), 8 deletions(-)
+ 6 files changed, 276 insertions(+), 8 deletions(-)
 
 diff --git a/ds4.c b/ds4.c
-index d90f7dd0..50dc0912 100644
+index d90f7dd0..d216df0c 100644
 --- a/ds4.c
 +++ b/ds4.c
 @@ -76408,6 +76408,17 @@ int ds4_engine_model_variant(const ds4_engine *e) {
@@ -55,10 +55,11 @@ index d90f7dd0..50dc0912 100644
  bool ds4_engine_has_reasoning_effort(ds4_engine *e) {
      (void)e;
      return g_ds4_qwen_reasoning_effort;
-@@ -90839,6 +90850,51 @@ static void ds4_builtin_mtp_record_commit(ds4_builtin_mtp *m, int n_draft, int n
+@@ -90839,6 +90850,53 @@ static void ds4_builtin_mtp_record_commit(ds4_builtin_mtp *m, int n_draft, int n
      if ((uint64_t)n_draft > accepted) m->discarded_tails += (uint64_t)n_draft - accepted;
  }
  
++#ifdef DS4_HAS_QWEN4_GPU
 +/* OFF frees the MTP cache, and ordinary steps advance the target graph without
 + * capturing MTP rows.  A later ON at a synchronized checkpoint must therefore
 + * replay the committed transcript into a fresh cache instead of refusing or
@@ -103,11 +104,12 @@ index d90f7dd0..50dc0912 100644
 +    }
 +    return 0;
 +}
++#endif /* DS4_HAS_QWEN4_GPU */
 +
  int ds4_session_builtin_mtp_configure(ds4_session *s, int mode, int draft_tokens, float p_min,
                                        char *err, size_t errlen) {
      if (!s) {
-@@ -90871,9 +90927,7 @@ int ds4_session_builtin_mtp_configure(ds4_session *s, int mode, int draft_tokens
+@@ -90871,9 +90929,7 @@ int ds4_session_builtin_mtp_configure(ds4_session *s, int mode, int draft_tokens
              payload_set_err(err, errlen, "built-in MTP cannot be enabled with a DFlash drafter");
              return 1;
          }
