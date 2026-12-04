@@ -228,7 +228,8 @@ Add `ds4_gpu_qwen4_moe_down_q6k_enabled()` and
 for same-binary measurement. Explicit 0 always selects the old kernel;
 explicit 1 enables the new kernel on Metal when the shape is valid. If the
 acceptance gates pass, a separate test-first change makes the default on only
-for `ds4_gpu_device_name_contains("M4 Max")`; other device defaults and all
+for an Apple-guarded `ds4_gpu_device_is_m4_max()` predicate implemented with
+`ds4_gpu_device_name_contains("M4 Max")`; other device defaults and all
 non-Metal backends remain unchanged.
 
 ### Tests and rollback
