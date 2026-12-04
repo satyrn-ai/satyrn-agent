@@ -1,7 +1,7 @@
 From 180ca8a2d0ca246c0a12e8d569cc8d2a1e308627 Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Roch=C3=A9=20Compaan?= <roche@upfrontsoftware.co.za>
 Date: Wed, 11 Nov 2026 11:56:27 +0200
-Subject: [PATCH 12/23] qwen35: reach the dense graph on CUDA
+Subject: [PATCH 12/24] qwen35: reach the dense graph on CUDA
 
 Restructure the single #if defined(__APPLE__) block that wrapped the whole
 qwen35 graph so the neutral parts compile on every GPU build:

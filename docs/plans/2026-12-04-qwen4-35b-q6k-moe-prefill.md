@@ -44,7 +44,7 @@
 - Export: `patches/qwen35/0024-qwen4-tile-q6_K-routed-down-prefill.patch`
 
 **Interfaces:**
-- Consumes: existing `ds4_gpu_qwen4_moe_mm_mid_tensor`, `ds4_gpu_qwen4_moe_mm_down_tensor`, packed `dequantize_q6_K_packed`, and the current raw16 structure.
+- Consumes: existing `ds4_gpu_qwen4_moe_mm_mid_tensor`, `ds4_gpu_qwen4_moe_mm_down_tensor`, and packed `dequantize_q6_K_packed`.
 - Produces: Q6_K (`type == 14`) staged as 16 half values per group for simdgroup tiles; `qwen4_expert_type_has_mm(14)` returns true only on Apple builds, and both Metal mid/down entry points accept type 14.
 
 - [ ] **Step 1: Add the failing stock-shaped tiled tests**

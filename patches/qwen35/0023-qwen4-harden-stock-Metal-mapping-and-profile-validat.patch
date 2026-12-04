@@ -1,7 +1,7 @@
 From eca5eee8b1685638c88d417faf6a28a6d61ceb00 Mon Sep 17 00:00:00 2001
 From: Koudai Aono <koxudaxi@gmail.com>
 Date: Fri, 4 Dec 2026 18:37:17 +0900
-Subject: [PATCH 23/23] qwen4: harden stock Metal mapping and profile
+Subject: [PATCH 23/24] qwen4: harden stock Metal mapping and profile
  validation
 
 Exclude embedded Q5_0 n-grams from Metal model views and residency spans while preserving trailing BF16 mappings and CPU pread. Return success for host-only builds without GPU mapping.
