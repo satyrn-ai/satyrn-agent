@@ -79,11 +79,11 @@ CUDA-only, so the Metal gate does not apply to them. The gate for those five was
 Qwen3.8-27B-Q4_K_M.gguf bash tests/ds4_e2e_test.sh` on an Apple M4 Max: the
 CUDA additions left the Metal paths working, which is what adoption required.
 
-`ds4-check --model qwen35` applies all 24 patches onto a pristine clone of the
+`ds4-check --model qwen35` applies all 26 patches onto a pristine clone of the
 pin, and the reconstructed tree matches `.ds4/tree` byte for byte in every file
 the series touches.
 
-Every one of the 24 carries `Upstream:`, `Retire-when:` and
+Every one of the 26 carries `Upstream:`, `Retire-when:` and
 `Carried-commits:`. `0014`-`0018` shipped without them and were reworded in the
 scratch tree and re-exported, not edited in their generated files.
 
@@ -100,6 +100,8 @@ quantizations, chat behavior, residency/profile hardening, and Q6_K tiled MoE:
 | `qwen35/0022` | support the tokenizer and chat template | none, authored here | not offered, fork only | pass, M4 Max |
 | `qwen35/0023` | harden stock Metal mapping and profile validation | none, authored here | not offered, fork only | pass, M4 Max |
 | `qwen35/0024` | tile Q6_K routed-down prefill | none, authored here | not offered, fork only | pass, M4 Max |
+| `qwen35/0025` | gate stock graph test on Apple | none, authored here | not offered, fork only | pass, M4 Max |
+| `qwen35/0026` | align Q6_K tile gate with Metal | none, authored here | not offered, fork only | pass, M4 Max |
 
 The Qwen4 gate includes the reconstructed native suites, live stock-GGUF
 inference and tool calls, fixed-position logit comparisons, and three-run
