@@ -986,3 +986,58 @@ TDD evidence: after adding the captures and new expectations, the old contract
 produced `50 failed, 6 passed`; after the validator changes and correction of
 two test-matrix counts, `pytest tests/e2e/model_free/test_bonsai25_corpus.py -q`
 passed all 56 tests.
+
+## 20. Task 3 Q2_0 graph on Metal
+
+Status: **pass on the focused and reconstructed SDK 15 builds.** Native commit
+`9dffe16edadf8897caeed77ebabc49014e1eebfe` exports patch 0027
+`Add the Bonsai 2.5 Q2_0 Metal graph`; the reconstructed head is
+`2dc5ececa5ec0e3edadad729562df005b580cf6f`.
+
+The Metal transform supports the normalized forward/inverse Hadamard and sign
+order, the GDN value-head permutation and in-place embedding inversion. The
+group-64 Q2_0 product covers one-, two-, four-, eight- and nine-token tests.
+Shape, permutation, sign-table, activation/output buffer, overflow and mapped
+weight range checks run before dispatch. The shared MTP staging symbol remains
+an explicit refusal and Metal MTP capability remains off; adding that stub also
+fixes the inherited SDK 15 link failure
+`Undefined symbols: _ds4_gpu_bonsai25_mtp_stage_tensor`.
+
+Focused and reconstructed commands:
+
+```bash
+make -C .ds4/tree test-bonsai25-metal test-bonsai25-host
+make -C .ds4/tree test-qwen35-graph test-qwen35-oracle
+make -C .ds4/tree tests/test_bonsai25_live
+uv run --frozen bash tools/ds4-check.sh --model qwen35 --build --backend metal
+make -C .ds4/check/qwen35 test-bonsai25-metal test-bonsai25-host
+make -C .ds4/check/qwen35 test-qwen35-graph test-qwen35-oracle
+```
+
+All passed. The oracle reports zero butterfly/matrix difference on the tiny
+Bonsai graph and nonzero wrong-sign/wrong-direction fault deltas. Qwen graph,
+batch, verify and oracle regressions pass. The Metal device log reports
+`tensor_matmul=off` on SDK 15.
+
+The live command ran from the native tree so its relative `metal/*.metal`
+sources resolve; two initial invocations from the repository root failed before
+model load with `Metal source metal/flash_attn.metal not found`. The corrected
+focused and reconstructed runs both passed all five prompts at temperature 0
+with the pinned Q2_0 hash, zero token mismatches and worst absolute/relative
+selected-log-probability deltas 0.043371/0.018675 against bounds
+0.097/0.053. MTP was off and no draft/verify calls occurred.
+
+The existing live harness uses `ctx=4096` (smaller than the requested initial
+8192); this inherited code/plan difference was not treated as a gate change.
+The reconstructed run took 567.12 s. `/usr/bin/time -l` reported maximum host
+RSS 1326923776 bytes and peak memory footprint 1832896504 bytes; ds4 reported
+7.36 GiB resident model + 0.25 GiB KV + 1.09 GiB buffers = 8.70 GiB planned.
+Decode was about 4.07 tokens/s. Prefill by prompt was 0.106, 0.113, 0.110,
+0.129 and 0.107 tokens/s respectively. These are informative unoptimized
+numbers on the shared host, not a performance gate.
+
+TDD evidence is in the external evidence log set: the new target first failed
+at link because the Metal transform/Q2_0 symbols were absent. Shader compile
+failures and the intermediate grouped-inverse test error are preserved in
+`task3-metal-green-*.log`; the latter was a test bug that applied one 6144-wide
+inverse instead of six 1024-wide blocks and was fixed before the passing run.
