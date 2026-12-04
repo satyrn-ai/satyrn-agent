@@ -80,11 +80,11 @@ CUDA-only, so the Metal gate does not apply to them. The gate for those five was
 Qwen3.8-27B-Q4_K_M.gguf bash tests/ds4_e2e_test.sh` on an Apple M4 Max: the
 CUDA additions left the Metal paths working, which is what adoption required.
 
-`ds4-check --model qwen35` applies all eighteen onto a pristine clone of the pin,
-and the reconstructed tree matches `.ds4/tree` byte for byte in every file the
-series touches.
+`ds4-check --model qwen35` applies the full twenty-six-patch series onto a
+pristine clone of the pin, and the reconstructed tree matches `.ds4/tree` byte
+for byte in every file the series touches.
 
-Every one of the eighteen carries `Upstream:`, `Retire-when:` and
+Every patch in the series carries `Upstream:`, `Retire-when:` and
 `Carried-commits:`. `0014`-`0018` shipped without them and were reworded in the
 scratch tree and re-exported, not edited in their generated files.
 
@@ -105,29 +105,28 @@ files.
 
 ### 2.2 Bonsai 2.5 on CUDA
 
-`patches/qwen35/0019`-`0024` extend the same model directory with the Bonsai
+`patches/qwen35/0019`-`0025` extend the same model directory with the Bonsai
 2.5 ternary checkpoint path. They are CUDA-only: the Metal Bonsai product and
 its MTP defaults remain pending, so no Metal gate applies.
 
 | File | Patch | Carried commits | Upstream | Status |
 | --- | --- | --- | --- | --- |
-| `qwen35/0019` | Bonsai 2.5 host transforms and Q2_0 graph validation | none, authored here | not offered, fork only | carried; CUDA checks pass |
-| `qwen35/0020` | Bonsai 2.5 Q2_0 CUDA graph | none, authored here | not offered, fork only | carried; CUDA checks pass |
-| `qwen35/0021` | Bonsai 2.5 PQ2_0 host loading groundwork | none, authored here | not offered, fork only | carried; CUDA checks pass |
-| `qwen35/0022` | Bonsai 2.5 PTQ1_0 CUDA weight products | none, authored here | not offered, fork only | carried; CUDA checks pass |
-| `qwen35/0023` | Bonsai 2.5 built-in MTP on CUDA | none, authored here | not offered, fork only | carried; CUDA checks pass |
-| `qwen35/0024` | Fix short MTP continuation syncs on CUDA | none, authored here | not offered, fork only | carried; CUDA checks pass |
-| `qwen35/0025` | Fix built-in MTP after checkpoint reactivation | none, authored here | not offered, fork only | carried; CUDA checks pass |
+| `qwen35/0019` | Bonsai 2.5 host transforms and Q2_0 graph validation | none, authored here | not offered, fork only | adopted; CUDA checks pass |
+| `qwen35/0020` | Bonsai 2.5 Q2_0 CUDA graph | none, authored here | not offered, fork only | adopted; CUDA checks pass |
+| `qwen35/0021` | Bonsai 2.5 PQ2_0 host loading groundwork | none, authored here | not offered, fork only | adopted; CUDA checks pass |
+| `qwen35/0022` | Bonsai 2.5 PTQ1_0 CUDA weight products | none, authored here | not offered, fork only | adopted; CUDA checks pass |
+| `qwen35/0023` | Bonsai 2.5 built-in MTP on CUDA | none, authored here | not offered, fork only | adopted; CUDA checks pass |
+| `qwen35/0024` | Fix short MTP continuation syncs on CUDA | none, authored here | not offered, fork only | adopted; CUDA checks pass |
+| `qwen35/0025` | Fix built-in MTP after checkpoint reactivation | none, authored here | not offered, fork only | adopted; CUDA checks pass |
 
 The CUDA checks run on the RTX 3060 described in the validation report. They
 use the PTQ1_0 artifact
 `e0fc5f3d47b9c926d52677d303b19df356a2376614b3e1cb9973865fc04ca431`,
 host-mapped weights, the dedicated Bonsai live fixture, and explicit consumer
-`3/0` acceptance. The patches are **not adopted** yet: Task 11 also requires a
-live pinned Qwen CUDA regression, and the pinned Qwen target and drafter files
-are unavailable on this host (the found target fails the approved identity
-check). The native Qwen host/oracle/CUDA suites pass, but they
-do not replace that live prompt set.
+`3/0` acceptance. The patches are **adopted for the recorded CUDA gates**:
+the final RTX 3090 run also passed all five qwen35 native suites and the full
+serial Qwen behavioral prompt set against the approved target identity. Metal
+and Qwen DFlash acceptance remain outside this CUDA adoption.
 
 `ds4-check --model qwen35` applies all twenty-six patches onto a pristine
 clone of the pin. The reconstruction is byte-identical to the editable tree for

@@ -636,13 +636,12 @@ model-free pytest `490 passed` with `100.00%` branch coverage.
 
 ### Task 11 CUDA demo defaults
 
-Status: **CUDA functional acceptance passes; adoption remains blocked because
-the live Qwen regression cannot run on this 12 GiB card.** Patch 0024
-`Fix short MTP continuation syncs on CUDA` (SHA-256
-`09e0105f78c982db8407573386ca53c60cd0e63bd547c7156e44d2c486450b87`) is carried,
-not adopted. The completed Task 8 patch 0023 now exports as SHA-256
-`a38b08deb67951b855d46ff43313118b230d2863dd91030ce8c4157761eed989`; its
-commits were not amended.
+Status: **adopted for the recorded CUDA gates.** Patch 0024
+`Fix short MTP continuation syncs on CUDA` and the other Bonsai CUDA patches
+are adopted. The completed Task 8 patch 0023 commits were not amended. Patch
+0026 separately fixes a pre-existing Qwen/CUDA residency-budget defect found
+by the final Qwen regression; it is not a Bonsai regression. Metal acceptance
+remains separate and is not claimed here.
 
 The previous default-context (`ctx=100000`) same-process live file reported
 `1 passed, 1 failed`; the second case hit
@@ -710,8 +709,8 @@ limit, not a context or tolerance reduction.
 
 ### Qwen live regression status
 
-Status: **one default-context pinned serial prompt passed on the RTX 3090;
-the full CUDA serial regression is still outstanding.**
+Status: **the final fixed-build CUDA serial behavioral regression passes on
+the RTX 3090; no CUDA DFlash or CUDA/Metal parity claim is made.**
 Both pinned files now exist under `/mnt/external/models` and match the approved
 identities by direct SHA-256 (`evidence/task11-qwen-current-hashes.log`;
 download provenance
@@ -723,9 +722,10 @@ download provenance
 | Drafter | `dflash-Qwen3.8-27B-Q4_0.gguf` | 1 094 346 080 | `0a994382adf17c720c9e5d4292f57344f3b445f058d3e9d5b0f601ae7d6ca3c4` |
 
 So the earlier "pinned inputs unavailable" limit is closed: the approved
-identity check can now run against both files. The remaining Task 11 gate is a
-formal CUDA serial live run. The drafter-loaded failures below are diagnostic
-results from an existing Qwen DFlash fixture, not Bonsai requirements.
+identity check passes against both files. The final serial run below loads
+only the target, with no drafter and DFlash off. The drafter-loaded failures
+below are diagnostic results from an existing Qwen DFlash fixture, not Bonsai
+requirements.
 
 `evidence/task11-qwen-capabilities.log` ran the default `ctx=100000` profile and
 the Qwen engine open failed after `1115.74 s` with
@@ -779,13 +779,13 @@ stub refuses with `verify is not supported in this build`. This is unchanged
 Qwen behavior, not missing Bonsai functionality. Bonsai uses its built-in MTP
 head and must not reuse the Qwen DFlash sidecar. A CUDA DFlash port is out of
 scope and does not block Task 11. Qwen DFlash live regressions belong to the
-Metal regression gate. Task 11 adoption remains open only until the formal CUDA
-serial Qwen prompt set runs.
+Metal regression gate. The final serial Qwen run below closes the scoped CUDA
+Task 11 gate without changing that exclusion.
 
 ### Task 11 review fixes
 
-Status: **green on the native and portable gates; the formal Qwen CUDA serial
-run above is still outstanding.** This round fixed two review findings and restored the
+Status: **green on the native and portable gates; the final Qwen CUDA serial
+run is recorded below.** This round fixed two review findings and restored the
 patch-ledger trailers.
 
 * The pre-session property regression is fixed:
@@ -847,10 +847,73 @@ rebuilt qwen35 on CPU successfully
 (`evidence/pr49-cpu-build-fix-parent-verification.log`). These are build and
 portable results, not new live model evidence.
 
+### Task 11 final CUDA adoption
+
+Status: **adopted for the scoped CUDA gates.** Bonsai patches 0019-0025 pass
+the recorded native, live MTP and Qwen behavioral regressions. Patch 0026
+fixes the separate pre-existing Qwen/CUDA residency defect exposed by that
+regression. No Metal or Qwen DFlash adoption is implied.
+
+| Field | Final value |
+| --- | --- |
+| Native head | `9c81b0d38196a56d13943037ec5ec7e0bd718bf4` |
+| CUDA library SHA-256 | `8638af6a391d96461b92da5a0935e251ecaf457695d0f7be4b9ac3035b2891d4` |
+| Qwen target SHA-256 | `e00082f779fa385cee8c68a3ec8833a75778cc87272240b942f74e0b8243e520` |
+| Hardware | NVIDIA GeForce RTX 3090, compute capability 8.6 (`sm_86`) |
+| Runtime profile | `ctx=100000`, no drafter, DFlash off, serial `PlainStep` |
+
+Patch 0026 replaces the constant-only residency margin with
+`max(existing reserve, graph plan + 2 GiB)`. The final Qwen graph plan is
+`7.19 GiB`, so the effective reserve is `9.19 GiB`. A 15.66 GiB model copy no
+longer fits on the 24 GiB card at this context, so every serial session stayed
+host-mapped instead of failing later during graph allocation. The deterministic
+`DS4_CUDA_RESERVE_GIB=5` live gate changed from session-create OOM to successful
+host-mapped generation. Evidence files use the
+`evidence/task11-cuda-residency-fix-` prefix.
+
+The final native head passed `test-qwen35-host`, `test-qwen35-oracle`,
+`test-qwen35-cuda-quant`, `test-qwen35-cuda-recurrent` and
+`test-qwen35-cuda-attention` (`evidence/task11-cuda-residency-fix-native-suites.log`).
+The complete serial prompt run
+(`evidence/task11-qwen-rtx3090-serial-prompt-set.log`) then passed seven probe
+groups across eight sessions. Every completed session asserted `sm_86`, serial
+`PlainStep`, and token/transcript/native-position alignment:
+
+* Formal pinned-case serial passes: `limit-natural-stop`, `stop-sequence`,
+  `parser-error`, and the think-budget baseline, soft-bias and forced-close
+  sessions.
+* Serial-specific variants: one-token `limit-max-tokens` with no sampling
+  overrides matched the pinned native Qwen sampling defaults;
+  `tool-close-serial-no-think` returned `tool_call_complete` with exactly one
+  parsed `get_weather` call and arguments `{"city":"Tokyo"}`.
+
+The original HIGH-thinking serial `tool-close` diagnostic remains unresolved
+and is not counted as a pass. In attempt 3 it generated 128 tokens and ended in
+`parser_error` with an incomplete tool stanza. That result alone does not prove
+a parser implementation regression; a like-for-like reference would be needed
+to distinguish backend token variation from a serial CUDA defect. No blanket
+HIGH-thinking serial parity claim is made. Earlier harness failures and the
+pre-fix residency OOM remain preserved in the numbered attempt logs.
+
+No CUDA DFlash execution, draft/acceptance accounting, discarded-tail behavior
+or serial/speculative parity is claimed. Those checks remain in the Metal
+DFlash gate. This adoption also does not claim CUDA/Metal token parity,
+performance parity or resident execution at `ctx=100000`.
+
+The residency guard covers the engine-open graph estimate plus a safety margin,
+not every possible dynamic expert/drafter/TP allocation or a direct C caller
+that creates a session larger than the engine-open context. Satyrn and ds4-py
+use the same context for open and initial session creation, which is the path
+verified here. The 2 GiB margin is not a universal measured-peak guarantee.
+
+Final portable gates also passed: complete CPU and CUDA `sm_86`
+reconstruction/builds, shell suite `50 passed`, model-free suite `492 passed`
+with `100.00%` coverage, and the complete static gate. Kimi reviews of the CPU
+guard and patch 0026 both returned `Ready: yes`.
+
 ### Remaining
 
 Task 7 Metal (implementation, defaults, live gates), Satyrn/Metal adoption and
-full Task 12 remain pending. CUDA Task 11 still needs the remaining formal
-serial Qwen parser and generation cases; one default-context serial prompt
-passed on the RTX 3090. CUDA weights remain host-mapped, so no residency or
-performance-parity claim is made. Task 7 is not marked complete.
+full Task 12 remain pending. CUDA Task 11 is adopted for the scoped gates above;
+the retained HIGH-thinking serial tool diagnostic and residency limitations are
+recorded rather than hidden. Task 7 is not marked complete.

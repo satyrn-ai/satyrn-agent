@@ -115,9 +115,11 @@ BONSAI25_MTP_MODEL="$BONSAI25_MODEL" BONSAI25_MTP_SANITIZER=1 \
 
 `ctx=100000` with host-mapped `5.80 GiB` weights plans `6.11 GiB` KV plus
 `1.09 GiB` buffers, so the 12 GiB RTX 3060 gate needs about `8.4 GiB` free.
-Close other GPU consumers. The repository does not currently carry the pinned
-live Qwen target/drafter pair, so the separate live pinned Qwen CUDA prompt set
-is unavailable and no live-Qwen regression is claimed by this fixture.
+Close other GPU consumers. The separate Task 11 Qwen regression used the
+approved `Qwen3.8-27B-Q4_K_M.gguf` target, omitted the drafter, disabled DFlash
+and ran serial `PlainStep` at `ctx=100000`. Its final evidence is
+`evidence/task11-qwen-rtx3090-serial-prompt-set.log`. The dedicated Bonsai
+fixture does not execute or claim Qwen DFlash support.
 
 ## Run
 
