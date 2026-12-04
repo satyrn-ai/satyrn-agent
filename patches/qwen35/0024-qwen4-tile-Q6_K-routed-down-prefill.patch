@@ -1,4 +1,4 @@
-From 8c461ebe3fde1c46cd8de1ec644f9f0639519a2b Mon Sep 17 00:00:00 2001
+From 2f688461db3610ba5314784fb34b4a4b63e00dd0 Mon Sep 17 00:00:00 2001
 From: Koudai Aono <koxudaxi@gmail.com>
 Date: Fri, 4 Dec 2026 20:54:53 +0900
 Subject: [PATCH 24/24] qwen4: tile Q6_K routed-down prefill
@@ -11,17 +11,18 @@ Retire-when: upstream Metal MoE tiles support Q6_K routed-down weights with equi
 
 Carried-commits: none (authored here)
 ---
- ds4.c                      |  3 +++
+ ds4.c                      | 17 ++++++++++++++---
  ds4_metal.m                |  4 ++--
  metal/qwen4.metal          |  9 +++++++++
- tests/test_qwen4_kernels.c | 20 ++++++++++++++------
- 4 files changed, 28 insertions(+), 8 deletions(-)
+ tests/test_qwen4_kernels.c | 25 ++++++++++++++++++-------
+ tests/test_qwen4_model.c   |  2 ++
+ 5 files changed, 45 insertions(+), 12 deletions(-)
 
 diff --git a/ds4.c b/ds4.c
-index b5599ad9..71a1483a 100644
+index b5599ad9..1ef1414f 100644
 --- a/ds4.c
 +++ b/ds4.c
-@@ -59702,6 +59702,9 @@ static bool qwen4_graph_dense_ok(const ds4_tensor *t) {
+@@ -59702,16 +59702,27 @@ static bool qwen4_graph_dense_ok(const ds4_tensor *t) {
  
  /* expert types the tiled prefill GEMM stages (kernel_qwen4_moe_mm_*) */
  static bool qwen4_expert_type_has_mm(uint32_t type) {
@@ -31,6 +32,27 @@ index b5599ad9..71a1483a 100644
      return type == DS4_TENSOR_Q8_0 || type == DS4_TENSOR_MXFP4 || type == DS4_TENSOR_Q4_K ||
             type == DS4_TENSOR_Q2_K || type == DS4_TENSOR_IQ2_XXS;
  }
+ 
++static bool qwen4_graph_expert_ktype_ok(uint32_t type, bool allow_q6k) {
++    return type == DS4_TENSOR_Q4_K || type == DS4_TENSOR_Q2_K || type == DS4_TENSOR_IQ2_XXS ||
++           (allow_q6k && type == DS4_TENSOR_Q6_K);
++}
++
+ static bool qwen4_graph_expert_ok(const ds4_tensor *t) {
++#ifdef DS4_HAS_QWEN4_METAL
++    const bool allow_q6k = true;
++#else
++    const bool allow_q6k = false;
++#endif
+     return t && (t->type == DS4_TENSOR_Q8_0 || t->type == DS4_TENSOR_MXFP4 || t->type == DS4_TENSOR_Q4_0 ||
+                  t->type == DS4_TENSOR_F16 || t->type == DS4_TENSOR_BF16 || t->type == DS4_TENSOR_F32 ||
+-                 ((t->type == DS4_TENSOR_Q4_K || t->type == DS4_TENSOR_Q6_K ||
+-                   t->type == DS4_TENSOR_Q2_K || t->type == DS4_TENSOR_IQ2_XXS) &&
+-                  (t->dim[0] % 256u) == 0));
++                 (qwen4_graph_expert_ktype_ok(t->type, allow_q6k) && (t->dim[0] % 256u) == 0));
+ }
+ 
+ static bool qwen35_graph_dense_ok(const ds4_tensor *t) {
 diff --git a/ds4_metal.m b/ds4_metal.m
 index 5012fb2b..71da94d8 100644
 --- a/ds4_metal.m
@@ -74,7 +96,7 @@ index 7e4213a8..b9978481 100644
          const uint sb = b / 8, group = b % 8;
          device const uchar *blk = (device const uchar *)(row + (uint64_t)sb * 144);
 diff --git a/tests/test_qwen4_kernels.c b/tests/test_qwen4_kernels.c
-index c2a9b859..bff581be 100644
+index c2a9b859..7be3abdf 100644
 --- a/tests/test_qwen4_kernels.c
 +++ b/tests/test_qwen4_kernels.c
 @@ -2264,7 +2264,7 @@ static void test_moe_types(arena_t *a, uint32_t NE, uint32_t slots, uint32_t E,
@@ -86,6 +108,15 @@ index c2a9b859..bff581be 100644
          /* prefill path: lists + tiled GEMMs over routed slots only (f16 tiles) */
          ds4_gpu_tensor *glists = ds4_gpu_tensor_alloc((uint64_t)NE * T * 4);
          ds4_gpu_tensor *gcounts = ds4_gpu_tensor_alloc((uint64_t)NE * 4);
+@@ -2290,7 +2290,7 @@ static void test_moe_types(arena_t *a, uint32_t NE, uint32_t slots, uint32_t E,
+         free(cnt);
+         snprintf(name, sizeof(name), "moe mm %s E=%u F=%u slots=%u T=%u: mid", tier_name, E, F, slots, T);
+         check_tensor(name, gmid2, mid_r, (uint64_t)T * slots * F, 3e-3);
+-        snprintf(name, sizeof(name), "moe mm %s E=%u F=%u slots=%u T=%u: down", tier_name, E, F, slots, T);
++        snprintf(name, sizeof(name), "moe mm %s E=%u F=%u slots=%u T=%u: down", dname, E, F, slots, T);
+         check_tensor(name, gpart2, part_r, (uint64_t)T * slots * E, 3e-3);
+         free(part_r); free(mid_r);
+         ds4_gpu_tensor_free(gpart2); ds4_gpu_tensor_free(gmid2); ds4_gpu_tensor_free(gcounts); ds4_gpu_tensor_free(glists);
 @@ -3039,7 +3039,8 @@ static void test_moe_mm_tiles_iq2(arena_t *a) {
  }
  
@@ -152,11 +183,34 @@ index c2a9b859..bff581be 100644
      for (uint32_t i = 0; i < 3; i++) {
          if (saved_env[i]) setenv(env_names[i], saved_env[i], 1); else unsetenv(env_names[i]);
          free(saved_env[i]);
-@@ -5670,6 +5677,7 @@ int main(void) {
+@@ -5652,6 +5659,7 @@ int main(void) {
+     test_moe_types(&arena, 8, 6, 2048, 512, 2, 12u, 14u);
+     test_moe_types(&arena, 8, 6, 2048, 512, 8, 12u, 14u);
+     test_moe_types(&arena, 8, 6, 2048, 512, 9, 12u, 14u);
++    test_moe_types(&arena, 8, 6, 2048, 512, 9, 14u, 14u);
+ #endif
+     test_moe_types(&arena, 16, 10, 2560, 640, 2, 12u, 39u);
+     test_moe_types(&arena, 16, 10, 2560, 640, 1, 16u, 10u);
+@@ -5670,6 +5678,9 @@ int main(void) {
      test_q4k_ordered_exact(&arena, 2, 641, true);
      test_moe_mm_tiles_exact(&arena, 8u);
      test_moe_mm_tiles_exact(&arena, 39u);
++#ifdef __APPLE__
 +    test_moe_mm_tiles_exact(&arena, 14u);
++#endif
      test_moe_mm_tiles_iq2(&arena);
      printf("dense mm\n");
      test_dense_mm(&arena, 2560, 512, 37, 0u);
+diff --git a/tests/test_qwen4_model.c b/tests/test_qwen4_model.c
+index 30ff3e0b..c1d516ef 100644
+--- a/tests/test_qwen4_model.c
++++ b/tests/test_qwen4_model.c
+@@ -413,6 +413,8 @@ static void check_stock_graph_types(void) {
+     assert(tensor_type_is_qwen4_dense(DS4_TENSOR_Q4_K));
+     assert(tensor_type_is_qwen4_dense(DS4_TENSOR_Q6_K));
+     assert(tensor_type_is_qwen4_dense(DS4_TENSOR_BF16));
++    assert(!qwen4_graph_expert_ktype_ok(DS4_TENSOR_Q6_K, false));
++    assert(qwen4_graph_expert_ktype_ok(DS4_TENSOR_Q6_K, true));
+     assert(qwen4_graph_weights_supported(&w));
+ 
+     w.ple_embd->abs_offset = 100;
