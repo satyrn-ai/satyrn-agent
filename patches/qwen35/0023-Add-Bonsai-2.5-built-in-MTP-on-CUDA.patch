@@ -1,7 +1,7 @@
 From 85fa0971e26324e0ad433367ac8d6ee9705f08f8 Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Roch=C3=A9=20Compaan?= <roche@upfrontsoftware.co.za>
 Date: Thu, 3 Dec 2026 03:25:28 +0200
-Subject: [PATCH 23/28] Add Bonsai 2.5 built-in MTP on CUDA
+Subject: [PATCH 23/29] Add Bonsai 2.5 built-in MTP on CUDA
 
 Upstream: not offered, fork only
 Retire-when: upstream supports Bonsai 2.5 built-in MTP

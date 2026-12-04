@@ -1,7 +1,7 @@
 From 9dffe16edadf8897caeed77ebabc49014e1eebfe Mon Sep 17 00:00:00 2001
 From: koudai <koudai@Mac-mini-M6.local>
 Date: Sat, 5 Dec 2026 06:03:59 +0900
-Subject: [PATCH 27/28] Add the Bonsai 2.5 Q2_0 Metal graph
+Subject: [PATCH 27/29] Add the Bonsai 2.5 Q2_0 Metal graph
 
 Implement the normalized Hadamard/sign transform, including the GDN value-head permutation, and group-64 Q2_0 products on Metal. Wire embedding inversion and all graph projections through the existing qwen35 batch command stream. Validate shapes, buffers and mapped ranges before dispatch. The transform and packing semantics follow PrismML-Eng/llama.cpp at 41c86f7d6d0ab27c5d0529958d7ee7aa3091309f; independent double-precision tests cover forward/inverse rows, batch boundaries, refusals and fault injections.
 

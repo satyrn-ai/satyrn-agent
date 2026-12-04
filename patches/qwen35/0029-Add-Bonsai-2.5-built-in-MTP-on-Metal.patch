@@ -1,0 +1,495 @@
+From 13586189c62cb02dadb582cc746ca819cba587fc Mon Sep 17 00:00:00 2001
+From: koudai <koudai@Mac-mini-M6.local>
+Date: Sat, 5 Dec 2026 07:36:01 +0900
+Subject: [PATCH 29/29] Add Bonsai 2.5 built-in MTP on Metal
+
+Enable the existing NextN ABI on Metal and implement the enorm/hnorm concatenation kernel. The shared draft/verify/commit path now uses the PQ2_0 Metal products and the existing multi-row qwen35 target graph.
+
+Open a command batch before catch-up and hidden-handoff copies, and synchronize rather than double-ending a completed batch after argmax. These shared lifecycle fixes are exercised by the real Metal model through prompt catch-up, chained drafts, full/partial/zero acceptance, mismatch replacement, snapshot restore, atomic refusals and off/on reactivation.
+
+The live harness now uses the resolved backend cap, reports offered/accepted/discarded counters and requires nonzero acceptance and multi-row dispatch. Metal AUTO resolves 1/0.6; the device suite covers 2/3/4/8 verify rows and rejects serial-only verification.
+
+Upstream: not offered, fork only
+Retire-when: upstream supports Bonsai 2.5 built-in MTP on Metal
+Carried-commits: none (authored here)
+---
+ Makefile                        | 10 +++++++
+ ds4.c                           | 25 +++++++++---------
+ ds4_metal.m                     | 22 +++++++++++-----
+ metal/bonsai25.metal            | 46 +++++++++++++++++++++++++++++++++
+ tests/test_bonsai25_live.c      | 26 ++++++++++++-------
+ tests/test_bonsai25_metal.c     | 45 ++++++++++++++++++++++++++++++++
+ tests/test_bonsai25_mtp.c       | 45 +++++++++++++++++++++++---------
+ tests/test_bonsai25_mtp_metal.c |  3 +++
+ 8 files changed, 183 insertions(+), 39 deletions(-)
+ create mode 100644 tests/test_bonsai25_mtp_metal.c
+
+diff --git a/Makefile b/Makefile
+index 0214ef63..312f63bf 100644
+--- a/Makefile
++++ b/Makefile
+@@ -812,6 +812,16 @@ tests/test_bonsai25_metal: tests/test_bonsai25_metal.o tests/bonsai25_test.o $(C
+ test-bonsai25-metal: tests/test_bonsai25_metal
+ 	./tests/test_bonsai25_metal
+ 
++tests/test_bonsai25_mtp_metal.o: tests/test_bonsai25_mtp_metal.c tests/test_bonsai25_mtp.c ds4.h ds4_gpu.h
++	$(CC) $(QUALITY_CFLAGS) -D_GNU_SOURCE -I. -c -o $@ $<
++
++tests/test_bonsai25_mtp_metal: tests/test_bonsai25_mtp_metal.o $(CORE_OBJS)
++	$(CC) $(filter-out -ffast-math,$(CFLAGS)) -o $@ $^ $(METAL_LDLIBS)
++
++.PHONY: test-bonsai25-mtp-metal
++test-bonsai25-mtp-metal: tests/test_bonsai25_mtp_metal
++	BONSAI25_MTP_MODEL="$(BONSAI25_MTP_MODEL)" ./tests/test_bonsai25_mtp_metal $(BONSAI25_PLAIN_MODEL)
++
+ tests/test_qwen35_host.o: tests/test_qwen35_host.c ds4.c ds4_gpu.h ds4_residency.h
+ 	$(CC) $(CFLAGS) -D_GNU_SOURCE -I. -c -o $@ $<
+ 
+diff --git a/ds4.c b/ds4.c
+index 1d79dfce..bbcaac00 100644
+--- a/ds4.c
++++ b/ds4.c
+@@ -62080,7 +62080,7 @@ static bool builtin_mtp_forward_rows(ds4_qwen4_gpu_graph *g, const ds4_model *m,
+              ds4_gpu_argmax_tensor(mtp->argmax, mtp->logits, DS4_N_VOCAB) != 0;
+         ds4_gpu_tensor_free(last);
+     }
+-    if (!ds4_gpu_end_commands()) return false;
++    if (!ds4_gpu_synchronize()) return false;
+     if (want_logits) {
+         if (!ds4_gpu_tensor_read(mtp->argmax, 0, &mtp->host_argmax, sizeof(mtp->host_argmax))) return false;
+         if (argmax_out) *argmax_out = mtp->host_argmax;
+@@ -62096,7 +62096,7 @@ static bool builtin_mtp_forward_rows(ds4_qwen4_gpu_graph *g, const ds4_model *m,
+             }
+         }
+     }
+-    return true;
++    return ok;
+ }
+ 
+ /* Fill the MTP cache for [pos0, pos0 + T) from the target's normalized hidden
+@@ -62116,7 +62116,8 @@ static bool builtin_mtp_catch_up_rows_at(ds4_qwen4_gpu_graph *g, const ds4_model
+         uint32_t n = T - done;
+         if (n > DS4_BUILTIN_MTP_ROWS) n = DS4_BUILTIN_MTP_ROWS;
+         const uint32_t pos = pos0 + done;
+-        bool ok;
++        bool ok = glm_graph_begin_commands_if_needed();
++        if (!ok) return false;
+         if (pos == 0) {
+             ok = ds4_gpu_tensor_write(mtp->batch_h, 0, zeros, (uint64_t)E * sizeof(float)) != 0;
+             if (ok && n > 1) {
+@@ -62154,6 +62155,7 @@ static bool builtin_mtp_catch_up_rows(ds4_qwen4_gpu_graph *g, const ds4_model *m
+                                       const int *tokens, uint32_t T, uint32_t pos0,
+                                       const ds4_gpu_tensor *hidden) {
+     if (!builtin_mtp_catch_up_rows_at(g, m, w, tokens, T, pos0, pos0, hidden)) return false;
++    if (!glm_graph_begin_commands_if_needed()) return false;
+     ds4_builtin_mtp_state *mtp = g->bmtp;
+     if (!ds4_gpu_tensor_copy(mtp->pending_h, 0, hidden,
+                              (uint64_t)(T - 1u) * DS4_N_EMBD * sizeof(float),
+@@ -76460,8 +76462,7 @@ bool ds4_engine_has_dflash(ds4_engine *e) {
+ }
+ 
+ /* Backend AUTO defaults.  CUDA selects the datacenter/Blackwell 3/0.1
+- * profile; the consumer live gate passes 3/0 explicitly.  Metal keeps 1/0.6
+- * for the implementation that is still pending. */
++ * profile; the consumer live gate passes 3/0 explicitly.  Metal uses 1/0.6. */
+ static void ds4_builtin_mtp_defaults(int backend, int *draft_tokens, float *p_min) {
+     if (draft_tokens) *draft_tokens = backend == DS4_BACKEND_CUDA ? 3 : 1;
+     if (p_min) *p_min = backend == DS4_BACKEND_CUDA ? 0.1f : 0.6f;
+@@ -76505,10 +76506,9 @@ static bool ds4_builtin_mtp_resolve(int mode, int draft_tokens, float p_min, boo
+ }
+ 
+ bool ds4_engine_has_builtin_mtp(ds4_engine *e) {
+-    /* CUDA is the only implemented backend in this slice.  Metal keeps its
+-     * pending state visible to AUTO (off) until the Metal graph lands. */
+-    return e && e->backend == DS4_BACKEND_CUDA && ds4_model_is_qwen35() &&
+-           DS4_MODEL_VARIANT == DS4_VARIANT_BONSAI25 && DS4_N_NEXTN_PREDICT == 1u;
++    return e && (e->backend == DS4_BACKEND_CUDA || e->backend == DS4_BACKEND_METAL) &&
++           ds4_model_is_qwen35() && DS4_MODEL_VARIANT == DS4_VARIANT_BONSAI25 &&
++           DS4_N_NEXTN_PREDICT == 1u;
+ }
+ 
+ int ds4_engine_builtin_mtp_verify_rows(ds4_engine *e) {
+@@ -91175,9 +91175,9 @@ int ds4_session_builtin_mtp_verify_commit(ds4_session *s, int n_rows, char *err,
+     /* The draft row at the block start already used the anchor and the
+      * previous target hidden row.  If no draft ran, catch it up here from
+      * pending_h; rows above it pair with the verify's target hidden rows. */
+-    bool ok = true;
++    bool ok = glm_graph_begin_commands_if_needed();
+     b->cache_pos = block;
+-    if (m->draft_computed == 0) {
++    if (ok && m->draft_computed == 0) {
+         ok = ds4_gpu_tensor_copy(b->batch_h, 0, b->pending_h, 0,
+                                  (uint64_t)DS4_N_EMBD * sizeof(float)) != 0 &&
+              builtin_mtp_forward_rows(g, &s->engine->model, &s->engine->weights, m->verify_tokens, 1,
+@@ -91202,7 +91202,8 @@ int ds4_session_builtin_mtp_verify_commit(ds4_session *s, int n_rows, char *err,
+         payload_set_err(err, errlen, "Bonsai 2.5 built-in MTP cache catch-up failed");
+         return 1;
+     }
+-    if (!ds4_gpu_tensor_copy(b->pending_h, 0, b->seed,
++    if (!glm_graph_begin_commands_if_needed() ||
++        !ds4_gpu_tensor_copy(b->pending_h, 0, b->seed,
+                              (uint64_t)(n_rows - 1) * DS4_N_EMBD * sizeof(float),
+                              (uint64_t)DS4_N_EMBD * sizeof(float))) {
+         b->pending_h_valid = false;
+diff --git a/ds4_metal.m b/ds4_metal.m
+index 77580e28..c9dbe326 100644
+--- a/ds4_metal.m
++++ b/ds4_metal.m
+@@ -51500,10 +51500,20 @@ int ds4_gpu_bonsai25_mtp_stage_tensor(
+         ds4_gpu_tensor *cat, const ds4_gpu_tensor *e, const ds4_gpu_tensor *h,
+         const void *model_map, uint64_t model_size, uint64_t enorm_offset, uint64_t hnorm_offset,
+         uint32_t rows, uint32_t width, float eps) {
+-    /* Metal capability remains off until the Task 7 draft/verify tests require
+-     * this operator.  The explicit refusal keeps the shared CUDA ABI linkable
+-     * without exposing a partial Metal head as usable. */
+-    (void)cat; (void)e; (void)h; (void)model_map; (void)model_size;
+-    (void)enorm_offset; (void)hnorm_offset; (void)rows; (void)width; (void)eps;
+-    return 0;
++    if (!cat || !e || !h || !model_map || !rows || !width || !isfinite(eps) || eps <= 0.0f) return 0;
++    const uint64_t input_floats = (uint64_t)rows * width;
++    if (input_floats / width != rows || input_floats > UINT64_MAX / (2u * sizeof(float))) return 0;
++    const uint64_t input_bytes = input_floats * sizeof(float);
++    const uint64_t weight_bytes = (uint64_t)width * sizeof(float);
++    struct { uint32_t rows, width; float eps; uint32_t pad; } args = { rows, width, eps, 0u };
++    qwen4_bind b[5];
++    if (!qwen4_bind_tensor(&b[0], cat, 2u * input_bytes, "Bonsai MTP stage output") ||
++        !qwen4_bind_tensor(&b[1], e, input_bytes, "Bonsai MTP embedding") ||
++        !qwen4_bind_tensor(&b[2], h, input_bytes, "Bonsai MTP hidden rows") ||
++        !qwen4_bind_weight(&b[3], model_map, model_size, enorm_offset, weight_bytes, "Bonsai MTP enorm") ||
++        !qwen4_bind_weight(&b[4], model_map, model_size, hnorm_offset, weight_bytes, "Bonsai MTP hnorm")) {
++        return 0;
++    }
++    return ds4_gpu_bonsai25_dispatch("kernel_bonsai25_mtp_stage", &args, sizeof(args), b, 5,
++                                     MTLSizeMake(rows, 1, 1), MTLSizeMake(256, 1, 1), 0u);
+ }
+diff --git a/metal/bonsai25.metal b/metal/bonsai25.metal
+index b7b5efbf..ae8a0d97 100644
+--- a/metal/bonsai25.metal
++++ b/metal/bonsai25.metal
+@@ -120,3 +120,49 @@ kernel void kernel_bonsai25_q2_0(
+         if (lane == 0) out[(ulong)(token0 + t) * args.rows + row] = sum;
+     }
+ }
++
++struct bonsai25_mtp_stage_args {
++    uint rows;
++    uint width;
++    float eps;
++    uint pad;
++};
++
++kernel void kernel_bonsai25_mtp_stage(
++        constant bonsai25_mtp_stage_args & args [[buffer(0)]],
++        device float * cat [[buffer(1)]],
++        device const float * e [[buffer(2)]],
++        device const float * h [[buffer(3)]],
++        device const float * enorm [[buffer(4)]],
++        device const float * hnorm [[buffer(5)]],
++        uint row [[threadgroup_position_in_grid]],
++        uint tid [[thread_index_in_threadgroup]],
++        uint lane [[thread_index_in_simdgroup]],
++        uint simdgroup [[simdgroup_index_in_threadgroup]]) {
++    if (row >= args.rows) return;
++    threadgroup float red[8];
++    threadgroup float inv[2];
++    for (uint phase = 0; phase < 2u; phase++) {
++        device const float * src = phase == 0 ? e : h;
++        float ss = 0.0f;
++        for (uint i = tid; i < args.width; i += 256u) {
++            const float v = src[(ulong)row * args.width + i];
++            ss += v * v;
++        }
++        const float partial = simd_sum(ss);
++        if (lane == 0) red[simdgroup] = partial;
++        threadgroup_barrier(mem_flags::mem_threadgroup);
++        if (tid == 0) {
++            float sum = 0.0f;
++            for (uint i = 0; i < 8u; i++) sum += red[i];
++            inv[phase] = rsqrt(sum / (float)args.width + args.eps);
++        }
++        threadgroup_barrier(mem_flags::mem_threadgroup);
++        device const float * weight = phase == 0 ? enorm : hnorm;
++        const uint base = row * 2u * args.width + phase * args.width;
++        for (uint i = tid; i < args.width; i += 256u) {
++            cat[base + i] = src[(ulong)row * args.width + i] * inv[phase] * weight[i];
++        }
++        threadgroup_barrier(mem_flags::mem_threadgroup);
++    }
++}
+diff --git a/tests/test_bonsai25_live.c b/tests/test_bonsai25_live.c
+index 5567fa81..490ae935 100644
+--- a/tests/test_bonsai25_live.c
++++ b/tests/test_bonsai25_live.c
+@@ -872,6 +872,7 @@ int main(int argc, char **argv) {
+         die("the MTP checkpoint did not expose its built-in head", NULL);
+     }
+     uint64_t total_offered = 0, total_verify_calls = 0, total_serial_calls = 0, total_verify_rows = 0;
++    uint64_t total_accepted = 0, total_discarded = 0, total_blocks = 0;
+     uint32_t total_max_rows = 0;
+ 
+     float *logits = malloc((size_t)vocab * sizeof(float));
+@@ -944,13 +945,14 @@ int main(int argc, char **argv) {
+         int got_tokens[256];
+         int n_got = 0, mismatches = 0;
+         uint64_t offered = 0, verify_calls = 0, serial_calls = 0, verify_rows = 0;
++        uint64_t blocks = 0, discarded = 0, accepted_total = 0;
+         uint32_t max_rows = 0;
+         const double t_decode0 = now_ms();
+         if (mtp_on) {
+             int anchor = ds4_session_argmax(session);
+             while (n_got < n_generate) {
+                 int cap = n_generate - n_got - 1;
+-                if (cap > 3) cap = 3;
++                if (cap > mtp_resolved_cap) cap = mtp_resolved_cap;
+                 int drafts[8];
+                 const int k = ds4_session_builtin_mtp_draft(session, anchor, cap, drafts,
+                                                             err, sizeof(err));
+@@ -979,7 +981,6 @@ int main(int argc, char **argv) {
+                 for (int j = 0; j < accepted && n_got < n_generate; j++) got_tokens[n_got++] = drafts[j];
+                 anchor = next_anchor;
+             }
+-            uint64_t blocks = 0, discarded = 0, accepted_total = 0;
+             if (ds4_session_builtin_mtp_metrics(session, &blocks, &offered, &accepted_total,
+                                                 &discarded) != 0 ||
+                 ds4_session_builtin_mtp_verify_stats(session, &verify_calls, &verify_rows,
+@@ -987,6 +988,9 @@ int main(int argc, char **argv) {
+                 die("built-in MTP metrics failed", name);
+             }
+             total_offered += offered;
++            total_accepted += accepted_total;
++            total_discarded += discarded;
++            total_blocks += blocks;
+             total_verify_calls += verify_calls;
+             total_verify_rows += verify_rows;
+             total_serial_calls += serial_calls;
+@@ -1050,10 +1054,12 @@ int main(int argc, char **argv) {
+         printf("],\"reference_token_ids\":[");
+         for (int k = 0; k < want_len; k++) printf("%s%d", k ? "," : "", want_tokens[k]);
+         printf("],\"stock_max_abs_logprob_delta\":%.6f,\"prompt_tokens\":%d,\"prefill_ms\":%.1f,"
+-               "\"decode_ms\":%.1f,\"drafts_offered\":%llu,\"verify_calls\":%llu,"
++               "\"decode_ms\":%.1f,\"drafts_offered\":%llu,\"drafts_accepted\":%llu,"
++               "\"discarded_tails\":%llu,\"verify_calls\":%llu,"
+                "\"verify_rows\":%llu,\"max_rows\":%u,\"serial_calls\":%llu}\n",
+                stock_abs, prompt_len, prefill_ms, decode_ms,
+-               (unsigned long long)offered, (unsigned long long)verify_calls,
++               (unsigned long long)offered, (unsigned long long)accepted_total,
++               (unsigned long long)discarded, (unsigned long long)verify_calls,
+                (unsigned long long)verify_rows, max_rows, (unsigned long long)serial_calls);
+         free(tokens.v);
+     }
+@@ -1061,18 +1067,20 @@ int main(int argc, char **argv) {
+     printf("{\"harness\":\"bonsai25-live\",\"backend\":\"%s\",\"device\":\"%s\",\"packing\":\"%s\","
+            "\"mtp_mode\":\"%s\",\"resolved_draft_tokens\":%d,\"resolved_p_min\":%.6f,"
+            "\"prompts\":%d,\"passed\":%d,"
+-           "\"drafts_offered\":%llu,\"verify_calls\":%llu,\"verify_rows\":%llu,"
++           "\"drafts_offered\":%llu,\"drafts_accepted\":%llu,\"discarded_tails\":%llu,"
++           "\"committed_blocks\":%llu,\"verify_calls\":%llu,\"verify_rows\":%llu,"
+            "\"max_rows\":%u,\"serial_calls\":%llu,"
+            "\"worst_abs_logprob_delta\":%.6f,\"worst_rel_logprob_delta\":%.6f,"
+            "\"worst_token_mismatches\":%d,\"truncated\":%s,\"pass\":%s}\n",
+            backend_name(backend), device[0] ? device : "n/a", packing->name,
+            mtp_mode, mtp_resolved_cap, (double)mtp_resolved_p_min, checked, passed,
+-           (unsigned long long)total_offered, (unsigned long long)total_verify_calls,
+-           (unsigned long long)total_verify_rows, total_max_rows,
++           (unsigned long long)total_offered, (unsigned long long)total_accepted,
++           (unsigned long long)total_discarded, (unsigned long long)total_blocks,
++           (unsigned long long)total_verify_calls, (unsigned long long)total_verify_rows, total_max_rows,
+            (unsigned long long)total_serial_calls, worst_abs,
+            worst_rel, worst_mismatch, any_truncated ? "true" : "false",
+            checked > 0 && passed == checked &&
+-           (!mtp_on || (total_offered > 0 && total_max_rows >= 4 && total_serial_calls == 0))
++           (!mtp_on || (total_offered > 0 && total_accepted > 0 && total_max_rows >= 2 && total_serial_calls == 0))
+                ? "true" : "false");
+ 
+     free(logprobs);
+@@ -1081,5 +1089,5 @@ int main(int argc, char **argv) {
+     ds4_engine_close(engine);
+     js_free(ref);
+     return checked > 0 && passed == checked &&
+-           (!mtp_on || (total_offered > 0 && total_max_rows >= 4 && total_serial_calls == 0)) ? 0 : 1;
++           (!mtp_on || (total_offered > 0 && total_accepted > 0 && total_max_rows >= 2 && total_serial_calls == 0)) ? 0 : 1;
+ }
+diff --git a/tests/test_bonsai25_metal.c b/tests/test_bonsai25_metal.c
+index 8c48a7a7..bc567d01 100644
+--- a/tests/test_bonsai25_metal.c
++++ b/tests/test_bonsai25_metal.c
+@@ -392,11 +392,56 @@ static void check_pq2_products(void) {
+     check_pq2_refusals();
+ }
+ 
++static void check_mtp_stage(void) {
++    const uint32_t rows = 2, width = 8;
++    float e[rows * width], h[rows * width], got[rows * 2u * width];
++    double want[rows * 2u * width];
++    float *weights = (float *)q2_weight_map;
++    for (uint32_t i = 0; i < rows * width; i++) {
++        e[i] = random_float();
++        h[i] = random_float();
++    }
++    for (uint32_t i = 0; i < width; i++) {
++        weights[i] = 0.5f + 0.125f * i;
++        weights[width + i] = 0.75f + 0.0625f * i;
++    }
++    const float eps = 1e-6f;
++    for (uint32_t r = 0; r < rows; r++) {
++        double se = 0.0, sh = 0.0;
++        for (uint32_t i = 0; i < width; i++) {
++            se += (double)e[r * width + i] * e[r * width + i];
++            sh += (double)h[r * width + i] * h[r * width + i];
++        }
++        const double ie = 1.0 / sqrt(se / width + eps), ih = 1.0 / sqrt(sh / width + eps);
++        for (uint32_t i = 0; i < width; i++) {
++            want[r * 2u * width + i] = e[r * width + i] * ie * weights[i];
++            want[r * 2u * width + width + i] = h[r * width + i] * ih * weights[width + i];
++        }
++    }
++    ds4_gpu_tensor *ge = upload(e, rows * width), *gh = upload(h, rows * width);
++    ds4_gpu_tensor *cat = ds4_gpu_tensor_alloc(sizeof(got));
++    ds4_gpu_tensor *small = ds4_gpu_tensor_alloc(sizeof(float));
++    require(cat && small, "MTP stage allocations");
++    require(ds4_gpu_bonsai25_mtp_stage_tensor(cat, ge, gh, q2_weight_map, q2_weight_map_bytes,
++                                              0, width * sizeof(float), rows, width, eps),
++            "MTP stage dispatch");
++    require(ds4_gpu_tensor_read(cat, 0, got, sizeof(got)) != 0, "MTP stage readback");
++    check_close(got, want, rows * 2u * width, 2e-5, "MTP stage");
++    require(!ds4_gpu_bonsai25_mtp_stage_tensor(small, ge, gh, q2_weight_map, q2_weight_map_bytes,
++                                               0, width * sizeof(float), rows, width, eps),
++            "MTP stage refuses a short output");
++    ds4_gpu_tensor_free(small);
++    ds4_gpu_tensor_free(cat);
++    ds4_gpu_tensor_free(gh);
++    ds4_gpu_tensor_free(ge);
++}
++
+ int main(void) {
+     check_transforms();
+     check_refusals();
+     check_q2_products();
+     check_pq2_products();
++    check_mtp_stage();
+     puts("Bonsai 2.5 Metal transforms and Q2_0 graph: pass");
+     ds4_gpu_cleanup();
+     if (q2_weight_map) munmap(q2_weight_map, q2_weight_map_bytes);
+diff --git a/tests/test_bonsai25_mtp.c b/tests/test_bonsai25_mtp.c
+index bc17dd8a..63facfb4 100644
+--- a/tests/test_bonsai25_mtp.c
++++ b/tests/test_bonsai25_mtp.c
+@@ -272,6 +272,8 @@ static void check_resolve(void) {
+                  DS4_BUILTIN_MTP_OFF, 1, 0.6f);
+     resolve_case(DS4_BUILTIN_MTP_AUTO, 0, NAN, false, DS4_BACKEND_METAL, true,
+                  DS4_BUILTIN_MTP_OFF, 1, 0.6f);
++    resolve_case(DS4_BUILTIN_MTP_AUTO, 0, NAN, true, DS4_BACKEND_METAL, true,
++                 DS4_BUILTIN_MTP_ON, 1, 0.6f);
+     resolve_case(DS4_BUILTIN_MTP_ON, 7, 0.0f, true, DS4_BACKEND_CUDA, true,
+                  DS4_BUILTIN_MTP_ON, 7, 0.0f);
+     resolve_case(DS4_BUILTIN_MTP_ON, 1, 1.0f, true, DS4_BACKEND_CUDA, true,
+@@ -298,9 +300,8 @@ static void check_capability(void) {
+     expect(!ds4_engine_has_builtin_mtp(&engine), "CPU does not expose the built-in head");
+     expect(ds4_engine_builtin_mtp_verify_rows(&engine) == 0, "CPU has no verify rows");
+     engine.backend = DS4_BACKEND_METAL;
+-    expect(!ds4_engine_has_builtin_mtp(&engine),
+-           "Metal stays pending and does not expose the built-in head");
+-    expect(ds4_engine_builtin_mtp_verify_rows(&engine) == 0, "Metal has no verify rows yet");
++    expect(ds4_engine_has_builtin_mtp(&engine), "Metal Bonsai exposes the built-in head");
++    expect(ds4_engine_builtin_mtp_verify_rows(&engine) == 8, "Metal verify takes up to 8 rows");
+ 
+     g_ds4_shape = DS4_SHAPE_QWEN35;
+     g_ds4_shape.n_nextn_predict = 1u;
+@@ -436,7 +437,19 @@ int main(void) {
+     return 0;
+ }
+ 
+-#else /* CUDA device tests */
++#else /* device tests */
++
++#if defined(DS4_MTP_METAL_TEST)
++#define BONSAI_TEST_BACKEND DS4_BACKEND_METAL
++#define BONSAI_TEST_NAME "metal"
++#define BONSAI_TEST_AUTO_CAP 1
++#define BONSAI_TEST_AUTO_P_MIN 0.6f
++#else
++#define BONSAI_TEST_BACKEND DS4_BACKEND_CUDA
++#define BONSAI_TEST_NAME "cuda"
++#define BONSAI_TEST_AUTO_CAP 3
++#define BONSAI_TEST_AUTO_P_MIN 0.1f
++#endif
+ 
+ static void read_prompt(const int **tokens, int *n) {
+     static const int fixed[] = {
+@@ -456,7 +469,7 @@ static ds4_tokens make_tokens(const int *ids, int n) {
+ static ds4_engine *open_engine(const char *path) {
+     ds4_engine_options opt = {
+         .model_path = path,
+-        .backend = DS4_BACKEND_CUDA,
++        .backend = BONSAI_TEST_BACKEND,
+         .n_threads = 4,
+         .context_size = 4096,
+     };
+@@ -564,11 +577,11 @@ static void check_auto_defaults(ds4_engine *engine) {
+     int mode = -1, cap = -1;
+     float pmin = NAN;
+     if (ds4_session_builtin_mtp_resolved(session, &mode, &cap, &pmin) != 0) fail("resolved config failed");
+-    if (mode != DS4_BUILTIN_MTP_ON || cap != 3 || pmin != 0.1f) {
+-        fail("unmodified CUDA AUTO must resolve 3/0.1");
++    if (mode != DS4_BUILTIN_MTP_ON || cap != BONSAI_TEST_AUTO_CAP || pmin != BONSAI_TEST_AUTO_P_MIN) {
++        fail("unmodified AUTO resolved the wrong backend defaults");
+     }
+-    printf("{\"check\":\"cuda-auto-defaults\",\"has_builtin_mtp\":true,\"mode\":%d,"
+-           "\"draft_tokens\":%d,\"p_min\":%.3f}\n", mode, cap, (double)pmin);
++    printf("{\"check\":\"%s-auto-defaults\",\"has_builtin_mtp\":true,\"mode\":%d,"
++           "\"draft_tokens\":%d,\"p_min\":%.3f}\n", BONSAI_TEST_NAME, mode, cap, (double)pmin);
+     ds4_session_free(session);
+ }
+ 
+@@ -583,7 +596,11 @@ static void check_rows(ds4_engine *engine) {
+     }
+     ds4_tokens tokens = make_tokens(prompt, prompt_len);
+     if (ds4_session_sync(session, &tokens, err, sizeof(err)) != 0) fail(err);
++#if defined(DS4_MTP_METAL_TEST)
++    static const int wants[] = {1, 2, 3, 7};
++#else
+     static const int wants[] = {1, 3, 4, 7};
++#endif
+     for (size_t i = 0; i < sizeof(wants) / sizeof(wants[0]); i++) {
+         uint64_t calls0 = 0, rows0 = 0, serial0 = 0;
+         uint32_t max0 = 0;
+@@ -593,7 +610,11 @@ static void check_rows(ds4_engine *engine) {
+         const int anchor = ds4_session_argmax(session);
+         int drafts[8];
+         const int k = ds4_session_builtin_mtp_draft(session, anchor, wants[i], drafts, err, sizeof(err));
+-        if (k != wants[i]) fail("a draft cap below seven is honoured");
++        if (k != wants[i]) {
++            fprintf(stderr, "bonsai25 mtp test: draft cap %d returned %d: %s\n",
++                    wants[i], k, err[0] ? err : "no native error detail");
++            fail("a draft cap below seven is honoured");
++        }
+         if (ds4_session_builtin_mtp_verify(session, anchor, drafts, k, err, sizeof(err)) != 0) fail(err);
+         uint64_t calls = 0, rows = 0, serial = 0;
+         uint32_t max_rows = 0;
+@@ -1221,7 +1242,7 @@ int main(int argc, char **argv) {
+     ds4_engine *engine = open_engine(model);
+     if (ds4_engine_model_variant(engine) != DS4_VARIANT_BONSAI25) fail("the model is not Bonsai 2.5");
+     if (!ds4_engine_has_builtin_mtp(engine)) fail("the MTP checkpoint does not expose the built-in head");
+-    if (ds4_engine_builtin_mtp_verify_rows(engine) != 8) fail("CUDA verify rows must be 8");
++    if (ds4_engine_builtin_mtp_verify_rows(engine) != 8) fail("device verify rows must be 8");
+     check_auto_defaults(engine);
+     if (getenv("BONSAI25_MTP_SANITIZER")) {
+         check_sanitizer(engine);
+@@ -1265,7 +1286,7 @@ int main(int argc, char **argv) {
+ 
+     const char *plain = argc > 1 ? argv[1] : getenv("BONSAI25_PLAIN_MODEL");
+     if (plain && plain[0]) check_plain(plain);
+-    printf("all Bonsai 2.5 built-in MTP CUDA tests passed\n");
++    printf("all Bonsai 2.5 built-in MTP %s tests passed\n", BONSAI_TEST_NAME);
+     return 0;
+ }
+ 
+diff --git a/tests/test_bonsai25_mtp_metal.c b/tests/test_bonsai25_mtp_metal.c
+new file mode 100644
+index 00000000..dcdacfb5
+--- /dev/null
++++ b/tests/test_bonsai25_mtp_metal.c
+@@ -0,0 +1,3 @@
++/* Metal device half of the shared built-in MTP acceptance suite. */
++#define DS4_MTP_METAL_TEST
++#include "test_bonsai25_mtp.c"

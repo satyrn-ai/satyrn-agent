@@ -1080,3 +1080,47 @@ The pinned PTQ1_0 artifact exits 2 on Metal with
 `unsupported embedding or output head type 143 (the Bonsai 2.5 PTQ1_0 CUDA
 packing has no dispatch in this build)` on both trees. No Q2_0/PQ2_0 fallback
 or session was created.
+
+## 22. Task 7 built-in MTP on Metal
+
+Status: **pass on focused and reconstructed SDK 15 builds.** Native commit
+`13586189c62cb02dadb582cc746ca819cba587fc` exports patch 0029
+`Add Bonsai 2.5 built-in MTP on Metal`; reconstructed head
+`1247f6d529744915db19557892a982d5e667c5b1`.
+
+Metal now exposes the existing built-in NextN/MTP ABI and implements the
+enorm/hnorm staging kernel. The PQ2_0 products serve draft and target graphs.
+Shared lifecycle fixes open a command batch before catch-up/handoff copies and
+synchronize after argmax instead of double-ending a completed Metal batch.
+`builtin_mtp_forward_rows` also propagates its accumulated `ok` result instead
+of hiding a failed stage behind a successful command wait.
+
+The real-model Metal device suite passes AUTO defaults `1/0.6`; verify rows
+2/3/4/8; full, partial and zero acceptance; mismatch replacement; serial-path
+detection; off/on token equality; short continuation sync; off→on after a prompt
+and after plain generation; RF3 snapshot round-trip; and eight open-verify
+atomic refusals with unchanged continued generation. Its off/on case reports
+18 offered, 8 accepted, 10 discarded, 24 verified rows, `max_rows=4` and
+`serial_calls=0`. The full reconstructed device run took 323.16 s and recorded
+a 20661533744-byte peak memory footprint; the native log records ctx=4096 and
+8.31 GiB planned model/KV/buffer memory.
+
+All host, transform/product, qwen35 verify, DFlash and qwen35 oracle targets
+pass on both trees. The live harness now uses the resolved cap rather than
+hard-coding three drafts, reports all counters and requires nonzero offered and
+accepted drafts plus multi-row dispatch with no serial fallback.
+
+Focused and reconstructed PQ2_0 AUTO runs both pass 5/5 prompts with token ids
+identical to the MTP-off reference. Aggregate counters are 179 offered, 154
+accepted, 25 discarded tails, 206 committed/verify blocks, 385 verified rows,
+`max_rows=2`, `serial_calls=0`. Worst absolute/relative deltas remain
+0.003115/0.004094. The reconstructed run took 601.12 s at ctx=4096, with maximum
+host RSS 1391755264 bytes and peak memory footprint 2053851200 bytes. Decode
+ranged from about 3.0 to 3.4 tokens/s and prefill from 0.103 to 0.116 tokens/s;
+informative only on the shared host.
+
+The intermediate RED sequence is preserved in `task7-*.log`: the positive host
+capability assertion failed before implementation; the staging oracle failed
+before the Metal kernel; real-model runs then exposed the copy-batch and
+argmax-synchronization lifecycle defects described above. The final runs
+contain no diagnostic trace instrumentation.
