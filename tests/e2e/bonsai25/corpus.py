@@ -1518,6 +1518,8 @@ def _comparison_has_capture_identity(
     if backend == "cuda":
         # The retained PQ2_0 MTP-off CUDA capture is auxiliary and has no ReferenceRun.
         return True
+    if backend == "cpu":
+        return False
     return any(
         run["runtime"] == "prism" and run["model"] == "metal" and run["mtp"] == "off" and run["device"] == backend
         for run in prompt_runs
@@ -1583,7 +1585,12 @@ def is_reference(value: object) -> TypeIs[Reference]:  # noqa: C901, PLR0911, PL
         if key in seen:
             return False
         seen.add(key)
-        expected_backend = "metal" if cell["model"] == "metal" and cell["runtime"] == "prism" else "cuda"
+        expected_backend = (
+            "metal"
+            if (cell["model"] == "metal" and cell["runtime"] == "prism")
+            or (cell["model"] == "q2_0" and cell["mtp"] == "off")
+            else "cuda"
+        )
         if cell["backend"] != expected_backend:
             return False
         matching = {
@@ -1592,7 +1599,7 @@ def is_reference(value: object) -> TypeIs[Reference]:  # noqa: C901, PLR0911, PL
             if run["runtime"] == cell["runtime"] and run["model"] == cell["model"] and run["mtp"] == cell["mtp"]
         }
         if cell["status"] == "captured":
-            if set(cell["run_ids"]) != matching:
+            if set(cell["run_ids"]) != matching or set(cell["prompts_captured"]) != _PROMPT_IDS:
                 return False
         elif cell["run_ids"]:
             return False
@@ -1600,11 +1607,15 @@ def is_reference(value: object) -> TypeIs[Reference]:  # noqa: C901, PLR0911, PL
     if not is_packing_comparison(packing):
         return False
     comparisons = packing["comparisons"]
-    if len(comparisons) != len(_PROMPT_IDS) * 2:
+    if len(comparisons) != len(_PROMPT_IDS) * 3:
         return False
     for prompt_id in _PROMPT_IDS:
         records = [record for record in comparisons if record["prompt"] == prompt_id]
-        if {record["packing"] for record in records} != {"PQ2_0", "PTQ1_0"}:
+        if {(record["packing"], record["capture_backend"]) for record in records} != {
+            ("PQ2_0", "cuda"),
+            ("PQ2_0", "metal"),
+            ("PTQ1_0", "cuda"),
+        }:
             return False
         baseline_id = f"prism-q2_0-on-{prompt_id}"
         ptq_id = f"prism-cuda-on-{prompt_id}"
@@ -1622,8 +1633,21 @@ def is_reference(value: object) -> TypeIs[Reference]:  # noqa: C901, PLR0911, PL
                     return False
                 if record["candidate_token_ids"] != ptq_run["token_ids"]:
                     return False
-            elif record["token_comparison"] != "text":
-                return False
+            elif record["capture_backend"] == "cuda":
+                if record["token_comparison"] != "text":
+                    return False
+            else:
+                metal_id = f"prism-metal-off-{prompt_id}"
+                if metal_id not in runs:
+                    return False
+                metal_run = runs[metal_id]
+                if (
+                    record["token_comparison"] != "token_ids"
+                    or record["candidate_logprobs"] != metal_run["selected_logprobs"]
+                    or record["candidate_token_ids"] != metal_run["token_ids"]
+                    or record["common_token_ids"] != metal_run["selected_token_ids"]
+                ):
+                    return False
     runtime = value.get("runtime_comparison")
     if not is_runtime_comparison(runtime):
         return False
@@ -1648,7 +1672,7 @@ def is_reference(value: object) -> TypeIs[Reference]:  # noqa: C901, PLR0911, PL
     packing_tolerance = tolerances["q2_0_vs_default_packing"]
     if not _tolerance_covers(packing_tolerance, _observed_delta(comparisons)):
         return False
-    if packing_tolerance["max_token_mismatches"] is not None:
+    if packing_tolerance["max_token_mismatches"] != 0 or packing["equivalent"] is not True:
         return False
     builds_value = value.get("build_identity")
     if not is_build_identity(builds_value):
@@ -1684,15 +1708,18 @@ def is_reference(value: object) -> TypeIs[Reference]:  # noqa: C901, PLR0911, PL
     if acceptance["required_prompts"] != prompt_ids:
         return False
     gates = " ".join(acceptance["blocked_gates"])
-    for gate in (
-        "raw-selected-logits-unavailable",
+    for gate in ("raw-selected-logits-unavailable", "prism-cccl-v3.4.3-testing-build"):
+        if gate not in gates:
+            return False
+    for closed_gate in (
         "metal-live-reference",
         "pq2-mtp-off-token-ids",
         "pq2-mtp-on-run",
-        "prism-cccl-v3.4.3-testing-build",
+        "stock-q2_0-mtp-off-run",
+        "prism-q2_0-mtp-off-run",
         "packing-token-equivalence",
     ):
-        if gate not in gates:
+        if closed_gate in gates:
             return False
     return True
 
