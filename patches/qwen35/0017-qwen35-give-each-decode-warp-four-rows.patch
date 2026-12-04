@@ -1,7 +1,7 @@
-From 7e94cc8ba1f449e53b785da8866354fb68b35a39 Mon Sep 17 00:00:00 2001
+From ffb6a365d250ca58a48d328b870874a0e9ce5a17 Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Roch=C3=A9=20Compaan?= <roche@upfrontsoftware.co.za>
 Date: Thu, 12 Nov 2026 20:05:21 +0200
-Subject: [PATCH 17/18] qwen35: give each decode warp four rows
+Subject: [PATCH 17/19] qwen35: give each decode warp four rows
 
 One row per warp left each lane with a single 144-byte block in flight, so the
 matvec waited on memory rather than saturating it. Four rows per warp keeps four

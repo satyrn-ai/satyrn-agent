@@ -1,0 +1,530 @@
+From beacbaa76047d713917bf8a75b931e96d15e17b7 Mon Sep 17 00:00:00 2001
+From: Koudai Aono <koxudaxi@gmail.com>
+Date: Fri, 4 Dec 2026 14:21:34 +0900
+Subject: [PATCH 19/19] qwen4: add the 35B model contract
+
+Add the exact 40-layer Qwen4-35B-A3B profile and zero-copy views for stock fused QKV/gate, beta/alpha, and hyper-connection down/inject tensors. Legacy split tensors still bind directly; malformed widths and fused/split duplicates fail during open. The views stay outside the original tensor directory so summaries and residency scans do not double-count payloads.
+
+Verified with new model-free profile/layout fixtures plus the qwen35 host and BF16 n-gram regressions.
+
+Upstream: not offered, fork only
+Retire-when: stock Qwen4-35B-A3B GGUFs run upstream with fused tensor views
+Carried-commits: none (authored here)
+---
+ Makefile                 |  10 ++
+ ds4.c                    | 145 ++++++++++++++++++++
+ tests/test_qwen4_model.c | 276 +++++++++++++++++++++++++++++++++++++++
+ 3 files changed, 431 insertions(+)
+ create mode 100644 tests/test_qwen4_model.c
+
+diff --git a/Makefile b/Makefile
+index a351563d..74ebdfee 100644
+--- a/Makefile
++++ b/Makefile
+@@ -1089,6 +1089,16 @@ tests/test_qwen4_ngrams: tests/test_qwen4_ngrams.o $(filter-out ds4_cpu.o,$(CPU_
+ test-qwen4-ngrams: tests/test_qwen4_ngrams
+ 	./tests/test_qwen4_ngrams
+ 
++tests/test_qwen4_model.o: tests/test_qwen4_model.c ds4.c ds4.h
++	$(CC) $(filter-out -ffast-math,$(CFLAGS)) -Wno-unused-function -I. -c -o $@ $<
++
++tests/test_qwen4_model: tests/test_qwen4_model.o $(filter-out ds4_cpu.o,$(CPU_CORE_OBJS))
++	$(CC) $(filter-out -ffast-math,$(CFLAGS)) -o $@ $^ $(LDLIBS)
++
++.PHONY: test-qwen4-model
++test-qwen4-model: tests/test_qwen4_model
++	./tests/test_qwen4_model
++
+ tests/test_qwen4_ngram_state.o: tests/test_qwen4_ngram_state.c ds4.c ds4.h
+ 	$(CC) $(filter-out -ffast-math,$(CFLAGS)) -Wno-unused-function -I. -c -o $@ $<
+ 
+diff --git a/ds4.c b/ds4.c
+index ea51bd36..662c7235 100644
+--- a/ds4.c
++++ b/ds4.c
+@@ -540,6 +540,7 @@ typedef enum {
+     /* Dense `qwen35` GGUFs (GDN + gated attention with a SwiGLU FFN).  They
+      * stay in the QWEN4_EXP family so the Qwen session path drives them. */
+     DS4_VARIANT_QWEN35 = 7,
++    DS4_VARIANT_QWEN4_35B = 8,
+ } ds4_variant;
+ 
+ typedef struct {
+@@ -841,6 +842,46 @@ static const ds4_shape DS4_SHAPE_QWEN4_EXP = {
+     .rope_orig_ctx = 262144,
+ };
+ 
++/* Qwen4-35B-A3B: 40 trunk layers plus one optional external MTP block.
++ * The stock GGUF has PLE at trunk index 1 and Q5_0 n-gram rows. */
++static const ds4_shape DS4_SHAPE_QWEN4_35B = {
++    .name = "Qwen4 35B A3B",
++    .family = DS4_MODEL_FAMILY_QWEN4_EXP,
++    .variant = DS4_VARIANT_QWEN4_35B,
++    .n_layer = 41,
++    .n_embd = 2048,
++    .n_vocab = 248320,
++    .n_head = 16,
++    .n_head_kv = 2,
++    .n_head_dim = 256,
++    .n_value_dim = 256,
++    .n_rot = 64,
++    .n_expert = 256,
++    .n_expert_used = 8,
++    .n_expert_shared = 1,
++    .n_ff_exp = 512,
++    .n_indexer_head = 4,
++    .n_indexer_head_dim = 128,
++    .n_indexer_top_k = 2048,
++    .n_hc = 4,
++    .n_hc_lowrank = 256,
++    .n_nextn_predict = 1,
++    .n_lin_k_head = 16,
++    .n_lin_v_head = 32,
++    .n_lin_head_dim = 128,
++    .n_lin_conv = 4,
++    .n_full_attn_interval = 4,
++    .n_ple_layer = 1,
++    .n_ple_ngram = 3,
++    .n_ple_heads_per_ngram = 8,
++    .n_ple_conv = 4,
++    .n_ple_head_dim = 128,
++    .ple_eos_id = 248044,
++    .rms_eps = 1.0e-6f,
++    .rope_freq_base = 10000000.0f,
++    .rope_orig_ctx = 1048576,
++};
++
+ /* Synthetic test model: same structure at toy widths, real tokenizer. */
+ static const ds4_shape DS4_SHAPE_QWEN4_MINI = {
+     .name = "Qwen3.8 Flash Next mini",
+@@ -2435,6 +2476,14 @@ typedef struct ds4_model {
+ 
+     int ngram_fd;
+     const ds4_tensor *ngram_tensor;
++
++    /* Checked zero-copy views of fused stock Qwen tensors. These stay out of
++     * n_tensors so summaries and whole-directory residency scans do not count
++     * the underlying payload twice. */
++    ds4_tensor *views;
++    uint64_t n_views;
++    char *view_names;
++    size_t view_names_used;
+ } ds4_model;
+ 
+ static uint64_t scalar_value_size(uint32_t type) {
+@@ -2661,6 +2710,8 @@ static void model_close(ds4_model *m) {
+     if (m->ngram_tensor && m->ngram_fd >= 0) close(m->ngram_fd);
+     free(m->kv);
+     free(m->tensors);
++    free(m->views);
++    free(m->view_names);
+     if (m->map) munmap((void *)m->map, (size_t)m->size);
+     if (m->fd >= 0) close(m->fd);
+     memset(m, 0, sizeof(*m));
+@@ -2877,6 +2928,8 @@ static void model_unmap_qwen_ngrams(ds4_model *m, const char *path) {
+     m->ngram_tensor = table;
+ }
+ 
++static void model_add_qwen4_tensor_views(ds4_model *m);
++
+ /* Open and map the GGUF once.  Metal needs a shared mapping for no-copy
+  * MTLBuffers; CPU uses a private read-only mapping to avoid Darwin VM stress.
+  * Tokenizer-only callers pass prefetch_cpu=false so inspecting tokens never
+@@ -2927,6 +2980,7 @@ static void model_open(ds4_model *m, const char *path, bool metal_mapping,
+ 
+     parse_metadata(m, &c);
+     parse_tensors(m, &c);
++    model_add_qwen4_tensor_views(m);
+     model_unmap_engram(m);
+     model_unmap_qwen_ngrams(m, path);
+ 
+@@ -3267,9 +3321,98 @@ static ds4_tensor *model_find_tensor(const ds4_model *m, const char *name) {
+             return &m->tensors[i];
+         }
+     }
++    for (uint64_t i = 0; i < m->n_views; i++) {
++        if (m->views[i].name.len == len &&
++            memcmp(m->views[i].name.ptr, name, len) == 0) {
++            return &m->views[i];
++        }
++    }
+     return NULL;
+ }
+ 
++/* Stock qwen4exp files fuse projections that the graph consumes separately.
++ * Build named views after parsing, before any weight pointers are bound. */
++static ds4_str model_qwen4_view_name(ds4_model *m, const char *fmt, uint32_t layer) {
++    enum { NAME_SIZE = 128, NAME_CAP = DS4_MAX_LAYER * 6 * NAME_SIZE };
++    if (!m->view_names) {
++        m->view_names = calloc(NAME_CAP, 1);
++        if (!m->view_names) ds4_die("out of memory for Qwen tensor view names");
++    }
++    if (m->view_names_used + NAME_SIZE > NAME_CAP)
++        ds4_die("too many Qwen tensor views");
++    char *name = m->view_names + m->view_names_used;
++    m->view_names_used += NAME_SIZE;
++    const int n = snprintf(name, NAME_SIZE, fmt, layer);
++    if (n < 0 || n >= NAME_SIZE) ds4_die("Qwen tensor view name is too long");
++    return (ds4_str){name, (size_t)n};
++}
++
++static void model_qwen4_append_view(ds4_model *m, const ds4_tensor *fused,
++                                    const char *part_fmt, uint32_t layer,
++                                    uint64_t row0, uint64_t rows) {
++    uint64_t row_bytes = 0;
++    if (!fused || fused->ndim != 2 || row0 > fused->dim[1] ||
++        rows > fused->dim[1] - row0 ||
++        !tensor_nbytes(fused->type, fused->dim[0], &row_bytes) ||
++        (rows && fused->dim[0] > UINT64_MAX / rows))
++        ds4_die("invalid fused Qwen tensor view");
++    ds4_tensor view = *fused;
++    view.name = model_qwen4_view_name(m, part_fmt, layer);
++    view.dim[1] = rows;
++    view.elements = fused->dim[0] * rows;
++    view.rel_offset = fused->rel_offset + row0 * row_bytes;
++    view.abs_offset = fused->abs_offset + row0 * row_bytes;
++    view.bytes = rows * row_bytes;
++    m->views = xrealloc(m->views, (m->n_views + 1u) * sizeof(m->views[0]));
++    m->views[m->n_views++] = view;
++}
++
++static void model_qwen4_split(ds4_model *m, uint32_t layer,
++                              const char *fused_fmt, const char *first_fmt,
++                              const char *second_fmt, uint64_t first_rows,
++                              uint64_t second_rows) {
++    char fused_name[128], first_name[128], second_name[128];
++    snprintf(fused_name, sizeof(fused_name), fused_fmt, layer);
++    ds4_tensor *fused = model_find_tensor(m, fused_name);
++    if (!fused) return;
++    snprintf(first_name, sizeof(first_name), first_fmt, layer);
++    snprintf(second_name, sizeof(second_name), second_fmt, layer);
++    if (model_find_tensor(m, first_name) || model_find_tensor(m, second_name))
++        ds4_die("Qwen GGUF has both fused and split forms of one projection");
++    if (fused->ndim != 2 || first_rows > fused->dim[1] ||
++        second_rows != fused->dim[1] - first_rows)
++        ds4_die("fused Qwen projection has an unexpected row count");
++    model_qwen4_append_view(m, fused, first_fmt, layer, 0, first_rows);
++    model_qwen4_append_view(m, fused, second_fmt, layer, first_rows, second_rows);
++}
++
++static void model_add_qwen4_tensor_views(ds4_model *m) {
++    ds4_str arch = {0};
++    if (!model_get_string(m, "general.architecture", &arch) ||
++        !ds4_streq(arch, "qwen4exp")) return;
++    uint32_t nk = 0, nv = 0, head_dim = 0, low_rank = 0, hc = 0;
++    (void)model_get_u32(m, "qwen4exp.ssm.group_count", &nk);
++    (void)model_get_u32(m, "qwen4exp.ssm.time_step_rank", &nv);
++    (void)model_get_u32(m, "qwen4exp.ssm.state_size", &head_dim);
++    (void)model_get_u32(m, "qwen4exp.hyper_connection.low_rank", &low_rank);
++    (void)model_get_u32(m, "qwen4exp.hyper_connection.count", &hc);
++    for (uint32_t il = 0; il < DS4_MAX_LAYER; il++) {
++        model_qwen4_split(m, il, "blk.%u.attn_qkv_gate.weight",
++                          "blk.%u.attn_qkv.weight", "blk.%u.attn_gate.weight",
++                          (2u * (uint64_t)nk + nv) * (uint64_t)head_dim,
++                          nv * (uint64_t)head_dim);
++        model_qwen4_split(m, il, "blk.%u.ssm_beta_alpha.weight",
++                          "blk.%u.ssm_beta.weight", "blk.%u.ssm_alpha.weight",
++                          nv, nv);
++        model_qwen4_split(m, il, "blk.%u.hc_attn_down_inject.weight",
++                          "blk.%u.hc_attn_down.weight", "blk.%u.hc_attn_inject.weight",
++                          low_rank, hc);
++        model_qwen4_split(m, il, "blk.%u.hc_ffn_down_inject.weight",
++                          "blk.%u.hc_ffn_down.weight", "blk.%u.hc_ffn_inject.weight",
++                          low_rank, hc);
++    }
++}
++
+ static const char *support_kind_name(ds4_support_kind kind) {
+     switch (kind) {
+     case DS4_SUPPORT_MTP_LEGACY: return "legacy MTP";
+@@ -7271,6 +7414,8 @@ static void config_validate_qwen4_model(const ds4_model *m) {
+     const uint32_t n_embd = required_u32(m, "qwen4exp.embedding_length");
+     if (n_embd == DS4_SHAPE_QWEN4_EXP.n_embd) {
+         g_ds4_shape = DS4_SHAPE_QWEN4_EXP;
++    } else if (n_embd == DS4_SHAPE_QWEN4_35B.n_embd) {
++        g_ds4_shape = DS4_SHAPE_QWEN4_35B;
+     } else if (n_embd == DS4_SHAPE_QWEN4_MINI.n_embd) {
+         g_ds4_shape = DS4_SHAPE_QWEN4_MINI;
+     } else {
+diff --git a/tests/test_qwen4_model.c b/tests/test_qwen4_model.c
+new file mode 100644
+index 00000000..2ef2f8f7
+--- /dev/null
++++ b/tests/test_qwen4_model.c
+@@ -0,0 +1,276 @@
++#define DS4_NO_GPU
++#include "../ds4.c"
++
++#include <assert.h>
++#include <sys/wait.h>
++
++#define MAX_TENSORS 8
++
++typedef struct {
++    const char *name;
++    uint64_t d0, d1;
++    uint32_t type;
++    uint64_t offset, bytes;
++} test_tensor;
++
++typedef enum {
++    LAYOUT_FUSED,
++    LAYOUT_LEGACY,
++    LAYOUT_MTP,
++    LAYOUT_DUPLICATE_QKV,
++    LAYOUT_BAD_QKV,
++    LAYOUT_BAD_BETA,
++    LAYOUT_BAD_HC
++} test_layout;
++
++static void u32(FILE *f, uint32_t n) { assert(fwrite(&n, 4, 1, f) == 1); }
++static void u64(FILE *f, uint64_t n) { assert(fwrite(&n, 8, 1, f) == 1); }
++static void f32(FILE *f, float n) { assert(fwrite(&n, 4, 1, f) == 1); }
++static void str(FILE *f, const char *s) { u64(f, strlen(s)); assert(fwrite(s, 1, strlen(s), f) == strlen(s)); }
++static void key_u32(FILE *f, const char *key, uint32_t value) { str(f, key); u32(f, 4); u32(f, value); }
++static void key_f32(FILE *f, const char *key, float value) { str(f, key); u32(f, 6); f32(f, value); }
++static void key_string(FILE *f, const char *key, const char *value) { str(f, key); u32(f, 8); str(f, value); }
++
++static void key_u64_array(FILE *f, const char *key, const uint64_t *values, uint64_t count) {
++    str(f, key);
++    u32(f, 9);
++    u32(f, 10);
++    u64(f, count);
++    for (uint64_t i = 0; i < count; i++) u64(f, values[i]);
++}
++
++static void metadata(FILE *f, uint32_t blocks, uint32_t nextn, uint64_t *n_kv) {
++    static const uint64_t multipliers[] = {23703573157769ULL, 20109073645365ULL, 8052911324071ULL};
++    static const uint64_t offsets[] = {
++        0, 10000019, 20000098, 30000201, 40000322, 50000461, 60000602, 70000771,
++        80000960, 90001183, 100001412, 110001659, 120001912, 130002173, 140002444, 150002747
++    };
++    static const uint64_t sizes[] = {
++        10000019, 10000079, 10000103, 10000121, 10000139, 10000141, 10000169, 10000189,
++        10000223, 10000229, 10000247, 10000253, 10000261, 10000271, 10000303, 10000339
++    };
++    uint64_t ratios[41] = {0};
++    uint64_t ple_layer[] = {1};
++    for (uint32_t i = 0; i < blocks; i++)
++        ratios[i] = (i + 1u) % 4u == 0u || (nextn && i + 1u == blocks) ? 4u : 0u;
++
++#define KV_U32(name_, value_) do { key_u32(f, name_, value_); (*n_kv)++; } while (0)
++    key_string(f, "general.architecture", "qwen4exp"); (*n_kv)++;
++    KV_U32("qwen4exp.embedding_length", 2048);
++    KV_U32("qwen4exp.block_count", blocks);
++    if (nextn) KV_U32("qwen4exp.nextn_predict_layers", nextn);
++    KV_U32("qwen4exp.context_length", 1048576);
++    KV_U32("qwen4exp.attention.head_count", 16);
++    KV_U32("qwen4exp.attention.head_count_kv", 2);
++    KV_U32("qwen4exp.attention.key_length", 256);
++    KV_U32("qwen4exp.attention.value_length", 256);
++    KV_U32("qwen4exp.rope.dimension_count", 64);
++    key_f32(f, "qwen4exp.rope.freq_base", 10000000.0f); (*n_kv)++;
++    key_f32(f, "qwen4exp.attention.layer_norm_rms_epsilon", 1.0e-6f); (*n_kv)++;
++    KV_U32("qwen4exp.expert_count", 256);
++    KV_U32("qwen4exp.expert_used_count", 8);
++    KV_U32("qwen4exp.expert_feed_forward_length", 512);
++    KV_U32("qwen4exp.expert_shared_feed_forward_length", 512);
++    KV_U32("qwen4exp.ssm.conv_kernel", 4);
++    KV_U32("qwen4exp.ssm.state_size", 128);
++    KV_U32("qwen4exp.ssm.group_count", 16);
++    KV_U32("qwen4exp.ssm.time_step_rank", 32);
++    KV_U32("qwen4exp.ssm.inner_size", 4096);
++    KV_U32("qwen4exp.full_attention_interval", 4);
++    KV_U32("qwen4exp.hyper_connection.count", 4);
++    KV_U32("qwen4exp.hyper_connection.low_rank", 256);
++    KV_U32("qwen4exp.attention.indexer.head_count", 4);
++    KV_U32("qwen4exp.attention.indexer.key_length", 128);
++    KV_U32("qwen4exp.attention.indexer.top_k", 2048);
++    key_u64_array(f, "qwen4exp.attention.compress_ratios", ratios, blocks); (*n_kv)++;
++    key_u64_array(f, "qwen4exp.ple.layers", ple_layer, 1); (*n_kv)++;
++    KV_U32("qwen4exp.ple.ngram_size", 3);
++    KV_U32("qwen4exp.ple.heads_per_ngram", 8);
++    KV_U32("qwen4exp.ple.conv_kernel", 4);
++    KV_U32("qwen4exp.ple.eos_token_id", 248044);
++    KV_U32("qwen4exp.embedding_length_per_layer_input", 128);
++    key_u64_array(f, "qwen4exp.ple.layer_multipliers", multipliers, 3); (*n_kv)++;
++    key_u64_array(f, "qwen4exp.ple.head_offsets", offsets, 16); (*n_kv)++;
++    key_u64_array(f, "qwen4exp.ple.head_vocab_sizes", sizes, 16); (*n_kv)++;
++#undef KV_U32
++}
++
++static uint64_t test_bytes(uint32_t type, uint64_t d0, uint64_t d1) {
++    if (type == DS4_TENSOR_BF16 || type == DS4_TENSOR_F16) return d0 * d1 * 2u;
++    if (type == DS4_TENSOR_Q6_K) return d0 * d1 / 256u * 210u;
++    if (type == DS4_TENSOR_Q4_K) return d0 * d1 / 256u * 144u;
++    if (type == DS4_TENSOR_F32) return d0 * d1 * 4u;
++    assert(!"unexpected test tensor type");
++}
++
++static void add_tensor(test_tensor *tensors, uint64_t *count, const char *name,
++                       uint64_t d0, uint64_t d1, uint32_t type) {
++    assert(*count < MAX_TENSORS);
++    test_tensor *t = &tensors[(*count)++];
++    t->name = name;
++    t->d0 = d0;
++    t->d1 = d1;
++    t->type = type;
++    t->bytes = test_bytes(type, d0, d1);
++}
++
++static void make_tensors(test_tensor *tensors, uint64_t *count, test_layout layout) {
++    if (layout == LAYOUT_MTP) return;
++    if (layout == LAYOUT_LEGACY) {
++        add_tensor(tensors, count, "blk.0.attn_qkv.weight", 2048, 8192, DS4_TENSOR_Q6_K);
++        add_tensor(tensors, count, "blk.0.attn_gate.weight", 2048, 4096, DS4_TENSOR_Q6_K);
++        add_tensor(tensors, count, "blk.0.ssm_beta.weight", 2048, 32, DS4_TENSOR_BF16);
++        add_tensor(tensors, count, "blk.0.ssm_alpha.weight", 2048, 32, DS4_TENSOR_BF16);
++        add_tensor(tensors, count, "blk.0.hc_attn_down.weight", 8192, 256, DS4_TENSOR_BF16);
++        add_tensor(tensors, count, "blk.0.hc_attn_inject.weight", 8192, 4, DS4_TENSOR_BF16);
++        return;
++    }
++    add_tensor(tensors, count, "blk.0.attn_qkv_gate.weight", 2048,
++               layout == LAYOUT_BAD_QKV ? 12287 : 12288, DS4_TENSOR_Q6_K);
++    if (layout == LAYOUT_DUPLICATE_QKV)
++        add_tensor(tensors, count, "blk.0.attn_qkv.weight", 2048, 8192, DS4_TENSOR_Q6_K);
++    add_tensor(tensors, count, "blk.0.ssm_beta_alpha.weight", 2048,
++               layout == LAYOUT_BAD_BETA ? 65 : 64, DS4_TENSOR_BF16);
++    add_tensor(tensors, count, "blk.0.hc_attn_down_inject.weight", 8192,
++               layout == LAYOUT_BAD_HC ? 261 : 260, DS4_TENSOR_BF16);
++    add_tensor(tensors, count, "blk.0.hc_ffn_down_inject.weight", 8192, 260, DS4_TENSOR_BF16);
++}
++
++static void fixture(const char *path, test_layout layout) {
++    test_tensor tensors[MAX_TENSORS] = {0};
++    uint64_t n_tensors = 0, n_kv = 0;
++    make_tensors(tensors, &n_tensors, layout);
++    FILE *f = fopen(path, "wb");
++    assert(f);
++    assert(fwrite("GGUF", 1, 4, f) == 4);
++    u32(f, 3);
++    u64(f, n_tensors);
++    u64(f, 0);
++    metadata(f, layout == LAYOUT_MTP ? 41 : 40, layout == LAYOUT_MTP ? 1 : 0, &n_kv);
++
++    uint64_t offset = 0;
++    for (uint64_t i = 0; i < n_tensors; i++) {
++        tensors[i].offset = offset;
++        offset = (offset + tensors[i].bytes + 31u) / 32u * 32u;
++    }
++    for (uint64_t i = 0; i < n_tensors; i++) {
++        str(f, tensors[i].name);
++        u32(f, 2);
++        u64(f, tensors[i].d0);
++        u64(f, tensors[i].d1);
++        u32(f, tensors[i].type);
++        u64(f, tensors[i].offset);
++    }
++    const uint64_t data_start = ((uint64_t)ftell(f) + 31u) / 32u * 32u;
++    assert(!fseek(f, (long)(data_start + offset), SEEK_SET));
++    assert(fputc(0, f) != EOF);
++    assert(!fseek(f, 16, SEEK_SET));
++    u64(f, n_kv);
++    assert(!fclose(f));
++}
++
++static void expect_tensor(ds4_model *m, const char *name, uint32_t type,
++                          uint64_t d0, uint64_t d1, uint64_t abs_offset) {
++    const ds4_tensor *t = model_find_tensor(m, name);
++    assert(t);
++    assert(t->type == type);
++    assert(t->ndim == 2 && t->dim[0] == d0 && t->dim[1] == d1);
++    assert(t->abs_offset == abs_offset);
++}
++
++static void check_profile(ds4_model *m, uint32_t layers, uint32_t nextn) {
++    config_validate_model(m);
++    assert(DS4_MODEL_FAMILY == DS4_MODEL_FAMILY_QWEN4_EXP);
++    assert(DS4_N_LAYER == layers);
++    assert(DS4_N_NEXTN_PREDICT == nextn);
++    assert(DS4_N_EMBD == 2048 && DS4_N_VOCAB == 248320);
++    assert(DS4_N_HEAD == 16 && DS4_N_HEAD_KV == 2);
++    assert(DS4_N_HEAD_DIM == 256 && DS4_N_VALUE_DIM == 256 && DS4_N_ROT == 64);
++    assert(DS4_N_EXPERT == 256 && DS4_N_EXPERT_USED == 8 && DS4_N_FF_EXP == 512);
++    assert(DS4_N_LIN_K_HEAD == 16 && DS4_N_LIN_V_HEAD == 32);
++    assert(DS4_N_LIN_HEAD_DIM == 128 && DS4_N_LIN_CONV == 4);
++    assert(DS4_N_FULL_ATTN_INTERVAL == 4);
++    assert(DS4_N_HC == 4 && DS4_N_HC_LOWRANK == 256);
++    assert(DS4_N_INDEXER_HEAD == 4 && DS4_N_INDEXER_HEAD_DIM == 128 && DS4_N_INDEXER_TOP_K == 2048);
++    assert(DS4_N_PLE_LAYER == 1 && DS4_N_PLE_HEAD_DIM == 128);
++    assert(DS4_N_PLE_NGRAM == 3 && DS4_N_PLE_HEADS_PER_NGRAM == 8 && DS4_N_PLE_CONV == 4);
++    /* Head ranges end at 160003086; the physical stock table has 498 tail rows. */
++    assert(g_ds4_qwen4_ple.n_heads == 16 && g_ds4_qwen4_ple.n_rows == 160003086);
++    for (uint32_t i = 0; i < layers; i++)
++        assert(g_ds4_compress_ratios[i] ==
++               ((i + 1u) % 4u == 0u || (nextn && i + 1u == layers) ? 4u : 0u));
++}
++
++static void expect_open_fails(const char *path) {
++    pid_t pid = fork();
++    assert(pid >= 0);
++    if (!pid) {
++        ds4_model m;
++        model_open(&m, path, false, false);
++        _exit(0);
++    }
++    int status = 0;
++    assert(waitpid(pid, &status, 0) == pid);
++    assert(WIFEXITED(status) && WEXITSTATUS(status) != 0);
++}
++
++int main(void) {
++    const char *dir = getenv("DS4_TEST_TMPDIR");
++    if (!dir) dir = "/tmp";
++    char path[1024];
++    snprintf(path, sizeof(path), "%s/qwen4-model-fixture.gguf", dir);
++    unlink(path);
++
++    fixture(path, LAYOUT_FUSED);
++    ds4_model m;
++    model_open(&m, path, false, false);
++    check_profile(&m, 40, 0);
++    const uint64_t qkv = m.tensor_data_pos;
++    const uint64_t beta = qkv + test_bytes(DS4_TENSOR_Q6_K, 2048, 12288);
++    const uint64_t hc = beta + test_bytes(DS4_TENSOR_BF16, 2048, 64);
++    const uint64_t ffn = hc + test_bytes(DS4_TENSOR_BF16, 8192, 260);
++    expect_tensor(&m, "blk.0.attn_qkv.weight", DS4_TENSOR_Q6_K, 2048, 8192, qkv);
++    expect_tensor(&m, "blk.0.attn_gate.weight", DS4_TENSOR_Q6_K, 2048, 4096,
++                  qkv + test_bytes(DS4_TENSOR_Q6_K, 2048, 8192));
++    expect_tensor(&m, "blk.0.ssm_beta.weight", DS4_TENSOR_BF16, 2048, 32, beta);
++    expect_tensor(&m, "blk.0.ssm_alpha.weight", DS4_TENSOR_BF16, 2048, 32,
++                  beta + test_bytes(DS4_TENSOR_BF16, 2048, 32));
++    expect_tensor(&m, "blk.0.hc_attn_down.weight", DS4_TENSOR_BF16, 8192, 256, hc);
++    expect_tensor(&m, "blk.0.hc_attn_inject.weight", DS4_TENSOR_BF16, 8192, 4,
++                  hc + test_bytes(DS4_TENSOR_BF16, 8192, 256));
++    expect_tensor(&m, "blk.0.hc_ffn_down.weight", DS4_TENSOR_BF16, 8192, 256, ffn);
++    expect_tensor(&m, "blk.0.hc_ffn_inject.weight", DS4_TENSOR_BF16, 8192, 4,
++                  ffn + test_bytes(DS4_TENSOR_BF16, 8192, 256));
++    model_close(&m);
++
++    fixture(path, LAYOUT_MTP);
++    model_open(&m, path, false, false);
++    check_profile(&m, 41, 1);
++    model_close(&m);
++
++    fixture(path, LAYOUT_LEGACY);
++    model_open(&m, path, false, false);
++    const uint64_t legacy_qkv = m.tensor_data_pos;
++    const uint64_t legacy_gate = legacy_qkv + test_bytes(DS4_TENSOR_Q6_K, 2048, 8192);
++    const uint64_t legacy_beta = legacy_gate + test_bytes(DS4_TENSOR_Q6_K, 2048, 4096);
++    const uint64_t legacy_alpha = legacy_beta + test_bytes(DS4_TENSOR_BF16, 2048, 32);
++    const uint64_t legacy_down = legacy_alpha + test_bytes(DS4_TENSOR_BF16, 2048, 32);
++    const uint64_t legacy_inject = legacy_down + test_bytes(DS4_TENSOR_BF16, 8192, 256);
++    expect_tensor(&m, "blk.0.attn_qkv.weight", DS4_TENSOR_Q6_K, 2048, 8192, legacy_qkv);
++    expect_tensor(&m, "blk.0.attn_gate.weight", DS4_TENSOR_Q6_K, 2048, 4096, legacy_gate);
++    expect_tensor(&m, "blk.0.ssm_beta.weight", DS4_TENSOR_BF16, 2048, 32, legacy_beta);
++    expect_tensor(&m, "blk.0.ssm_alpha.weight", DS4_TENSOR_BF16, 2048, 32, legacy_alpha);
++    expect_tensor(&m, "blk.0.hc_attn_down.weight", DS4_TENSOR_BF16, 8192, 256, legacy_down);
++    expect_tensor(&m, "blk.0.hc_attn_inject.weight", DS4_TENSOR_BF16, 8192, 4, legacy_inject);
++    model_close(&m);
++
++    const test_layout bad[] = {LAYOUT_DUPLICATE_QKV, LAYOUT_BAD_QKV, LAYOUT_BAD_BETA, LAYOUT_BAD_HC};
++    for (size_t i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) {
++        fixture(path, bad[i]);
++        expect_open_fails(path);
++    }
++
++    unlink(path);
++    puts("Qwen4 model profiles and stock tensor views OK");
++    return 0;
++}
