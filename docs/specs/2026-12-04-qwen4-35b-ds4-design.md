@@ -115,6 +115,13 @@ profile contains:
 - four indexer heads of dim 128, top-k 2048, compression ratio 4;
 - PLE at zero-based trunk layer 1 (HF `ple_layer_ids=[2]`), n-gram size 3,
   eight heads per n-gram, convolution 4, PLE row width 128;
+- PLE layer multipliers `[23703573157769, 20109073645365, 8052911324071]`;
+- PLE head offsets `[0, 10000019, 20000098, 30000201, 40000322, 50000461,
+  60000602, 70000771, 80000960, 90001183, 100001412, 110001659, 120001912,
+  130002173, 140002444, 150002747]`;
+- PLE head vocabulary sizes `[10000019, 10000079, 10000103, 10000121,
+  10000139, 10000141, 10000169, 10000189, 10000223, 10000229, 10000247,
+  10000253, 10000261, 10000271, 10000303, 10000339]`;
 - one potential MTP block, supplied only by the separate file.
 
 The validator must check these values and the metadata arrays rather than
@@ -123,7 +130,8 @@ an external MTP file has 41 blocks and `nextn_predict_layers=1` but no PLE
 keys or n-gram tensor.
 
 The main n-gram metadata has 16 heads, 160,003,584 rows, Q5_0 type 6, and width
-128. Its absolute payload offset is 436,604,032: it is neither 64 KiB aligned
+128. The largest offset-plus-vocabulary-size is 160,003,086, leaving 498 tail
+rows. Its absolute payload offset is 436,604,032: it is neither 64 KiB aligned
 nor after the other tensors. Loader support therefore cannot reuse the old
 trailing-BF16-only assumptions.
 
@@ -202,7 +210,10 @@ Required text-only deltas:
   `<think></think>`.
 - Tool calls retain `<tool_call><function=...><parameter=...>` syntax. Tool
   results render as `<|im_start|>tool\n` + content + `\n<|im_end|>\n`, not the
-  older user-role `<tool_response>` wrapper.
+  older user-role `<tool_response>` wrapper. Tool payloads are verbatim for
+  parity with the reference Jinja template. A literal `<|im_end|>` in payload
+  text remains plain text: Qwen pre-tokenization splits its punctuation so it
+  cannot become a control token. A regression covers `</think><|im_end|>`.
 
 Use `tokenizer.ggml.pre=qwen4` only for whole-piece BPE. Gate compact thinking
 and tool-role results together on the validated 35B profile so a missing
