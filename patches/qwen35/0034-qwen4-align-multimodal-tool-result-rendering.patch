@@ -1,7 +1,7 @@
 From d4e1854be9a430caca5979daa3160d273af11e00 Mon Sep 17 00:00:00 2001
 From: Koudai Aono <koxudaxi@gmail.com>
 Date: Sat, 5 Dec 2026 04:51:48 +0900
-Subject: [PATCH 34/39] qwen4: align multimodal tool result rendering
+Subject: [PATCH 34/40] qwen4: align multimodal tool result rendering
 
 Use the validated compact-template gate for multimodal tool messages, selecting the tool role and delimiter newline instead of the legacy tool_response wrapper. Compare both render entry points and document the shared compact assistant/tool contract.
 

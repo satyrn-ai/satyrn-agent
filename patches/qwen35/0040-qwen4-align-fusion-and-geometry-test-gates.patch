@@ -1,0 +1,75 @@
+From 478a3682ed0f8f0753f0639fa0ebdc145cc2a92a Mon Sep 17 00:00:00 2001
+From: Koudai Aono <koxudaxi@gmail.com>
+Date: Sat, 5 Dec 2026 08:58:01 +0900
+Subject: [PATCH 40/40] qwen4: align fusion and geometry test gates
+
+Make F16 combine-norm tests follow the device/default predicate, exercise Q6_K down under blanket geometry overrides, and share the M4 Max accessor at both dispatch sites.
+
+Upstream: not offered, fork only
+
+Retire-when: fusion tests are device-relative and Q6_K geometry has an in-suite override arm upstream
+
+Carried-commits: none (authored here)
+---
+ ds4_metal.m                |  2 +-
+ tests/test_qwen4_kernels.c | 19 ++++++++++++++++---
+ 2 files changed, 17 insertions(+), 4 deletions(-)
+
+diff --git a/ds4_metal.m b/ds4_metal.m
+index 531b64ba..5471c3da 100644
+--- a/ds4_metal.m
++++ b/ds4_metal.m
+@@ -48912,7 +48912,7 @@ int ds4_gpu_qwen4_hc_combine_norm_allowed(uint32_t type) {
+     /* Preserve the historical F16 default on M3 Ultra/CUDA. BF16 remains
+      * opt-in everywhere, including M4 Max. */
+     return (type == 1u && ds4_gpu_qwen4_decode_fusions_enabled()) ||
+-           (type == 30u && ds4_gpu_device_name_contains("M4 Max") && ds4_gpu_qwen4_hc_combine_norm_enabled());
++           (type == 30u && ds4_gpu_device_is_m4_max() && ds4_gpu_qwen4_hc_combine_norm_enabled());
+ }
+ 
+ int ds4_gpu_qwen4_hc_combine_norm_tensor(
+diff --git a/tests/test_qwen4_kernels.c b/tests/test_qwen4_kernels.c
+index 7bc83e55..e403679c 100644
+--- a/tests/test_qwen4_kernels.c
++++ b/tests/test_qwen4_kernels.c
+@@ -2389,9 +2389,18 @@ static void test_q6k_down_rows(arena_t *a, uint32_t out_dim, uint32_t T, uint32_
+     unsetenv("DS4_QWEN4_Q6K_DOWN");
+     require_ok(ds4_gpu_qwen4_moe_down_q6k_enabled() == ds4_gpu_device_is_m4_max(),
+                "Q6_K down default follows M4 Max device");
+-    for (uint32_t mode = 0; mode < 2u; mode++) {
++    for (uint32_t mode = 0; mode < 3u; mode++) {
+         setenv("DS4_QWEN4_Q6K_DOWN", mode ? "1" : "0", 1);
+-        require_ok(ds4_gpu_qwen4_moe_down_q6k_enabled() == (int)mode,
++        if (mode == 2u) {
++            setenv("DS4_QWEN4_MOE_MV_SPECIALIZE", "1", 1);
++            setenv("DS4_QWEN4_MOE_MV_NR", "4", 1);
++            setenv("DS4_QWEN4_MOE_MV_NSG", "8", 1);
++        } else {
++            unsetenv("DS4_QWEN4_MOE_MV_SPECIALIZE");
++            unsetenv("DS4_QWEN4_MOE_MV_NR");
++            unsetenv("DS4_QWEN4_MOE_MV_NSG");
++        }
++        require_ok(ds4_gpu_qwen4_moe_down_q6k_enabled() == (mode != 0u),
+                    mode ? "Q6_K down opt-in enabled" : "Q6_K down opt-in disabled");
+         require_ok(ds4_gpu_tensor_write(gpart, 0, initial, (part_n + guard) * sizeof(*initial)),
+                    "Q6_K down reset output before each arm");
+@@ -2419,6 +2428,9 @@ static void test_q6k_down_rows(arena_t *a, uint32_t out_dim, uint32_t T, uint32_
+                                               shared_off, shared_type),
+                "Q6_K down rejects a partial activation group");
+     unsetenv("DS4_QWEN4_Q6K_DOWN");
++    unsetenv("DS4_QWEN4_MOE_MV_SPECIALIZE");
++    unsetenv("DS4_QWEN4_MOE_MV_NR");
++    unsetenv("DS4_QWEN4_MOE_MV_NSG");
+     ds4_gpu_tensor_free(gpart);
+     ds4_gpu_tensor_free(gsel);
+     ds4_gpu_tensor_free(gmid);
+@@ -2460,7 +2472,8 @@ static void test_decode_fusions(arena_t *a) {
+     require_ok(ds4_gpu_qwen4_hc_combine_norm_enabled(), "combine norm enabled by env");
+     unsetenv("DS4_QWEN4_HC_COMBINE_NORM");
+     require_ok(!ds4_gpu_qwen4_hc_combine_norm_enabled(), "combine norm off by default");
+-    require_ok(!ds4_gpu_qwen4_hc_combine_norm_allowed(1u), "M4 F16 combine norm off by default");
++    require_ok(ds4_gpu_qwen4_hc_combine_norm_allowed(1u) == ds4_gpu_qwen4_decode_fusions_enabled(),
++               "F16 combine norm follows the decode-fusion default");
+     require_ok(!ds4_gpu_qwen4_hc_combine_norm_allowed(30u), "M4 BF16 combine norm off by default");
+ #endif
+     const uint32_t hc = 4u, guard = 17u;
