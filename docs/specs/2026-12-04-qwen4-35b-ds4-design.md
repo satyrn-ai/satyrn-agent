@@ -204,10 +204,12 @@ Required text-only deltas:
   results render as `<|im_start|>tool\n` + content + `\n<|im_end|>\n`, not the
   older user-role `<tool_response>` wrapper.
 
-Use `tokenizer.ggml.pre=qwen4` only for whole-piece BPE. Gate compact thinking,
-effort text, and tool-role results together on the validated 35B profile so a
-missing optional `pre` key cannot produce a mixed template. Keep the Qwen3.8
-path unchanged. Prove token IDs against llama.cpp for direct
+Use `tokenizer.ggml.pre=qwen4` only for whole-piece BPE. Gate compact thinking
+and tool-role results together on the validated 35B profile so a missing
+optional `pre` key cannot produce a mixed template. Effort text remains
+architecture/template-driven because Qwen3.8 uses it too; keep the Qwen3.8
+effort values and non-compact thinking path unchanged. Prove token IDs against
+llama.cpp for direct
 whole-piece matches, fallback merges, Unicode, thinking on/off, tool schemas,
 assistant history, and tool results. ds4-py changes are allowed only after a
 focused test demonstrates that its existing native Qwen rendering cannot

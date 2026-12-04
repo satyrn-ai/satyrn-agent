@@ -1,4 +1,4 @@
-From d16600fe0a57b9d87dae81b038554fe4b597b6b2 Mon Sep 17 00:00:00 2001
+From eca5eee8b1685638c88d417faf6a28a6d61ceb00 Mon Sep 17 00:00:00 2001
 From: Koudai Aono <koxudaxi@gmail.com>
 Date: Fri, 4 Dec 2026 18:37:17 +0900
 Subject: [PATCH 23/23] qwen4: harden stock Metal mapping and profile
@@ -35,7 +35,7 @@ index 458163fc..bb3c6461 100644
  /tests/test_qwen4_moe_mm_specialize
  /tests/test_qwen4_vision
 diff --git a/ds4.c b/ds4.c
-index 633b5085..41033839 100644
+index 633b5085..b5599ad9 100644
 --- a/ds4.c
 +++ b/ds4.c
 @@ -3355,7 +3355,7 @@ static ds4_tensor *model_find_tensor(const ds4_model *m, const char *name) {
@@ -125,7 +125,7 @@ index 633b5085..41033839 100644
 -            l->ple_conv->type != DS4_TENSOR_BF16)
 -            ds4_die("Qwen PLE convolution taps must be F32, F16 or BF16");
 -        tensor_expect_layout(l->ple_conv, l->ple_conv->type, 2, DS4_N_PLE_CONV, hc_dim, 0);
-+            if (l->ple_conv && l->ple_conv->type != DS4_TENSOR_F32 &&
++            if (l->ple_conv->type != DS4_TENSOR_F32 &&
 +                l->ple_conv->type != DS4_TENSOR_F16 && l->ple_conv->type != DS4_TENSOR_BF16)
 +                ds4_die("Qwen PLE convolution taps must be F32, F16 or BF16");
 +            tensor_expect_layout(l->ple_conv, l->ple_conv->type, 2, DS4_N_PLE_CONV, hc_dim, 0);
