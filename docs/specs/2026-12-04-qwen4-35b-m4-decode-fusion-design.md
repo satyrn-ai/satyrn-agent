@@ -35,10 +35,10 @@ the unrelated Q8 pair on M4 Max.
 - Add a BF16 `kernel_qwen4_hc_combine_norm` instantiation using
   `qwen4_w_bf16`.
 - Accept type 30 in the host wrapper and select the BF16 pipeline.
-- Enable the fusion on M4 Max with a dedicated
+- Make the fusion opt-in on M4 Max with a dedicated
   `ds4_gpu_qwen4_hc_combine_norm_enabled()` predicate, leaving the Q8 pair's
-  existing device predicate unchanged. M3 Ultra remains opt-in until it is
-  measured separately.
+  existing device predicate unchanged. Every device remains disabled by
+  default; M3 Ultra is measured separately before any default change.
 - Preserve exact F16 results, separate output/injection buffers, and both
   alias rejections.
 - Measure numerical equality and decode throughput before/after.
@@ -69,9 +69,9 @@ select the BF16 pipeline while retaining F16 behavior.
 The fused path remains limited to `T == 1`, no active MTP predictor, four HC
 streams, and F16 or BF16 inject weights. Other types and prefill keep the
 existing two-call HC path. CUDA's existing F16 wrapper stays intact: its
-`ds4_gpu_qwen4_hc_combine_norm_enabled()` stub returns 0, while the ROCm stub
-returns 0 as well. CUDA/ROCm therefore keep their current behavior and do not
-enter the BF16 path.
+`ds4_gpu_qwen4_hc_combine_norm_enabled()` delegates to the existing decode
+fusion predicate, while the ROCm stub returns 0. CUDA therefore preserves its
+previous F16 dispatch and does not enter the new BF16 path.
 
 ### Dedicated enable predicate
 
@@ -96,8 +96,8 @@ name at the end of their respective lists to avoid index/name drift.
   and maximum absolute difference no greater than 0.607279. Otherwise stop
   and isolate the regression before updating the PR.
 - Assert the predicate is false with `DS4_QWEN4_HC_COMBINE_NORM=0` and true
-  with `=1`, then compare the same binary in those modes and the final
-  default-enabled build with Qwen3.8 ds4, llama.cpp Qwen4,
+  with `=1`, then compare the same binary in those modes and the opt-in build
+  with Qwen3.8 ds4, llama.cpp Qwen4,
   original ds4, and Q6_K+BF16 prefill-optimized ds4.
 - Run at least three fresh decode processes per context at 2048 and 8192,
   with identical prompt files, 128 decode tokens, and the pinned llama.cpp

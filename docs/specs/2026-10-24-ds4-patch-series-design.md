@@ -79,11 +79,11 @@ CUDA-only, so the Metal gate does not apply to them. The gate for those five was
 Qwen3.8-27B-Q4_K_M.gguf bash tests/ds4_e2e_test.sh` on an Apple M4 Max: the
 CUDA additions left the Metal paths working, which is what adoption required.
 
-`ds4-check --model qwen35` applies all 30 patches onto a pristine clone of the
+`ds4-check --model qwen35` applies all 31 patches onto a pristine clone of the
 pin, and the reconstructed tree matches `.ds4/tree` byte for byte in every file
 the series touches.
 
-Every one of the 30 carries `Upstream:`, `Retire-when:` and
+Every one of the 31 carries `Upstream:`, `Retire-when:` and
 `Carried-commits:`. `0014`-`0018` shipped without them and were reworded in the
 scratch tree and re-exported, not edited in their generated files.
 
@@ -108,6 +108,7 @@ combine-norm:
 | `qwen35/0028` | validate stock PLE hash arrays | none, authored here | not offered, fork only | pass, M4 Max |
 | `qwen35/0029` | bound PLE table validation | none, authored here | not offered, fork only | pass, M4 Max |
 | `qwen35/0030` | add BF16 decode combine norm | none, authored here | not offered, fork only | pass, M4 Max |
+| `qwen35/0031` | preserve CUDA combine norm dispatch | none, authored here | not offered, fork only | pass, M4 Max |
 
 The Qwen4 gate includes the reconstructed native suites, live stock-GGUF
 inference and tool calls, fixed-position logit comparisons, and three-run

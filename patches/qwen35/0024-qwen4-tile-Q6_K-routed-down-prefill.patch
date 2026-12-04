@@ -1,7 +1,7 @@
 From 12aec83557c04180818480dfca848970300a469f Mon Sep 17 00:00:00 2001
 From: Koudai Aono <koxudaxi@gmail.com>
 Date: Fri, 4 Dec 2026 20:54:53 +0900
-Subject: [PATCH 24/30] qwen4: tile Q6_K routed-down prefill
+Subject: [PATCH 24/31] qwen4: tile Q6_K routed-down prefill
 
 Admit Q6_K routed-down experts to the existing Metal tiled MoE path on Apple builds and reuse the packed dense dequantizer for 16-value tile groups. Keep CUDA selection and tensor-op NAX admission unchanged. Cover stock Q4_K gate/up plus Q6_K down shapes, three-superblock rows, independent double references, ragged tiles, and output guards.
 Upstream: not offered, fork only

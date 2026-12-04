@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** Enable BF16 HC combine-normalization on M4 Max, prove exact kernel behavior, and publish numerical and decode-throughput evidence in PR #50.
+**Goal:** Make BF16 HC combine-normalization available as an opt-in on M4 Max, prove exact kernel behavior, and publish numerical and decode-throughput evidence in PR #50.
 
 **Architecture:** Add one BF16 instantiation to the existing combine-norm kernel and enable it with a dedicated device predicate so the unrelated Q8 pair remains unchanged. Preserve the separate HC path for prefill and other types.
 
@@ -24,7 +24,7 @@
 ## Review Focus
 
 - BF16 inject values and alias handling: exact F32 comparisons plus both rejection paths.
-- Dedicated enable predicate: M4 Max combine-norm changes without enabling the Q8 pair.
+- Dedicated enable predicate: opt-in combine-norm changes without enabling the Q8 pair; the default is explicitly off.
 - Decode-only state: prefill and external-MTP draft dispatch remain unchanged.
 - Numerical acceptance: same argmax, KL ≤ 0.0000416593, max absolute delta ≤ 0.607279, otherwise stop and isolate.
 - Performance claims: same-binary A/B plus medians of at least three fresh processes per context.
@@ -76,7 +76,7 @@ DS4_TEST_TMPDIR="$E/tmp" devenv shell -- make -C .ds4/check/qwen35 \
   test-qwen4-model test-qwen35-host test-qwen4-ngrams test-qwen4-kernels test-frontends
 ```
 
-Update the patch ledger through 0030, including its prose range and the M4 Max-only default.
+Update the patch ledger through 0030, including its prose range and the opt-in default.
 
 - [ ] **Step 5: Commit the engine and patch**
 
@@ -104,7 +104,7 @@ Using one binary, compare `DS4_QWEN4_HC_COMBINE_NORM=0` and `=1` at 2048 and 819
 
 - [ ] **Step 3: Benchmark the final default**
 
-Run at least three fresh processes per context with the final default-enabled build. Compare Qwen3.8 ds4, llama.cpp Qwen4, original ds4, Q6_K+BF16 prefill-optimized ds4, and decode-fused ds4. Use identical prompt files, the pinned llama.cpp build/flags, and record per-run values, medians, commit, macOS version, and date for every arm.
+Run at least three fresh processes per context with the opt-in build (`DS4_QWEN4_HC_COMBINE_NORM=1`) and the default build. Compare Qwen3.8 ds4, llama.cpp Qwen4, original ds4, Q6_K+BF16 prefill-optimized ds4, and decode-fused ds4. Use identical prompt files, the pinned llama.cpp build/flags, and record per-run values, medians, commit, macOS version, and date for every arm.
 
 - [ ] **Step 4: Run full verification and hard-smoke**
 
