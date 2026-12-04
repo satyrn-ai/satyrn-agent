@@ -61,7 +61,13 @@ Implement strict token/field parsing, one-header/monotonic-sequence validation, 
 
 The stage map contains an ordered 40-layer stock-template sequence plus separate linear, PLE-linear, and full-attention record templates. Match the whole record sequence, using kernel/grid/caller constraints and position. The first HC-mix triple in a layer is `hc_attn`, the second is `hc_ffn`; the PLE prefix exists only at layer 1; MoE reduce terminates each layer. Reject missing, extra, reordered, or ambiguous records rather than mapping them by name alone. Preserve genuinely unmapped time as `unknown`.
 
-For each batch define accounted time as head margin (`first_start - gpu_start`) + encoder durations + inter-encoder gaps + tail margin (`gpu_end - last_end`); require it to reconcile with the GPU span within 10%. A margins-only mismatch is a measurement artifact, not a stage-mapping error. Require unknown below 5%, return nonzero with a clear reason on any failed gate, and emit median per-decode-step values plus raw per-kernel totals.
+For each batch define accounted time as the union of encoder timestamp
+intervals (so concurrent encoders are counted once) + head/tail margins +
+reported gaps on nonoverlapping transitions; require it to reconcile with the
+GPU span within 10%. Allow at most 100 ns timestamp rounding. A margins-only
+mismatch is a measurement artifact, not a stage-mapping error. Require unknown
+below 5%, return nonzero with a clear reason on any failed gate, and emit
+median per-decode-step values plus raw per-kernel totals.
 
 - [ ] **Step 4: Run tests and verify GREEN**
 

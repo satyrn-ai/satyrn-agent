@@ -97,9 +97,11 @@ The output head is identified by its final dense Q6_K dispatch and stock
 248320-row grid (`62080x1x1`), not by kernel name alone. Position, not a shared
 kernel/grid key, distinguishes PLE from full-attention Q and the first HC-mix
 triple (`hc_attn`) from the second (`hc_ffn`). Validate the timeline before
-using it: attributed durations plus head, inter-encoder, and tail margins must
-reconcile with each command buffer's GPU span within 10%, and unknown records
-must account for less than 5% of its GPU span. Otherwise stop and fix the
+using it: the union of timestamped encoder intervals plus head/tail margins
+and reported gaps on nonoverlapping transitions must reconcile with each
+command buffer's GPU span within 10%, and unknown records must account for
+less than 5% of its GPU span. This accommodates concurrent encoders without
+double-counting overlap. Otherwise stop and fix the
 mapping instead of ranking hotspots. Percentages use the median sum of the
 seven attributed groups per decode step, not an instrumented wall-clock total
 and not the old 20.3 ms estimate.
@@ -171,3 +173,78 @@ Export a new sequential patch with all required trailers, update the patch
 ledger, commit locally, and push the already-authorized branch. Update draft PR
 #50 and rerun its review loop after the push. Record all findings and their
 dispositions. Do not merge or mark ready. Leave no GGUF or `libds4` holders.
+
+## Selected hotspot addendum: Q6_K routed-down decode
+
+### Evidence and upper bound
+
+The validated timelines select `kernel_qwen4_moe_down` inside MoE. At 2048,
+MoE takes 8.5576 ms/token (39.98% of the seven-stage sum); at 8192 it takes
+8.5854 ms (39.94%). Down rows alone take 5.1379/5.1382 ms. Separating the
+stock layers by GGUF type at 2048 gives 4.3427 ms in 20 Q6_K layers versus
+0.7949 ms in 20 Q4_K layers. Q6_K down is therefore about 20.3% of attributed
+decode work and 5.46 times the Q4_K down cost. PLE, output head, Q4_K mid, and
+other MoE stages are excluded.
+
+Eliminating all Q6_K down time would bound the seven-stage throughput gain at
+about 1.25x; a real gain is smaller. This is large enough for a bounded
+single-kernel experiment but is not a claim of llama.cpp parity.
+
+### Current and reference algorithms
+
+The current `qwen4_row_dot()` case 14 in `metal/qwen4.metal` maps each lane to
+eight consecutive values and calls `ds4_glm_q6_K_value()` per weight. That
+helper reconstructs the superblock, scale group, packed-byte position, and
+high bits for every value. The generic `kernel_qwen4_moe_down` uses four
+simdgroups and two rows per group.
+
+The reference is llama.cpp's `kernel_mul_mv_q6_K_f32_impl()` in pinned
+`ggml/src/ggml-metal/kernels/mul_mv.metal`, already reflected by ds4's dense
+`kernel_qwen35_q6_K_matmul_f32` and routed GLM `kernel_glm_q6_K_down_f32`.
+It loads 16 activations once per lane and superblock, reuses them across two
+weight rows, decodes four Q6_K values per packed-byte group, and performs one
+simd reduction per row. The new kernel uses this algorithm directly on the
+Qwen routed/shared partial-output layout; it does not call the GLM kernel or
+change the MoE reduction.
+
+### Kernel and dispatch
+
+Add `kernel_qwen4_moe_down_q6k` and host enum/name entries at the end of the
+existing Qwen kernel tables. For routed Q6_K rows and a Q6_K shared expert,
+use two simdgroups of two rows, grid `(ceil(out_dim/4), n_slots+has_shared,
+T)`. Load `mid` once per superblock and reuse it for both rows. A non-Q6_K
+shared expert retains `qwen4_row_dot()` for that slot. Selected-expert lookup,
+partial output indexing, ragged `out_dim`, and Q4_K/other routed types retain
+their existing behavior.
+
+`ds4_gpu_qwen4_moe_down_tensor()` selects the new kernel only for routed type
+14 and `ff_dim % 256 == 0`. The stock shape is `ff_dim=512`, `out_dim=2048`,
+eight routed slots plus one shared slot, with ordinary decode `T=1`; tests
+also cover `T=2`, `T=9`, ragged output rows, and both Q6_K and Q8_0 shared
+slots. No prefill tiled-MoE call is changed.
+
+Add `ds4_gpu_qwen4_moe_down_q6k_enabled()` and
+`DS4_QWEN4_Q6K_DOWN=0|1`. The initial implementation defaults off everywhere
+for same-binary measurement. Explicit 0 always selects the old kernel;
+explicit 1 enables the new kernel on Metal when the shape is valid. If the
+acceptance gates pass, a separate test-first change makes the default on only
+for `ds4_gpu_device_name_contains("M4 Max")`; other device defaults and all
+non-Metal backends remain unchanged.
+
+### Tests and rollback
+
+Add `test_q6k_down_rows()` to `tests/test_qwen4_kernels.c`. It compares env=0
+and env=1 against an independent double-precision dequantized reference at
+stock and ragged shapes, checks output sentinels, exercises Q6_K and Q8_0
+shared slots, and verifies `F+1` rejection and the enable predicate. Existing
+`test_moe_types()` stock T=1/2/8/9 cases remain integration coverage. No new
+alias acceptance is introduced; model weights and transient buffers keep the
+existing nonalias binding contract. The test initially fails because the
+predicate/dispatch does not exist, then passes with the kernel.
+
+The old path remains available with `DS4_QWEN4_Q6K_DOWN=0` after promotion.
+If full-model logits exceed the established same-argmax/KL/max-delta gates,
+stop and isolate the kernel. If seven interleaved ABBA pairs do not produce
+at least 5% median `gen_steady_tps` improvement at both contexts with at least
+6/7 pairs improving at each context, do not promote the default. Record the
+raw result and leave the experiment opt-in or remove it.
