@@ -64,7 +64,7 @@ Expected: BF16 combine-norm dispatch rejection while the F16 cases pass. Save `$
 
 - [ ] **Step 3: Implement BF16 combine-norm and dedicated enablement**
 
-Add the BF16 instantiation and append its pipeline enum/name at the end of both lists. Accept type 30 in the host wrapper and select the new pipeline. Add `ds4_gpu_qwen4_hc_combine_norm_enabled()` with `DS4_QWEN4_HC_COMBINE_NORM` override and M4 Max default after A/B validation; M3 Ultra remains opt-in until measured. Add CUDA and ROCm stubs returning 0 so their existing F16 behavior and links remain intact. Gate the graph's fused branch to Metal, `T == 1`, no active MTP predictor, and F16/BF16 inject types. Leave `ds4_gpu_qwen4_decode_fusions_enabled()` unchanged for the Q8 pair and update the M3 Ultra decode-default and single-token F16 header comments.
+Add the BF16 instantiation and append its pipeline enum/name at the end of both lists. Accept type 30 in the host wrapper and select the new pipeline. Add `ds4_gpu_qwen4_hc_combine_norm_enabled()` with `DS4_QWEN4_HC_COMBINE_NORM` override. Keep the default disabled after the measured M4 Max median regression; every device remains opt-in. Add CUDA and ROCm stubs returning 0 so their existing F16 behavior and links remain intact. Gate the graph's fused branch to Metal, `T == 1`, no active MTP predictor, and F16/BF16 inject types. Leave `ds4_gpu_qwen4_decode_fusions_enabled()` unchanged for the Q8 pair and update the M3 Ultra decode-default and single-token F16 header comments.
 
 - [ ] **Step 4: Run focused and reconstructed tests**
 

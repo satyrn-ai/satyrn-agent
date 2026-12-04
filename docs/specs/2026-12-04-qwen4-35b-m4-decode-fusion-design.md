@@ -77,8 +77,9 @@ enter the BF16 path.
 
 Add `ds4_gpu_qwen4_hc_combine_norm_enabled()` and declare it in `ds4_gpu.h`.
 The `DS4_QWEN4_HC_COMBINE_NORM` environment variable provides explicit A/B
-control. After successful A/B validation, the default enables M4 Max only;
-M3 Ultra and other devices remain opt-in until measured. The Q8 pair's
+control. A/B on M4 Max produced exact logits but a small median decode
+regression, so the final default remains disabled on every device and the
+fusion is opt-in with `DS4_QWEN4_HC_COMBINE_NORM=1`. The Q8 pair's
 `ds4_gpu_qwen4_decode_fusions_enabled()` remains unchanged.
 
 Update `ds4_gpu.h`'s M3 Ultra decode-default and single-token F16 comments

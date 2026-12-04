@@ -91,7 +91,8 @@ scratch tree and re-exported, not edited in their generated files.
 
 `qwen35/0019`-`0030` add the stock 35B model, quantized n-grams, stock Metal
 quantizations, chat behavior, residency/profile hardening, Q6_K tiled MoE,
-BF16 dense prefill tiles, PLE hash validation, and BF16 decode combine-norm:
+BF16 dense prefill tiles, PLE hash validation, and opt-in BF16 decode
+combine-norm:
 
 | File | Patch | Carried commits | Upstream | Metal gate |
 | --- | --- | --- | --- | --- |
