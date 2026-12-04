@@ -1,7 +1,7 @@
 From beacbaa76047d713917bf8a75b931e96d15e17b7 Mon Sep 17 00:00:00 2001
 From: Koudai Aono <koxudaxi@gmail.com>
 Date: Fri, 4 Dec 2026 14:21:34 +0900
-Subject: [PATCH 19/31] qwen4: add the 35B model contract
+Subject: [PATCH 19/33] qwen4: add the 35B model contract
 
 Add the exact 40-layer Qwen4-35B-A3B profile and zero-copy views for stock fused QKV/gate, beta/alpha, and hyper-connection down/inject tensors. Legacy split tensors still bind directly; malformed widths and fused/split duplicates fail during open. The views stay outside the original tensor directory so summaries and residency scans do not double-count payloads.
 
