@@ -82,20 +82,27 @@ synchronization fixed costs 40 times to per-layer groups but only once to the
 output head, biasing the ranking.
 
 Run one unmodified default-binary process at each of 2048 and 8192 context
-tokens. Discard warmup, collect at least 50 ordinary decode command batches,
-and aggregate encoder durations into `ple`, `hc_attn`, `gdn`, `attn`,
-`hc_ffn`, `moe`, and `output_head` by kernel name, grid, and graph order. Keep
-inter-encoder gaps and unattributed records separate rather than charging them
-to a model stage. The existing MoE kernel names provide routing, gate/up,
-down, and reduce detail, so `DS4_QWEN4_MOE_PROFILE` remains prefill-only.
+tokens. Discard prefill/warmup, collect at least 50 ordinary decode steps, and
+aggregate encoder durations into `ple`, `hc_attn`, `gdn`, `attn`, `hc_ffn`,
+`moe`, and `output_head` by kernel name, grid, and the validated positional
+record template of each trunk layer. The default `flush_layer=2` produces two
+command buffers per decode token: sum both buffers into one step before taking
+medians. Batch A contains PLE and no output head; batch B contains exactly one
+output head. Keep inter-encoder and head/tail gaps and unattributed records
+separate rather than charging them to a model stage. The existing MoE kernel
+names provide routing, gate/up, down, and reduce detail, so
+`DS4_QWEN4_MOE_PROFILE` remains prefill-only.
 
 The output head is identified by its final dense Q6_K dispatch and stock
-248320-row grid, not by kernel name alone. Validate the timeline before using
-it: attributed durations plus reported gaps must reconcile with each command
-buffer's GPU span within 10%, and unknown records must account for less than
-5% of its GPU span. Otherwise stop and fix the mapping instead of ranking
-hotspots. Percentages use the median sum of the seven attributed groups, not
-an instrumented wall-clock total and not the old 20.3 ms estimate.
+248320-row grid (`62080x1x1`), not by kernel name alone. Position, not a shared
+kernel/grid key, distinguishes PLE from full-attention Q and the first HC-mix
+triple (`hc_attn`) from the second (`hc_ffn`). Validate the timeline before
+using it: attributed durations plus head, inter-encoder, and tail margins must
+reconcile with each command buffer's GPU span within 10%, and unknown records
+must account for less than 5% of its GPU span. Otherwise stop and fix the
+mapping instead of ranking hotspots. Percentages use the median sum of the
+seven attributed groups per decode step, not an instrumented wall-clock total
+and not the old 20.3 ms estimate.
 
 This requires no production-path change. Any analysis helper is evidence-side
 or test tooling, is deterministic, and retains the raw timeline. Normal runs
@@ -104,7 +111,7 @@ and all existing timing modes remain unchanged.
 ## Hotspot selection
 
 Profile both 2048 and 8192 before selecting a target, using at least 50 decode
-command batches per context. The 2048 profile is the primary hotspot selector;
+steps (two command buffers each) per context. The 2048 profile is the primary hotspot selector;
 8192 is the context-sensitivity check and later performance guardrail. If the
 largest groups differ, select the largest 2048 group that also accounts for at
 least 10% at 8192. If no group satisfies that rule, stop and split the work
