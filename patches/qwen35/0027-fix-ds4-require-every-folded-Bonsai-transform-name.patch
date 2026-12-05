@@ -1,0 +1,84 @@
+From 2160d37b106e901b81ca3fc1659f2800bd4cab1d Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Roch=C3=A9=20Compaan?= <roche@upfrontsoftware.co.za>
+Date: Sat, 5 Dec 2026 13:58:07 +0200
+Subject: [PATCH 27/27] fix(ds4): require every folded Bonsai transform name
+
+Stage 0 validated the supplied names and three representative forward weights, but it did not reject a folded tensor omitted from that list. The omitted tensor kept transform role zero, so graph execution could use folded weights against untransformed activations.
+
+Scan the tensor inventory after assigning forward and inverse roles and refuse any folded Bonsai weight that remains unassigned. Add blk.0.ffn_gate.weight to the host fixture and prove that omitting this non-representative name is rejected. The new case was accepted before the fix and is refused after it.
+
+Upstream: not offered, fork only
+Retire-when: Bonsai transform fingerprint validation is upstream
+Carried-commits: none (authored here)
+---
+ ds4.c                      | 10 ++++++++++
+ tests/test_bonsai25_host.c | 10 +++++++++-
+ 2 files changed, 19 insertions(+), 1 deletion(-)
+
+diff --git a/ds4.c b/ds4.c
+index 162dd80d..b7c4a0a8 100644
+--- a/ds4.c
++++ b/ds4.c
+@@ -8089,6 +8089,16 @@ static bool bonsai25_validate_fingerprint(const ds4_model *m, const char **error
+                                  &folded_type, error)) {
+         return false;
+     }
++    /* Every folded weight participates in the transform. Checking roles on the
++     * tensor inventory catches omissions beyond the representative names above. */
++    for (uint64_t i = 0; i < m->n_tensors; i++) {
++        const ds4_tensor *t = &m->tensors[i];
++        if ((t->type == DS4_TENSOR_Q2_0 || t->type == DS4_TENSOR_PQ2_0 ||
++             t->type == DS4_TENSOR_PTQ1_0) && t->bonsai_transform == 0u) {
++            *error = "prism.hadamard weight names omit a folded Bonsai weight";
++            return false;
++        }
++    }
+     return bonsai25_validate_mtp(m, error);
+ }
+ 
+diff --git a/tests/test_bonsai25_host.c b/tests/test_bonsai25_host.c
+index 815c8fee..3dc32345 100644
+--- a/tests/test_bonsai25_host.c
++++ b/tests/test_bonsai25_host.c
+@@ -1439,6 +1439,7 @@ typedef struct {
+     bool omit_forward_output;
+     bool omit_forward_qkv;
+     bool omit_forward_down;
++    bool omit_forward_gate;
+ } model_spec;
+ 
+ static model_spec bonsai_spec(void) {
+@@ -1570,6 +1571,7 @@ static void build_model(fixture *f, const model_spec *s) {
+         add_tensor(f, "blk.0.attn_qkv.weight",
+                    s->mixed_dense ? DS4_TENSOR_Q2_0 : s->dense_type, embd, lin_qkv);
+         add_tensor(f, "blk.0.ffn_down.weight", s->dense_type, 17408u, embd);
++        add_tensor(f, "blk.0.ffn_gate.weight", s->dense_type, embd, 17408u);
+         if (s->mtp) add_mtp_tensors(f, s);
+     } else {
+         /* A Qwen3.5 qwen35 checkpoint with no prism metadata, with or
+@@ -1589,11 +1591,12 @@ static void build_model(fixture *f, const model_spec *s) {
+                                     : "normalized-sylvester-walsh-hadamard");
+         add_string(f, "prism.hadamard.axis", "input-last-dimension");
+         add_string(f, "prism.hadamard.sign_mode", "explicit");
+-        const char *names[5];
++        const char *names[6];
+         size_t n_names = 0;
+         if (!s->omit_forward_output) names[n_names++] = "output.weight";
+         if (!s->omit_forward_qkv) names[n_names++] = "blk.0.attn_qkv.weight";
+         if (!s->omit_forward_down) names[n_names++] = "blk.0.ffn_down.weight";
++        if (!s->omit_forward_gate) names[n_names++] = "blk.0.ffn_gate.weight";
+         /* The wrong-direction fixture lists the embedding as forward while
+          * keeping it in the inverse list, so it reaches the dedicated
+          * direction guard instead of failing the inverse-list check. */
+@@ -1773,6 +1776,11 @@ static void check_fingerprint(void) {
+     check_variant(&s, DS4_VARIANT_FLASH, "blk.0.ffn_down.weight",
+                   "blk.0.ffn_down.weight omitted from the forward names is refused");
+ 
++    s = bonsai_spec();
++    s.omit_forward_gate = true;
++    check_variant(&s, DS4_VARIANT_FLASH, "folded Bonsai weight",
++                  "a non-representative folded weight omitted from the forward names is refused");
++
+     s = bonsai_spec();
+     s.gdn_ungrouped = true;
+     check_variant(&s, DS4_VARIANT_FLASH, "gdn_v_grouped", "an ungrouped GDN layout is refused");
