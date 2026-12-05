@@ -1204,8 +1204,19 @@ the pinned CCCL testing-build execution remain separately blocked as section 19
 records. The design is `In review`, not `Implemented`.
 
 Final commands and their output are listed with the review evidence. The native
-series reconstructs at 31 patches after the review-fix patches. Documentation-only changes use the complete
-static gate and direct `git diff --check`; no tests were added to assert prose.
+series reconstructs at 31 patches after the review-fix patches. After those
+patches the same gates were re-executed: the device suite took 323.31 s, the
+AUTO live run 600.05 s, and the Satyrn matrix 3459.75 s, with identical
+counters. The external `REPORT.md` records these values.
+
+Patch `0030` is an honest but broken intermediate state: its cache-position
+cleanup was later found to reject accepted-draft commits. Patch `0031` is
+required to restore the invariant. Do not apply a prefix ending at `0030`.
+The publication owner can decide whether to fold that local fix-up pair before
+merging; no commit was rewritten during review.
+
+Documentation-only changes use the complete static gate and direct `git diff
+--check`; no tests were added to assert prose.
 
 ## 25. Review authority and remaining owner decision
 
