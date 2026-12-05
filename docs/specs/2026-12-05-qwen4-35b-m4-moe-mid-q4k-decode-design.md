@@ -70,8 +70,9 @@ selected NSG. Explicit 0/1 remains device-independent and keeps rollback.
 For each `(token, slot)` and NR=2 row tile:
 
 - Compute row0, bounds, selected expert, expert base, and mid layout exactly as
-  the generic per-token kernel. A non-Q4_K shared slot keeps its existing
-  `qwen4_row_dot` calls.
+  the generic per-token kernel. Routed and shared Q4_K slots both use the new
+  word-load path; stock shared gate/up is also Q4_K. A non-Q4_K shared slot,
+  such as the Q8_0 test fixture, keeps its existing `qwen4_row_dot` calls.
 - For every gate/up block, use the grouped kernel's packed reads: one uint for
   d/dmin, uint3 scales, and uint2 for each lane's eight packed nibbles. Decode
   scales and minima to the same values and use `float4` loads for each activation
@@ -93,11 +94,12 @@ to 2. The generic NR/NSG path remains available with `DS4_QWEN4_Q4K_MID_PF=0`.
 
 ## Tests and numerical acceptance
 
-Add `test_moe_mid_q4k_pf()` with stock in_dim=2048, ff_dim=512, several
-routed/shared slot types, T=1/2/3, NSG variants, ragged output rows, invalid
-expert IDs, and output guards. Reset output per arm. Require an independent
-double reference and generic-bitwise output at every variant, including the
-existing shared Q8_0 slot and zeroed invalid expert.
+Add `test_moe_mid_q4k_pf()` with stock in_dim=2048, ff_dim=512, stock Q4_K
+shared gate/up plus a Q8_0 fallback arm, T=1/2/3, NSG variants, invalid expert
+IDs, and output guards. Reset output per arm. Require an independent double
+reference and generic-bitwise output at every variant, including both shared
+types and zeroed invalid expert. The full-row and odd-block tails are
+defense-in-depth and are not exercised at the gated stock shape.
 
 The first test fails because the predicate does not exist, then passes after the
 candidate implementation. Run the existing `test_moe_grouped` and Q4_K mid
