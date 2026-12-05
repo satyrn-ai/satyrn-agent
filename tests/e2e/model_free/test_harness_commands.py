@@ -675,9 +675,10 @@ def test_failed_mtp_step_install_restores_the_previous_native_policy(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     native = native_for_mtp("answer")
-    with open_harness(tmp_path, native, ["--mtp", "off"], monkeypatch, interactive=True) as harness:
+    with open_harness(tmp_path, native, ["--mtp", "auto"], monkeypatch, interactive=True) as harness:
         tui = make_tui(harness)
         controller = harness.wrappers[0].controller
+        previous_policy = controller.state.mtp_policy
         session = harness.runtime.model.session
         original = session.set_decode_step
         calls = 0
@@ -693,8 +694,9 @@ def test_failed_mtp_step_install_restores_the_previous_native_policy(
         try:
             with pytest.raises(RuntimeError, match="step install failed"):
                 asyncio.run(tui.commands.execute("/mtp on"))
-            assert native.mtp_configures[-2:] == [(2, 1, 0.6), (0, 0, 0.0)]
+            assert native.mtp_configures[-2:] == [(2, 1, 0.6), (2, 1, 0.6)]
             assert controller.state.mtp_requested is MTPMode.ON
+            assert controller.state.mtp_policy == previous_policy
             assert isinstance(controller.state.step, PlainStep)
         finally:
             tui.close()

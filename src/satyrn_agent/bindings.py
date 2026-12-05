@@ -96,3 +96,22 @@ BINDINGS: tuple[Binding, ...] = (
         required=False,
     ),
 )
+
+# Capability groups are derived from the declarations above, so adding or
+# correcting a native symbol cannot silently drift into a second hand-written
+# manifest in the ctypes adapter.
+DFLASH_BINDINGS = tuple(
+    binding
+    for binding in BINDINGS
+    if binding.name
+    in {
+        "ds4_engine_has_dflash",
+        "ds4_engine_verify_rows",
+        "ds4_session_set_verify_mode",
+        "ds4_session_dflash_draft",
+        "ds4_session_verify",
+        "ds4_session_verify_select",
+        "ds4_session_verify_commit",
+    }
+)
+MTP_BINDINGS = tuple(binding for binding in BINDINGS if "builtin_mtp" in binding.name)
