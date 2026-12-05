@@ -102,7 +102,7 @@ and atomic refusals. Native numerical and device gates are:
 
 ```bash
 cd "$REPO/.ds4/tree"
-make test-bonsai25-host test-bonsai25-metal test-bonsai25-mtp
+make test-bonsai25-host test-bonsai25-metal test-bonsai25-mtp test-bonsai25-mtp-metal test-bonsai25-live
 BONSAI25_MTP_MODEL="$BONSAI25_MODEL" ./tests/test_bonsai25_mtp_metal
 BONSAI25_MODEL="$BONSAI25_MODEL" BONSAI25_MTP_MODE=auto \
   BONSAI25_REFERENCE="$REPO/tests/e2e/bonsai25/reference.json" \
