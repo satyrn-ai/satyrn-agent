@@ -187,7 +187,7 @@ class CtypesDFlashNative:
             error,
             len(error),
         )
-        _check_status("ds4_session_builtin_mtp_configure", status, error)
+        _check_status("ds4_session_builtin_mtp_configure", status, error, MTPError)
 
     def mtp_draft(self, session_raw: int, anchor: int, maximum: int) -> list[int]:
         output = (C.c_int * max(maximum, 1))()
@@ -220,16 +220,16 @@ class CtypesDFlashNative:
             error,
             len(error),
         )
-        _check_status("ds4_session_builtin_mtp_verify", status, error)
+        _check_status("ds4_session_builtin_mtp_verify", status, error, MTPError)
 
     def mtp_select(self, session_raw: int, row: int) -> None:
         status = self._bind("ds4_session_builtin_mtp_verify_select")(session_raw, row)
-        _check_status("ds4_session_builtin_mtp_verify_select", status)
+        _check_status("ds4_session_builtin_mtp_verify_select", status, None, MTPError)
 
     def mtp_commit(self, session_raw: int, rows: int) -> None:
         error = C.create_string_buffer(_ERROR_BYTES)
         status = self._bind("ds4_session_builtin_mtp_verify_commit")(session_raw, rows, error, len(error))
-        _check_status("ds4_session_builtin_mtp_verify_commit", status, error)
+        _check_status("ds4_session_builtin_mtp_verify_commit", status, error, MTPError)
 
     def mtp_metrics(self, session_raw: int) -> NativeMTPMetrics:
         committed = C.c_uint64()
@@ -243,7 +243,7 @@ class CtypesDFlashNative:
             C.byref(accepted),
             C.byref(discarded),
         )
-        _check_status("ds4_session_builtin_mtp_metrics", status)
+        _check_status("ds4_session_builtin_mtp_metrics", status, None, MTPError)
         return NativeMTPMetrics(
             int(committed.value),
             int(offered.value),
@@ -338,8 +338,13 @@ def _raise_native(
     raise error_type(operation, _message(error))
 
 
-def _check_status(operation: str, status: int, error: C.Array[C.c_char] | None = None) -> None:
+def _check_status(
+    operation: str,
+    status: int,
+    error: C.Array[C.c_char] | None = None,
+    error_type: type[DFlashError] = DFlashError,
+) -> None:
     if status == 0:
         return
     message = _message(error) if error is not None else f"native status {status}"
-    raise DFlashError(operation, message)
+    raise error_type(operation, message)
