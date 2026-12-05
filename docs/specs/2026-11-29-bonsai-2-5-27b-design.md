@@ -3,7 +3,7 @@
 | | |
 | --- | --- |
 | Date | 2026-11-29 |
-| Status | In review; Metal/CUDA functional gates recorded, Qwen Metal regression pending |
+| Status | In review; Metal and CUDA consumer functional and live gates recorded, datacenter/Blackwell CUDA live gate pending matching hardware |
 | Request | Support the Bonsai demo's default Bonsai 2.5 27B configuration in Satyrn Agent on macOS Metal and NVIDIA CUDA |
 | Related evaluation | [satyrn-agent#46](https://github.com/satyrn-ai/satyrn-agent/issues/46), used as a source of hypotheses rather than requirements |
 | Reference model repository | `prism-ml/Ternary-Bonsai-2.5-27B-GGUF` |
