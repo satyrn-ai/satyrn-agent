@@ -138,6 +138,20 @@ clone of the pin. The reconstruction is byte-identical to the editable tree for
 every touched file, `0025`-`0028` included. Existing patch subjects use the
 `[PATCH n/28]` denominator instead of the previous `[PATCH n/27]` denominator.
 
+### 2.3 Bonsai 2.5 on Metal
+
+`patches/qwen35/0027`-`0029` add the Q2_0 graph, PQ2_0 products and built-in
+MTP on Metal. They are **adopted for the recorded Metal gates** on the Apple M6
+in the validation report: both SDK 15 and SDK 26 reconstruct and run, the exact
+PQ2_0 artifact passes MTP-off/on parity, two-row and wider verification, and the
+Satyrn live matrix passes. PTQ1_0 on Metal is explicitly refused.
+
+This adoption does not complete the full-support gate. The pinned Qwen Metal
+live regression is assigned to the Mac Studio and remains pending, so the
+Bonsai design status must not become `Implemented` yet. The generated series
+now contains 29 qwen35 patches; export refreshes generated `From` and
+`[PATCH n/N]` headers without hand-editing or renumbering earlier work.
+
 ## 3. Goals, non-goals, anti-goals
 
 ### Goals

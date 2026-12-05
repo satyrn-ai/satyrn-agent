@@ -1124,3 +1124,56 @@ capability assertion failed before implementation; the staging oracle failed
 before the Metal kernel; real-model runs then exposed the copy-batch and
 argmax-synchronization lifecycle defects described above. The final runs
 contain no diagnostic trace instrumentation.
+
+## 23. Task 10 Metal adoption and SDK 26
+
+Status: **Metal functional adoption passes; the pinned Qwen Metal live
+regression remains pending on the Mac Studio.**
+
+The Satyrn live matrix ran against the exact PQ2_0 artifact at `ctx=8192` with
+the `metal-demo-default` `1/0.6` policy. All six tests passed in 3457.64 s:
+ordinary text, xhigh and medium reasoning effort, native tool call, multi-turn,
+sampling overrides plus forced think-budget closing, and the combined
+`/mtp`/`/new`/`/switch`/fork/state round-trip test. The last includes a real
+save/switch continuation equality check, DFlash refusal without state mutation,
+off/on reactivation and increasing native offered/accepted counters. Maximum
+host RSS was 2111537152 bytes; ds4 recorded 6.97 GiB resident model + 0.50 GiB
+KV + 1.09 GiB buffers = 8.56 GiB planned.
+
+Two harness defects were found and fixed with regression evidence. First, the
+controller called DFlash `set_verify_mode(0)` after enabling native MTP. A
+model-free test failed with `native.verify_modes == [0]` before the controller
+stopped issuing that call on MTP ON, and Satyrn ordinary live then passed.
+Second, the live fixture now accepts an explicit positive `BONSAI25_CONTEXT`,
+recorded in native identity output. The initial all-file run failed all six
+models tests: the first five showed
+`ds4_session_builtin_mtp_verify: Bonsai 2.5 built-in MTP target verification
+failed`, and the lifecycle case was poisoned by the same defect. The complete
+output is preserved in `task10-satyrn-live-2.log`; the passing output is
+`task10-satyrn-live-fixed.log`.
+
+For SDK 26, an uncommitted local override changed only `apple-sdk_15` to
+`apple-sdk_26` during the build and was reverted afterward. The build, Bonsai
+host/Metal/MTP host targets, full Metal MTP device suite and one AUTO ordinary
+live parity run all pass. Runtime logs report `Metal 4 tensor API enabled`,
+`tensor_matmul=on`; the source selects `MTLLanguageVersion4_0` on that SDK.
+The device suite passed all acceptance/RF3/refusal checks in 325.75 s. The
+ordinary live run passed with 13 offered, 10 accepted, 3 discarded, 14 verify
+calls over 27 rows, `max_rows=2`, zero token mismatches and deltas
+0.001530/0.000457. It took 86.90 s and recorded maximum RSS 1346535424 bytes.
+SDK 15 remains the primary gate with Metal language 3.2 and
+`tensor_matmul=off`.
+
+The exact deferred Qwen command on the Mac Studio is:
+
+```bash
+export SATYRN_TEST_MODEL="$HOME/models/Qwen3.8-27B-Q4_K_M.gguf"
+export SATYRN_TEST_DRAFTER="$HOME/models/dflash-Qwen3.8-27B-Q4_0.gguf"
+export SATYRN_TEST_LIB="$PWD/.ds4/live-metal/libds4.dylib"
+export SATYRN_TEST_DS4_SRC="$PWD/.ds4/tree"
+devenv shell -- uv run --frozen pytest tests/e2e/live -q
+```
+
+Run from the repository root with the native library rebuilt on that host. This
+suite is **pending, not passed**. Bonsai Metal adoption is recorded separately
+and does not change the design to `Implemented` while this regression is open.

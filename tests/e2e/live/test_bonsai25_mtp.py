@@ -58,6 +58,7 @@ class BonsaiLiveSettings:
     target: TargetIdentity
     p_min: float | None
     profile: str
+    context: int
 
 
 def _required(name: str) -> Path:
@@ -95,6 +96,19 @@ def _p_min_override() -> float | None:
     return value
 
 
+def _context_override() -> int:
+    raw = os.environ.get("BONSAI25_CONTEXT")
+    if raw is None:
+        return 100_000
+    try:
+        value = int(raw)
+    except ValueError:
+        pytest.fail("BONSAI25_CONTEXT must be a positive integer")
+    if value <= 0:
+        pytest.fail("BONSAI25_CONTEXT must be a positive integer")
+    return value
+
+
 @pytest.fixture(scope="session")
 def bonsai_live_settings() -> BonsaiLiveSettings:
     backend = os.environ.get("BONSAI25_BACKEND", "metal")
@@ -117,6 +131,7 @@ def bonsai_live_settings() -> BonsaiLiveSettings:
         target=target,
         p_min=p_min,
         profile=_profile(cast("Literal['metal', 'cuda']", backend), p_min),
+        context=_context_override(),
     )
 
 
@@ -140,6 +155,7 @@ def _open(settings: BonsaiLiveSettings, config: SatyrnConfig, *, think: int = Th
         config=config,
         backend=settings.backend,
         lib=settings.lib,
+        ctx=settings.context,
         seed=1,
         think=think,
     )
@@ -168,7 +184,8 @@ def _assert_native_identity(wrapper: satyrn_agent.SatyrnEngine, settings: Bonsai
     print(
         f'{{"check":"native-identity","backend":"{settings.backend}",'
         f'"profile":"{settings.profile}","device_capability":{wrapper.device_compute_capability},'
-        f'"draft_tokens":{policy.draft_tokens},"p_min":{policy.p_min}}}',
+        f'"draft_tokens":{policy.draft_tokens},"p_min":{policy.p_min},'
+        f'"context":{settings.context}}}',
         flush=True,
     )
 
@@ -297,6 +314,8 @@ def _open_runtime(
             bonsai_live_settings.backend,
             "--mtp",
             "auto",
+            "--ctx",
+            str(bonsai_live_settings.context),
             "--nothink",
             "--temp",
             "0",
