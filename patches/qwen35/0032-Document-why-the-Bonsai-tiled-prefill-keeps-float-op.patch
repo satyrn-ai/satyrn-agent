@@ -1,4 +1,4 @@
-From 76dff27e2b54329a6726b65d22514f402fe91c4f Mon Sep 17 00:00:00 2001
+From 44a0168e3a08fd833f135a77f3ce1aff1438f36d Mon Sep 17 00:00:00 2001
 From: koudai <koudai@Mac-mini-M6.local>
 Date: Sun, 6 Dec 2026 00:05:39 +0900
 Subject: [PATCH 32/34] Document why the Bonsai tiled prefill keeps float

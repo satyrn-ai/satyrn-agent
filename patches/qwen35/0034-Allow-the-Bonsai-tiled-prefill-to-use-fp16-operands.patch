@@ -1,12 +1,12 @@
-From fecbef4697d0ab5369d44e8412e7be505ec0e85c Mon Sep 17 00:00:00 2001
+From a0382e7025e5557ffdfab49c6b0a85d9e9c7d04d Mon Sep 17 00:00:00 2001
 From: koudai <koudai@Mac-mini-M6.local>
 Date: Sun, 6 Dec 2026 01:21:17 +0900
 Subject: [PATCH 34/34] Allow the Bonsai tiled prefill to use fp16 operands
 
 ---
  ds4_metal.m                 | 11 +++++++++--
- tests/test_bonsai25_metal.c | 10 ++++++++--
- 2 files changed, 17 insertions(+), 4 deletions(-)
+ tests/test_bonsai25_metal.c |  8 +++++++-
+ 2 files changed, 16 insertions(+), 3 deletions(-)
 
 diff --git a/ds4_metal.m b/ds4_metal.m
 index 16ce76f9..fe421382 100644
@@ -38,7 +38,7 @@ index 16ce76f9..fe421382 100644
              threadsPerThreadgroup:MTLSizeMake(128, 1, 1)];
          ds4_gpu_end_compute_encoder(cb, enc);
 diff --git a/tests/test_bonsai25_metal.c b/tests/test_bonsai25_metal.c
-index 2dcd00b0..912b6cc4 100644
+index 2dcd00b0..4064c5f8 100644
 --- a/tests/test_bonsai25_metal.c
 +++ b/tests/test_bonsai25_metal.c
 @@ -469,7 +469,13 @@ static void check_q2_tiled(uint32_t tokens, uint32_t cols) {
@@ -56,12 +56,3 @@ index 2dcd00b0..912b6cc4 100644
      ds4_gpu_tensor_free(go);
      ds4_gpu_tensor_free(gx);
      free(got);
-@@ -558,7 +564,7 @@ static void check_tiled_refusals(void) {
- static void check_tiled_products(void) {
-     const uint32_t counts[] = {9, 31, 32, 33};
-     for (size_t i = 0; i < sizeof(counts) / sizeof(counts[0]); i++) {
--        check_q2_tiled(counts[i], 1024u);
-+        check_q2_tiled(counts[i], 1024u); 
-         check_q2_tiled(counts[i], 5120u);
-         check_q2_tiled(counts[i], 17408u);
-     }
