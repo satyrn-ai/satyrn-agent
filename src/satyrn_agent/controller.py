@@ -253,7 +253,9 @@ class RuntimeController:
                 verify_rows=rows,
                 recorder=state.mtp_recorder,
             )
-            return step, 0, policy
+            # Native MTP configure owns the shared verify mode.  Do not send
+            # the DFlash OFF setter afterwards and disable the graph again.
+            return step, None, policy
         policy = resolve_mtp_policy(
             replace(self._config, mtp=requested_mtp),
             backend=self._backend,

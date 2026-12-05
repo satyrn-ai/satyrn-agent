@@ -168,6 +168,7 @@ def test_bonsai_mtp_auto_installs_an_mtp_step_and_configures_native() -> None:
 
     assert isinstance(wrapper.decode_step, MTPStep)
     assert {"op": "configure_mtp", "mode": 2, "draft_tokens": 1, "p_min": 0.6} in native.call_log
+    assert native.verify_modes == []
     assert {"op": "model_family", "family": "bonsai25"} in native.call_log
     assert {"op": "has_builtin_mtp", "value": 1} in native.call_log
 

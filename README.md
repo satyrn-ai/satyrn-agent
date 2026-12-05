@@ -197,6 +197,36 @@ export SATYRN_TEST_DRAFTER="$HOME/models/dflash-Qwen3.8-27B-Q4_0.gguf"
 See [tests/e2e/README.md](tests/e2e/README.md) for the other required inputs and
 the test command.
 
+## Bonsai 2.5 on Metal
+
+The Metal demo configuration runs the pinned PQ2_0 MTP artifact
+`Ternary-Bonsai-2.5-27B-PQ2_0-mtp.gguf` at model revision
+`28a7093cc25bc151cc2b284c5570f12ce343fdcf`
+(SHA-256 `ededc9fc0a8a6a8dd30914d107b2d2ce7674d789f1d05a1a481f240609aa6c23`).
+Built-in MTP AUTO resolves one draft token and `p_min=0.6`. The native and
+Satyrn gates cover ordinary MTP-off decoding, deterministic MTP-on decoding,
+two-row verification and the live session controls.
+
+Build the patched library and run the live fixture from the native source
+directory, because Metal loads its shader sources at runtime:
+
+```bash
+export REPO="$PWD"
+devenv shell -- uv run --frozen ds4py build --src "$REPO/.ds4/tree" \
+  --backend metal --out "$REPO/.ds4/live-metal"
+export BONSAI25_BACKEND=metal
+export BONSAI25_MODEL=/path/to/Ternary-Bonsai-2.5-27B-PQ2_0-mtp.gguf
+export BONSAI25_CONTEXT=8192
+export SATYRN_TEST_LIB="$REPO/.ds4/live-metal/libds4.dylib"
+cd "$REPO/.ds4/tree"
+uv run --frozen --project "$REPO" pytest \
+  "$REPO/tests/e2e/live/test_bonsai25_mtp.py" -q
+```
+
+Use the pinned Qwen target and drafter for the separate Qwen Metal regression.
+That regression is not implied by Bonsai acceptance; see the validation report
+for its current hardware assignment.
+
 ## Bonsai 2.5 on CUDA
 
 The CUDA demo configuration runs the pinned PTQ1_0 MTP artifact
@@ -221,9 +251,9 @@ uv run --frozen pytest tests/e2e/live/test_bonsai25_mtp.py -q
 The live Bonsai file uses its own fixture and `BONSAI25_*` variables; it never
 falls back to the Qwen `SATYRN_TEST_MODEL` / `SATYRN_TEST_DRAFTER` inputs. See
 [tests/e2e/README.md](tests/e2e/README.md) for the native harness, sanitizer
-profile and supported-state controls. CUDA functional acceptance passes, but
-the patches remain carried rather than adopted until the separate live pinned
-Qwen CUDA regression can run; Metal remains pending.
+profile and supported-state controls. The recorded CUDA and Metal functional
+acceptance gates pass. The full-support claim remains pending the separate
+pinned Qwen Metal regression on the Mac Studio.
 
 ## Layout
 
