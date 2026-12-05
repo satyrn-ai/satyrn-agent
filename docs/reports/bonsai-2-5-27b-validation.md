@@ -1033,3 +1033,9 @@ Fresh MTP-off and three-draft live runs each passed all five prompts with zero
 token mismatches and no truncation. The benchmark was not repeated because the
 only production change after the measured head is extreme-shape launch
 geometry; quantization and dot-product arithmetic are unchanged.
+
+A second fresh-context reviewer verified all four findings against outer commit
+`2530cd35370d36a5429da318ae02d682996fb743` and native head `69a7e7ac`. Its
+verdict was **Ready to merge: Yes**, with no new Critical, Important, or Minor
+issues. The reviewer inspected the runtime logs and independently checked the
+source, metadata, arithmetic, and matching reconstruction tree IDs.
