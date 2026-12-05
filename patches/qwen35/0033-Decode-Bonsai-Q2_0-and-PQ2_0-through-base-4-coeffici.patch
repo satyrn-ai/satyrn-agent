@@ -1,7 +1,7 @@
-From fbdc3def69d8e4dac59cbf069d9ccebc737d203e Mon Sep 17 00:00:00 2001
+From 9dfad4c542de94febad5e782d8f0dac9b0f29d7a Mon Sep 17 00:00:00 2001
 From: koudai <koudai@Mac-mini-M6.local>
 Date: Sun, 6 Dec 2026 00:42:54 +0900
-Subject: [PATCH 33/33] Decode Bonsai Q2_0 and PQ2_0 through base-4
+Subject: [PATCH 33/34] Decode Bonsai Q2_0 and PQ2_0 through base-4
  coefficients
 
 ---
