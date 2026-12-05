@@ -86,10 +86,10 @@ Provide both the plain row-parallel kernel and a U=4 register-prefetch variant
 selected by `DS4_QWEN4_BF16_GEMV_PF=1|4` (default 4). The prefetch helper is
 separate from `qwen4_row_dot`; it loads four consecutive iterations into
 registers and then replays the identical four BF16-to-float terms in the
-original order into one accumulator, with `#pragma clang fp reassociate(off)
-contract(off)` around that replay. It does not split an accumulator, use a
-vector dot, or change K/lane mapping. A dedicated inline leaves every existing
-BF16 caller untouched. The plain variant remains available for isolation.
+original order into one accumulator, preserving the generic kernel's default
+FP contraction behavior. It does not split an accumulator, use a vector dot,
+or change K/lane mapping. A dedicated inline leaves every existing BF16
+caller untouched. The plain variant remains available for isolation.
 
 `ds4_gpu_qwen4_multi_gemv_tensor()` selects it only when all of these hold:
 

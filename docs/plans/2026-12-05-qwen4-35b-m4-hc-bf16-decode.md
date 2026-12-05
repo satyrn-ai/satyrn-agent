@@ -56,11 +56,12 @@ After a holder check, run `DS4_TEST_TMPDIR="$E/tmp" devenv shell -- make -C .ds4
 
 Declare the shape-aware predicate under Apple with a non-Apple inline zero fallback. Initially return `override >= 0 ? override != 0 : 0` only when all five shape conditions hold. Append baseline and PF4 enum/name entries after the Q6_K down entries.
 
-Use `row = tgpig.x * (ntg.x/32) + sgitg`, with early row/token guards and the existing output mapping. Baseline calls `qwen4_row_dot(w0 + row*row_bytes[0], xt, args.types[0], in_dim, tiisg)`. PF4 uses a separate inline that loads four iterations into registers and replays the exact four BF16-to-float terms in their original order into one accumulator, then performs the same `simd_sum`. Pin
-`#pragma clang fp reassociate(off) contract(off)` around the PF4 replay and
-spell the four-term order explicitly, as the existing prefetch helpers require.
-Do not edit `qwen4_row_dot`, split accumulators, use vector dot, or add a wide
-load with stronger alignment assumptions.
+Use `row = tgpig.x * (ntg.x/32) + sgitg`, with early row/token guards and the existing output mapping. Baseline calls `qwen4_row_dot(w0 + row*row_bytes[0], xt, args.types[0], in_dim, tiisg)`. PF4 uses a separate inline that loads four iterations into registers and replays the exact four BF16-to-float terms in their original order into one accumulator, then performs the same `simd_sum` while
+preserving generic default FP contraction. `contract(off)` was evaluated and
+rejected because it changed the generic rounding; the unmodified replay is
+bitwise exact in every NSG/PF arm. Do not edit `qwen4_row_dot`, split
+accumulators, use vector dot, or add a wide load with stronger alignment
+assumptions.
 
 Dispatch baseline for PF=1 and PF4 for PF=4 with grid `(out_rows+nsg-1)/nsg` and `32*nsg` threads. Keep generic dispatch for rejected shapes and validate the allowed sets explicitly: NSG is 1, 2, 4, or 8 (anything else falls back to 8); PF is 1 or 4 (anything else falls back to 4). Export patch 0042 and update the ledger.
 
