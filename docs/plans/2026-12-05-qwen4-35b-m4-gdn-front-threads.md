@@ -40,7 +40,7 @@
 - Create: `$E/performance/gdn-front-threads/compare_raw_logits.py`
 - Create: `$E/performance/gdn-front-threads/run_benchmark.py`
 - Create: `$E/performance/gdn-front-threads/VALIDATION.md`
-- Export on promotion: `patches/qwen35/0054-qwen4-default-GDN-front-512-on-M4-Max.patch`
+- Export on promotion: `patches/qwen35/0054-qwen4-use-512-GDN-front-threads-on-M4-Max.patch`
 
 **Interfaces:**
 - Consumes: existing `DS4_QWEN4_GDN_FRONT_THREADS`, current M4 default 256, and existing GDN kernel tests.

@@ -1,7 +1,7 @@
 From 7928918d01d5cb7cd0dd88d4fab26ef53d51c090 Mon Sep 17 00:00:00 2001
 From: Koudai Aono <koxudaxi@gmail.com>
 Date: Sat, 5 Dec 2026 18:48:51 +0900
-Subject: [PATCH 48/54] qwen4: use canonical BF16 HC up reads
+Subject: [PATCH 48/55] qwen4: use canonical BF16 HC up reads
 
 Reuse qwen4_w_bf16 for cached prefetch reads, make invalid NSG values fall back to four explicitly, document the unreachable stock tail, and pin the generic test arm off the new default.
 

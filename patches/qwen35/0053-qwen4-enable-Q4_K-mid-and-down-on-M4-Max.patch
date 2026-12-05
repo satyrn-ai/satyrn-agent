@@ -1,7 +1,7 @@
 From 2db75303fa82041fa807e9a8174d399fb5462830 Mon Sep 17 00:00:00 2001
 From: Koudai Aono <koxudaxi@gmail.com>
 Date: Sat, 5 Dec 2026 22:43:50 +0900
-Subject: [PATCH 53/54] qwen4: enable Q4_K mid and down on M4 Max
+Subject: [PATCH 53/55] qwen4: enable Q4_K mid and down on M4 Max
 
 Enable the exact Q4_K mid word-load and Q4_K down word-load kernels together on M4 Max after the combined ABBA gates pass at both contexts. Preserve explicit rollback and all shared paths.
 

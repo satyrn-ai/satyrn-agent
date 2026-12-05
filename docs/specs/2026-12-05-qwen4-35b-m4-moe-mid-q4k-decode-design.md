@@ -107,6 +107,17 @@ integration tests unchanged. Capture fixed autoregressive logits for generic and
 candidate and require all 248320 values byte-identical, same token IDs and argmax
 4105, KL 0, and maximum difference 0.
 
+## Final implementation
+
+The promoted kernel is `kernel_qwen4_moe_mid_q4k_word`, with one row and one
+superblock per lane iteration and explicit FMA replay. The two-block prefetch
+candidate was slower and was removed before promotion. A later review flattened
+its remaining two-phase arrays and unreachable loops without changing outputs.
+Adding the Q4_K down kernel initially changed mid code generation; explicit FMA
+was therefore pinned before the combined mid+down logits gate. The `_pf` API and
+environment names remain historical rollback identifiers in this series; renaming
+them is deferred cleanup, not a behavior change.
+
 ## Performance acceptance and rollback
 
 - First run the existing NR∈{1,2} × NSG∈{1,2,4,8} sweep to characterize the

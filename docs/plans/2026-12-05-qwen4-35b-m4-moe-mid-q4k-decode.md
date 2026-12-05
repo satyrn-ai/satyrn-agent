@@ -39,7 +39,7 @@
 - Modify: `.ds4/tree/ds4_gpu.h` (predicate and non-Apple fallback)
 - Test: `.ds4/tree/tests/test_qwen4_kernels.c` (`test_moe_mid_q4k_pf`)
 - Modify: `docs/specs/2026-10-24-ds4-patch-series-design.md`
-- Export: `patches/qwen35/0050-qwen4-add-Q4-K-mid-prefetch-kernel.patch`
+- Export: `patches/qwen35/0050-qwen4-add-Q4_K-mid-prefetch-kernel.patch`
 
 **Interfaces:**
 - Consumes: existing `ds4_gpu_qwen4_moe_mid_tensor` buffers/args and the grouped word-load reference.
@@ -104,7 +104,9 @@ Capture final 50-step generic/selected profiles at 2048. Report the candidate en
 **Files:**
 - Modify on promotion: `.ds4/tree/ds4_metal.m`, `.ds4/tree/tests/test_qwen4_kernels.c`
 - Create: `$E/performance/moe-mid-q4k-decode/VALIDATION.md`
-- Export on promotion: `patches/qwen35/0051-qwen4-default-Q4-K-mid-on-M4-Max.patch`
+- Export on promotion: The originally planned standalone mid-default patch was superseded by the
+combined `0053-qwen4-enable-Q4_K-mid-and-down-on-M4-Max.patch`; no separate
+0051 default patch exists.
 
 **Interfaces:**
 - Consumes: selected exact NSG and Task 2 gates.

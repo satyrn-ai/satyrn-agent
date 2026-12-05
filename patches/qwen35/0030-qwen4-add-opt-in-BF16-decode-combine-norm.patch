@@ -1,7 +1,7 @@
 From 95736ca9ea7df7a5114c35bc2c35cc3e701ae9fa Mon Sep 17 00:00:00 2001
 From: Koudai Aono <koxudaxi@gmail.com>
 Date: Sat, 5 Dec 2026 03:38:15 +0900
-Subject: [PATCH 30/54] qwen4: add opt-in BF16 decode combine norm
+Subject: [PATCH 30/55] qwen4: add opt-in BF16 decode combine norm
 
 Instantiate combine-normalization for BF16 inject weights, accept them in the host wrapper, and keep the fusion opt-in behind a dedicated predicate so the Q8 pair remains unchanged. CUDA delegates to its existing predicate and ROCm stays disabled. Cover exact output/guards, both alias rejections, and the enable override.
 
