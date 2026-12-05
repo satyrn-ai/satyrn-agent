@@ -80,13 +80,15 @@ CUDA-only, so the Metal gate does not apply to them. The gate for those five was
 Qwen3.8-27B-Q4_K_M.gguf bash tests/ds4_e2e_test.sh` on an Apple M4 Max: the
 CUDA additions left the Metal paths working, which is what adoption required.
 
-`ds4-check --model qwen35` applies the full twenty-six-patch series onto a
+`ds4-check --model qwen35` applies the full twenty-eight-patch series onto a
 pristine clone of the pin, and the reconstructed tree matches `.ds4/tree` byte
 for byte in every file the series touches.
 
-Every patch in the series carries `Upstream:`, `Retire-when:` and
+Patch messages are expected to carry `Upstream:`, `Retire-when:` and
 `Carried-commits:`. `0014`-`0018` shipped without them and were reworded in the
-scratch tree and re-exported, not edited in their generated files.
+scratch tree and re-exported, not edited in their generated files. `0020` and
+`0021` still need these trailers; #55 tracks their scratch-tree rewording and
+re-export.
 
 `qwen35/0026` revisits `0014`. That patch's admission test compared the model
 against a constant `max(total/8, 6 GiB)` margin, calibrated on the scratch of a
@@ -105,9 +107,10 @@ files.
 
 ### 2.2 Bonsai 2.5 on CUDA
 
-`patches/qwen35/0019`-`0025` extend the same model directory with the Bonsai
-2.5 ternary checkpoint path. They are CUDA-only: the Metal Bonsai product and
-its MTP defaults remain pending, so no Metal gate applies.
+`patches/qwen35/0019`-`0025` and `0027` extend the same model directory with
+the Bonsai 2.5 ternary checkpoint path. They are CUDA-only: the Metal Bonsai
+product and its MTP defaults remain pending, so no Metal gate applies. `0028`
+keeps the shared device-capability API linkable on ROCm.
 
 | File | Patch | Carried commits | Upstream | Status |
 | --- | --- | --- | --- | --- |
@@ -118,6 +121,8 @@ its MTP defaults remain pending, so no Metal gate applies.
 | `qwen35/0023` | Bonsai 2.5 built-in MTP on CUDA | none, authored here | not offered, fork only | adopted; CUDA checks pass |
 | `qwen35/0024` | Fix short MTP continuation syncs on CUDA | none, authored here | not offered, fork only | adopted; CUDA checks pass |
 | `qwen35/0025` | Fix built-in MTP after checkpoint reactivation | none, authored here | not offered, fork only | adopted; CUDA checks pass |
+| `qwen35/0027` | Require a complete folded Bonsai transform inventory | none, authored here | not offered, fork only | adopted; host and CPU/CUDA builds pass |
+| `qwen35/0028` | Define the GPU capability fallback on ROCm | none, authored here | not offered, fork only | source/link check and CPU/CUDA builds pass; ROCm link not run |
 
 The CUDA checks run on the RTX 3060 described in the validation report. They
 use the PTQ1_0 artifact
@@ -128,10 +133,10 @@ the final RTX 3090 run also passed all five qwen35 native suites and the full
 serial Qwen behavioral prompt set against the approved target identity. Metal
 and Qwen DFlash acceptance remain outside this CUDA adoption.
 
-`ds4-check --model qwen35` applies all twenty-six patches onto a pristine
+`ds4-check --model qwen35` applies all twenty-eight patches onto a pristine
 clone of the pin. The reconstruction is byte-identical to the editable tree for
-every touched file, `0025` and `0026` included; only the `[PATCH n/26]`
-subject denominator differs from the twenty-five-patch export.
+every touched file, `0025`-`0028` included. Existing patch subjects use the
+`[PATCH n/28]` denominator instead of the previous `[PATCH n/27]` denominator.
 
 ## 3. Goals, non-goals, anti-goals
 
