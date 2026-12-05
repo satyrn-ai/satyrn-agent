@@ -1,4 +1,4 @@
-"""Host-driven DFlash decode on ds4-py's native worker."""
+"""Host-driven speculative decode and shared counters on ds4-py's native worker."""
 
 from __future__ import annotations
 
@@ -55,6 +55,8 @@ class CounterRecorder[SnapshotT](ABC):
 
 
 class Recorder(CounterRecorder[DFlashMetrics]):
+    """The DFlash family's counter ownership and arithmetic."""
+
     def __init__(self) -> None:
         super().__init__(DFlashMetrics())
 
