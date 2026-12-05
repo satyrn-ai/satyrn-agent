@@ -1,7 +1,7 @@
 From befa6784ca92de0f6f4e1fe74c3a76f1a941d811 Mon Sep 17 00:00:00 2001
 From: Koudai Aono <koxudaxi@gmail.com>
 Date: Sat, 5 Dec 2026 14:31:36 +0900
-Subject: [PATCH 44/49] qwen4: tighten BF16 decode dispatch
+Subject: [PATCH 44/50] qwen4: tighten BF16 decode dispatch
 
 Make BF16 candidate dispatch purely additive, validate PF values against the documented set, document PF4 width requirements, and keep predicate documentation and test labels aligned.
 

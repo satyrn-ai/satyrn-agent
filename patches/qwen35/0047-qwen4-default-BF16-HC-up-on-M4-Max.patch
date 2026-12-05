@@ -1,7 +1,7 @@
 From 043fcdc1ff5d132552c0d1f3c706785a0e676a09 Mon Sep 17 00:00:00 2001
 From: Koudai Aono <koxudaxi@gmail.com>
 Date: Sat, 5 Dec 2026 18:16:40 +0900
-Subject: [PATCH 47/49] qwen4: default BF16 HC up on M4 Max
+Subject: [PATCH 47/50] qwen4: default BF16 HC up on M4 Max
 
 Enable the exact cached PF8 HC up path by default on M4 Max with NSG=4 after bitwise validation and paired wins at both contexts. Preserve explicit off/on overrides and the existing pair path.
 

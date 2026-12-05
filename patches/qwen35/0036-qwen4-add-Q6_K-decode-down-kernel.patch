@@ -1,7 +1,7 @@
 From ab08284dd2d8783005085bd7c8b8edb0b2d2d18b Mon Sep 17 00:00:00 2001
 From: Koudai Aono <koxudaxi@gmail.com>
 Date: Sat, 5 Dec 2026 07:25:41 +0900
-Subject: [PATCH 36/49] qwen4: add Q6_K decode down kernel
+Subject: [PATCH 36/50] qwen4: add Q6_K decode down kernel
 
 Add an opt-in routed/shared Q6_K down kernel that keeps the generic lane map and accumulation order while hoisting packed offsets and scale multiplication. Cover stock and ragged shapes, shared Q6_K/Q8_0, output guards, and enable overrides.
 
