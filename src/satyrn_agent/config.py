@@ -154,3 +154,5 @@ class SatyrnConfig:
             raise ConfigurationError("reasoning_effort must be a ReasoningEffort")
         if self.dflash is DFlashMode.ON and self.mtp is MTPMode.ON:
             raise ConfigurationError("dflash and mtp cannot both be on")
+        if self.mtp is MTPMode.ON and self.drafter_path is not None:
+            raise ConfigurationError("drafter_path must be null when mtp is on")

@@ -204,6 +204,7 @@ def test_external_mtp_values_convert_to_domain_config() -> None:
         ({"reasoning_effort": "low"}, ConfigurationError, "reasoning_effort"),
         ({"reasoning_effort": "high"}, ConfigurationError, "reasoning_effort"),
         ({"dflash": "on", "drafter_path": "drafter.gguf", "mtp": "on"}, ConfigurationError, "both"),
+        ({"mtp": "on", "drafter_path": "drafter.gguf"}, ConfigurationError, "drafter_path"),
     ],
 )
 def test_external_config_rejects_invalid_mtp_values(
