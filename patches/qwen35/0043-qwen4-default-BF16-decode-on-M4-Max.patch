@@ -1,0 +1,45 @@
+From 122266d292b01d1f9846de891b2f2e912ae86fdf Mon Sep 17 00:00:00 2001
+From: Koudai Aono <koxudaxi@gmail.com>
+Date: Sat, 5 Dec 2026 13:55:55 +0900
+Subject: [PATCH 43/43] qwen4: default BF16 decode on M4 Max
+
+Enable the exact NSG=8 U=4 BF16 HC decode path by default on M4 Max after bitwise validation and seven-pair decode wins at both contexts. Preserve explicit off/on overrides.
+
+Upstream: not offered, fork only
+
+Retire-when: row-parallel BF16 decode is the M4 Max default upstream
+
+Carried-commits: none (authored here)
+---
+ ds4_metal.m                | 2 +-
+ tests/test_qwen4_kernels.c | 4 ++--
+ 2 files changed, 3 insertions(+), 3 deletions(-)
+
+diff --git a/ds4_metal.m b/ds4_metal.m
+index 1d52c7a4..7298dbbf 100644
+--- a/ds4_metal.m
++++ b/ds4_metal.m
+@@ -50893,7 +50893,7 @@ int ds4_gpu_qwen4_bf16_gemv_enabled(uint32_t n_out, uint32_t type, uint32_t in_d
+                                     uint32_t out_rows, uint32_t n_tokens) {
+     if (n_out != 1u || type != 30u || in_dim != 8192u || out_rows != 256u || n_tokens > 3u) return 0;
+     const int override = ds4_gpu_env_bool("DS4_QWEN4_BF16_GEMV");
+-    return override >= 0 ? override != 0 : 0;
++    return override >= 0 ? override != 0 : ds4_gpu_device_is_m4_max();
+ }
+ 
+ int ds4_gpu_qwen4_multi_gemv_tensor(
+diff --git a/tests/test_qwen4_kernels.c b/tests/test_qwen4_kernels.c
+index fef9e9cd..7ee6f1dd 100644
+--- a/tests/test_qwen4_kernels.c
++++ b/tests/test_qwen4_kernels.c
+@@ -2475,8 +2475,8 @@ static void test_bf16_gemv_rows(arena_t *a, uint32_t T) {
+     const uint32_t types[1] = { 30u }, rows[1] = { out_rows };
+     const uint32_t nsgs[] = {1u, 2u, 4u, 8u}, pfs[] = {1u, 4u};
+     unsetenv("DS4_QWEN4_BF16_GEMV");
+-    require_ok(!ds4_gpu_qwen4_bf16_gemv_enabled(1u, 30u, in_dim, out_rows, T),
+-               "BF16 GEMV initial default off");
++    require_ok(ds4_gpu_qwen4_bf16_gemv_enabled(1u, 30u, in_dim, out_rows, T) == ds4_gpu_device_is_m4_max(),
++               "BF16 GEMV default follows M4 Max device");
+     for (uint32_t ni = 0; ni < 4u; ni++) {
+         for (uint32_t pi = 0; pi < 2u; pi++) {
+             char nsg_text[2], pf_text[2];
