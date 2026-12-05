@@ -5,6 +5,8 @@
 Adopt the measured GDN front thread count only if its small end-to-end effect is
 consistent in production. This is a host-geometry change, not a new kernel.
 
+**Status:** Accepted and promoted on M4 Max as patch 0054. Numerical and dispatch gates passed; seven-pair ABBA passed at both contexts. Fresh llama.cpp comparison won 6/7 pairs at 2048. Full evidence is in `$E/performance/gdn-front-threads/VALIDATION.md`.
+
 ## Evidence and approaches
 
 At 2048 tokens, two fresh timeline runs per arm produced these median encoder

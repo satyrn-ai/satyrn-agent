@@ -287,8 +287,16 @@ debugged through speculative acceptance.
 Use llama.cpp at the pinned reference and the same main Q4_K_M file, without
 `--raw-prompt` and with every model process under a timeout:
 
-1. Three short chat prompts, greedy, first 64 continuation tokens identical.
-   Stop and explain any divergence before continuing.
+1. Preserve the original three greedy 64-token llama.cpp Metal traces and every
+   divergence. They remain legacy exact-match failures, not passes. Apply the
+   backend-aware correctness policy in
+   `docs/specs/2026-12-05-qwen4-35b-parity-acceptance-design.md`: exact prompt
+   IDs and contracts, independent numerical oracles, same-binary optimization
+   checks, cross-engine logit/router diagnostics, and behavioral quality are
+   separate evidence. The llama.cpp backend/batch/fusion configuration must be
+   explicit because those choices can change its greedy tokens. Investigate any
+   new divergence under that policy rather than treating one Metal trace as a
+   unique semantic oracle.
 2. A 2048-token prompt: per-position top-1 agreement and maximum absolute
    logit difference, with the compared tokenization and frontier recorded.
 3. A ds4 thinking chat, then a ds4-py agent turn that executes a real tool.
