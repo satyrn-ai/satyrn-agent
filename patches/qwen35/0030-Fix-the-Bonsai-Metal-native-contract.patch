@@ -1,0 +1,84 @@
+From ab20c941e642b86b23731b88e846c70f8380ffbc Mon Sep 17 00:00:00 2001
+From: koudai <koudai@Mac-mini-M6.local>
+Date: Sat, 5 Dec 2026 10:28:04 +0900
+Subject: [PATCH 30/30] Fix the Bonsai Metal native contract
+
+Document the implemented CUDA and Metal MTP defaults in the public header and make the shared device-test header backend-neutral. Remove a redundant tiny-graph oracle call. Keep the draft cache at block+1 on the commit path so multi-row catch-up accepts both drafted and no-draft blocks. The final tree combines the two review fixes without the broken intermediate state.
+
+Upstream: not offered, fork only
+Retire-when: upstream supports Bonsai 2.5 built-in MTP on Metal
+Carried-commits: none (authored here)
+---
+ ds4.c                       | 7 +++----
+ ds4.h                       | 4 ++--
+ tests/test_bonsai25_metal.c | 1 -
+ tests/test_bonsai25_mtp.c   | 6 +++---
+ 4 files changed, 8 insertions(+), 10 deletions(-)
+
+diff --git a/ds4.c b/ds4.c
+index bbcaac00..43fd4397 100644
+--- a/ds4.c
++++ b/ds4.c
+@@ -91176,15 +91176,14 @@ int ds4_session_builtin_mtp_verify_commit(ds4_session *s, int n_rows, char *err,
+      * previous target hidden row.  If no draft ran, catch it up here from
+      * pending_h; rows above it pair with the verify's target hidden rows. */
+     bool ok = glm_graph_begin_commands_if_needed();
+-    b->cache_pos = block;
++    /* The draft row at the block start is already in the MTP cache.  Keep its
++     * position across the commit; a no-draft block catches it up below. */
++    b->cache_pos = block + 1u;
+     if (ok && m->draft_computed == 0) {
+         ok = ds4_gpu_tensor_copy(b->batch_h, 0, b->pending_h, 0,
+                                  (uint64_t)DS4_N_EMBD * sizeof(float)) != 0 &&
+              builtin_mtp_forward_rows(g, &s->engine->model, &s->engine->weights, m->verify_tokens, 1,
+                                       block, b->batch_h, false, NULL, NULL);
+-        b->cache_pos = block + 1u;
+-    } else {
+-        b->cache_pos = block + 1u;
+     }
+     if (ok && n_rows > 1) {
+         ds4_gpu_tensor *seed_view = ds4_gpu_tensor_view(b->seed, 0,
+diff --git a/ds4.h b/ds4.h
+index 4c752000..793e7d4c 100644
+--- a/ds4.h
++++ b/ds4.h
+@@ -721,8 +721,8 @@ int ds4_session_dflash_draft_at(ds4_session *s, int pos, int anchor, int n_max,
+  * DFlash counters.  While a built-in MTP verify is open, eval, sync, payload
+  * and snapshot operations, rewind, a mode change and another verify refuse.
+  *
+- * Built-in MTP is currently implemented on CUDA for Bonsai 2.5 only.  Metal
+- * keeps ds4_engine_has_builtin_mtp false until its own implementation lands.
++ * Built-in MTP is implemented for Bonsai 2.5 on CUDA and Metal.  AUTO uses
++ * 3/0.1 on CUDA and 1/0.6 on Metal; the consumer CUDA gate overrides 3/0.
+  */
+ #define DS4_BUILTIN_MTP_OFF 0
+ #define DS4_BUILTIN_MTP_AUTO 1
+diff --git a/tests/test_bonsai25_metal.c b/tests/test_bonsai25_metal.c
+index bc567d01..7e3093ae 100644
+--- a/tests/test_bonsai25_metal.c
++++ b/tests/test_bonsai25_metal.c
+@@ -247,7 +247,6 @@ static void check_q2_graph(uint32_t tokens, int fault) {
+         sign_floats[cols / 2u] = signs[cols / 2u] ? 1.0f : -1.0f;
+     }
+     encode_q2(packed, weights, rows, cols);
+-    bonsai25_tiny_graph_ref(weights, rows, cols, oracle_signs, x, tokens, false, want);
+     /* The independent expected graph uses decoded packed weights, not the
+      * pre-quantization values, so quantization itself is not hidden. */
+     for (uint32_t r = 0; r < rows; r++)
+diff --git a/tests/test_bonsai25_mtp.c b/tests/test_bonsai25_mtp.c
+index 63facfb4..05644417 100644
+--- a/tests/test_bonsai25_mtp.c
++++ b/tests/test_bonsai25_mtp.c
+@@ -8,9 +8,9 @@
+  *            checkpoint named by BONSAI25_MTP_MODEL.
+  *
+  * The host half pins modes, defaults/sentinels, the inventory and
+- * refusal-before-mutation.  The CUDA half pins rows 2, 4, 5 and 8, the
+- * acceptance bookkeeping, off/on token equality, multi-row instrumentation
+- * and RF3 atomic refusal.  Metal reuses this file once its backend lands. */
++ * refusal-before-mutation.  Each device half pins its backend defaults,
++ * two-row and wider verification, acceptance bookkeeping, off/on token
++ * equality, multi-row instrumentation and RF3 atomic refusal. */
+ #ifdef DS4_MTP_HOST_TEST
+ #include "../ds4.c"
+ #else

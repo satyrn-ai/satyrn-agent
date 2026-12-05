@@ -1,7 +1,7 @@
 From 1de97e1b7ae89351085d3f349b6bf65b3d3efa5e Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Roch=C3=A9=20Compaan?= <roche@upfrontsoftware.co.za>
 Date: Tue, 1 Dec 2026 19:13:43 +0200
-Subject: [PATCH 19/29] Add Bonsai 2.5 host transforms and Q2_0 graph
+Subject: [PATCH 19/30] Add Bonsai 2.5 host transforms and Q2_0 graph
  validation
 
 Bonsai 2.5 is a dense qwen35 checkpoint whose matmul weights are folded with
