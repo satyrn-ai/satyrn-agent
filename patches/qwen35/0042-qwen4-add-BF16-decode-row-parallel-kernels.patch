@@ -1,0 +1,296 @@
+From 83f1876a72ba8cf53781c6f578b1b6562a16618e Mon Sep 17 00:00:00 2001
+From: Koudai Aono <koxudaxi@gmail.com>
+Date: Sat, 5 Dec 2026 13:27:08 +0900
+Subject: [PATCH 42/49] qwen4: add BF16 decode row parallel kernels
+
+Add shape-gated one-row BF16 and U=4 prefetch GEMV kernels with NSG selection and generic-bitwise tests at every geometry. Preserve default FP contraction and all other dispatch paths.
+
+Upstream: not offered, fork only
+
+Retire-when: stock BF16 decode uses row-parallel lookahead kernels upstream
+
+Carried-commits: none (authored here)
+---
+ ds4_gpu.h                  | 10 +++++
+ ds4_metal.m                | 22 +++++++++-
+ metal/qwen4.metal          | 76 ++++++++++++++++++++++++++++++++
+ tests/test_qwen4_kernels.c | 90 ++++++++++++++++++++++++++++++++++++++
+ 4 files changed, 196 insertions(+), 2 deletions(-)
+
+diff --git a/ds4_gpu.h b/ds4_gpu.h
+index e76af8f3..5617a7fb 100644
+--- a/ds4_gpu.h
++++ b/ds4_gpu.h
+@@ -3663,6 +3663,16 @@ int ds4_gpu_qwen4_ple_conv_tensor(
+         ds4_gpu_tensor *snap2_history, uint32_t snap2_tok);
+ /* up to four projections of x in one dispatch; weight types 0 f32, 1 f16,
+  * 2 q4_0, 8 q8_0, 30 bf16, 39 mxfp4 */
++#ifdef __APPLE__
++int ds4_gpu_qwen4_bf16_gemv_enabled(uint32_t n_out, uint32_t type, uint32_t in_dim,
++                                    uint32_t out_rows, uint32_t n_tokens);
++#else
++static inline int ds4_gpu_qwen4_bf16_gemv_enabled(uint32_t n_out, uint32_t type, uint32_t in_dim,
++                                                  uint32_t out_rows, uint32_t n_tokens) {
++    (void)n_out; (void)type; (void)in_dim; (void)out_rows; (void)n_tokens;
++    return 0;
++}
++#endif
+ int ds4_gpu_qwen4_multi_gemv_tensor(
+         const ds4_gpu_tensor *x, uint32_t n_tokens, uint32_t in_dim, uint32_t n_out,
+         ds4_gpu_tensor *const *outs, const void *model_map, uint64_t model_size,
+diff --git a/ds4_metal.m b/ds4_metal.m
+index 5471c3da..1d52c7a4 100644
+--- a/ds4_metal.m
++++ b/ds4_metal.m
+@@ -48580,6 +48580,8 @@ enum {
+     QWEN4_K_HC_GATE_MIX_PAIR_BF16,
+     QWEN4_K_HC_COMBINE_NORM_BF16,
+     QWEN4_K_MOE_DOWN_Q6K,
++    QWEN4_K_MULTI_GEMV_BF16,
++    QWEN4_K_MULTI_GEMV_BF16_PF4,
+     QWEN4_K_COUNT,
+ };
+ 
+@@ -48697,6 +48699,8 @@ static const char *const qwen4_kernel_names[QWEN4_K_COUNT] = {
+     "kernel_qwen4_hc_gate_mix_pair_bf16",
+     "kernel_qwen4_hc_combine_norm_bf16",
+     "kernel_qwen4_moe_down_q6k",
++    "kernel_qwen4_multi_gemv_bf16",
++    "kernel_qwen4_multi_gemv_bf16_pf4",
+ };
+ 
+ _Static_assert(sizeof(qwen4_kernel_names) / sizeof(qwen4_kernel_names[0]) == QWEN4_K_COUNT,
+@@ -50885,6 +50889,13 @@ int ds4_gpu_qwen35_gdn_front_verify_tensor(
+                                 n_v_head, head_dim, conv_kernel, in_dim, NULL, 0u, NULL, 0u, saved_rows);
+ }
+ 
++int ds4_gpu_qwen4_bf16_gemv_enabled(uint32_t n_out, uint32_t type, uint32_t in_dim,
++                                    uint32_t out_rows, uint32_t n_tokens) {
++    if (n_out != 1u || type != 30u || in_dim != 8192u || out_rows != 256u || n_tokens > 3u) return 0;
++    const int override = ds4_gpu_env_bool("DS4_QWEN4_BF16_GEMV");
++    return override >= 0 ? override != 0 : 0;
++}
++
+ int ds4_gpu_qwen4_multi_gemv_tensor(
+         const ds4_gpu_tensor *x, uint32_t n_tokens, uint32_t in_dim, uint32_t n_out,
+         ds4_gpu_tensor *const *outs, const void *model_map, uint64_t model_size,
+@@ -50918,8 +50929,15 @@ int ds4_gpu_qwen4_multi_gemv_tensor(
+             b[5 + i] = b[5];
+         }
+     }
+-    return qwen4_dispatch(QWEN4_K_MULTI_GEMV, &args, sizeof(args), b, 9,
+-                          MTLSizeMake((total + 7) / 8, n_tokens, 1), MTLSizeMake(128, 1, 1), 0);
++    const bool bf16 = ds4_gpu_qwen4_bf16_gemv_enabled(n_out, types[0], in_dim, out_rows[0], n_tokens);
++    uint32_t nsg = bf16 ? (uint32_t)ds4_gpu_env_u64("DS4_QWEN4_BF16_GEMV_NSG", 8u, 1u, 8u) : 4u;
++    if (nsg != 1u && nsg != 2u && nsg != 4u && nsg != 8u) nsg = 8u;
++    const uint32_t pf = bf16 ? (uint32_t)ds4_gpu_env_u64("DS4_QWEN4_BF16_GEMV_PF", 4u, 1u, 4u) : 1u;
++    const int kernel = !bf16 ? QWEN4_K_MULTI_GEMV : pf == 4u ? QWEN4_K_MULTI_GEMV_BF16_PF4 : QWEN4_K_MULTI_GEMV_BF16;
++    const uint32_t grid_rows = bf16 ? (out_rows[0] + nsg - 1u) / nsg : (total + 7u) / 8u;
++    const uint32_t threads = bf16 ? 32u * nsg : 128u;
++    return qwen4_dispatch(kernel, &args, sizeof(args), b, 9,
++                          MTLSizeMake(grid_rows, n_tokens, 1), MTLSizeMake(threads, 1, 1), 0);
+ }
+ 
+ static ds4_gpu_tensor *g_qwen4_dense_mm_partials;
+diff --git a/metal/qwen4.metal b/metal/qwen4.metal
+index cc70c42c..2f6a5ec6 100644
+--- a/metal/qwen4.metal
++++ b/metal/qwen4.metal
+@@ -3470,6 +3470,82 @@ kernel void kernel_qwen4_multi_gemv(
+     }
+ }
+ 
++/* Stock BF16 HC down: one row per simdgroup with the generic row-dot call.
++ * NSG is derived from the threadgroup width so every row is covered once. */
++kernel void kernel_qwen4_multi_gemv_bf16(
++        constant ds4_metal_args_qwen4_gemv & args,
++        device const float *x,
++        device const char  *w0,
++        device const char  *w1,
++        device const char  *w2,
++        device const char  *w3,
++        device float       *o0,
++        device float       *o1,
++        device float       *o2,
++        device float       *o3,
++        uint3 tgpig [[threadgroup_position_in_grid]],
++        ushort sgitg [[simdgroup_index_in_threadgroup]],
++        ushort tiisg [[thread_index_in_simdgroup]],
++        ushort3 ntg [[threads_per_threadgroup]]) {
++    const uint tok = tgpig.y;
++    const uint row = tgpig.x * (ntg.x / 32u) + (uint)sgitg;
++    if (tok >= args.n_tokens || row >= args.out_rows[0]) return;
++    device const float *xt = x + (uint64_t)tok * args.in_dim;
++    const float v = qwen4_row_dot(w0 + (uint64_t)row * args.row_bytes[0], xt,
++                                  args.types[0], args.in_dim, tiisg);
++    if (tiisg == 0) o0[(uint64_t)tok * args.out_rows[0] + row] = v;
++}
++
++/* Four iterations of lookahead followed by the original four-term replay.
++ * This helper is deliberately separate from qwen4_row_dot so no existing BF16
++ * caller changes code generation or accumulation behavior. */
++static inline float qwen4_row_dot_bf16_pf4(
++        device const char *row, device const float *x, uint32_t in_dim, ushort tiisg) {
++    device const ushort *w = (device const ushort *)row;
++    float acc = 0.0f;
++    for (uint base = tiisg * 4u; base < in_dim; base += 512u) {
++        ushort wq[4][4];
++        float y[4][4];
++        for (uint u = 0; u < 4u; u++) {
++            for (uint j = 0; j < 4u; j++) {
++                wq[u][j] = w[base + u * 128u + j];
++                y[u][j] = x[base + u * 128u + j];
++            }
++        }
++        for (uint u = 0; u < 4u; u++) {
++            acc += as_type<float>((uint)wq[u][0] << 16) * y[u][0] +
++                   as_type<float>((uint)wq[u][1] << 16) * y[u][1] +
++                   as_type<float>((uint)wq[u][2] << 16) * y[u][2] +
++                   as_type<float>((uint)wq[u][3] << 16) * y[u][3];
++        }
++    }
++    return simd_sum(acc);
++}
++
++kernel void kernel_qwen4_multi_gemv_bf16_pf4(
++        constant ds4_metal_args_qwen4_gemv & args,
++        device const float *x,
++        device const char  *w0,
++        device const char  *w1,
++        device const char  *w2,
++        device const char  *w3,
++        device float       *o0,
++        device float       *o1,
++        device float       *o2,
++        device float       *o3,
++        uint3 tgpig [[threadgroup_position_in_grid]],
++        ushort sgitg [[simdgroup_index_in_threadgroup]],
++        ushort tiisg [[thread_index_in_simdgroup]],
++        ushort3 ntg [[threads_per_threadgroup]]) {
++    const uint tok = tgpig.y;
++    const uint row = tgpig.x * (ntg.x / 32u) + (uint)sgitg;
++    if (tok >= args.n_tokens || row >= args.out_rows[0]) return;
++    device const float *xt = x + (uint64_t)tok * args.in_dim;
++    const float v = qwen4_row_dot_bf16_pf4(w0 + (uint64_t)row * args.row_bytes[0],
++                                           xt, args.in_dim, tiisg);
++    if (tiisg == 0) o0[(uint64_t)tok * args.out_rows[0] + row] = v;
++}
++
+ /* Decode specialization keeps the original per-lane accumulation order. */
+ constant uint qwen4_mv_type [[function_constant(901)]];
+ constant uint qwen4_mv_shared_type [[function_constant(902)]];
+diff --git a/tests/test_qwen4_kernels.c b/tests/test_qwen4_kernels.c
+index e403679c..fef9e9cd 100644
+--- a/tests/test_qwen4_kernels.c
++++ b/tests/test_qwen4_kernels.c
+@@ -2445,6 +2445,86 @@ static void test_q6k_down_rows(arena_t *a, uint32_t out_dim, uint32_t T, uint32_
+ }
+ #endif
+ 
++#ifdef __APPLE__
++static void test_bf16_gemv_rows(arena_t *a, uint32_t T) {
++    const uint64_t arena_used = a->used;
++    const uint32_t rng = g_rng;
++    const uint32_t in_dim = 8192, out_rows = 256, guard = 16;
++    const uint64_t n = (uint64_t)T * out_rows;
++    double *weights;
++    const uint64_t weight_off = arena_bf16(a, (uint64_t)out_rows * in_dim, &weights, 0.05f);
++    float *x = rand_vec((uint64_t)T * in_dim, 1.0f);
++    double *ref = malloc((n + guard) * sizeof(*ref));
++    float *initial = malloc((n + guard) * sizeof(*initial));
++    float *generic = malloc(n * sizeof(*generic));
++    require_ok(x && ref && initial && generic, "BF16 GEMV test allocation");
++    for (uint32_t t = 0; t < T; t++) {
++        for (uint32_t r = 0; r < out_rows; r++) {
++            double acc = 0.0;
++            for (uint32_t i = 0; i < in_dim; i++)
++                acc += weights[(uint64_t)r * in_dim + i] * x[(uint64_t)t * in_dim + i];
++            ref[t * out_rows + r] = acc;
++        }
++    }
++    for (uint64_t i = 0; i < n + guard; i++) initial[i] = 127.25f;
++    for (uint64_t i = n; i < n + guard; i++) ref[i] = 127.25;
++    ds4_gpu_tensor *gx = upload(x, (uint64_t)T * in_dim);
++    ds4_gpu_tensor *gout = upload(initial, n + guard);
++    ds4_gpu_tensor *outs[1] = { gout };
++    const uint64_t offsets[1] = { weight_off };
++    const uint32_t types[1] = { 30u }, rows[1] = { out_rows };
++    const uint32_t nsgs[] = {1u, 2u, 4u, 8u}, pfs[] = {1u, 4u};
++    unsetenv("DS4_QWEN4_BF16_GEMV");
++    require_ok(!ds4_gpu_qwen4_bf16_gemv_enabled(1u, 30u, in_dim, out_rows, T),
++               "BF16 GEMV initial default off");
++    for (uint32_t ni = 0; ni < 4u; ni++) {
++        for (uint32_t pi = 0; pi < 2u; pi++) {
++            char nsg_text[2], pf_text[2];
++            snprintf(nsg_text, sizeof(nsg_text), "%u", nsgs[ni]);
++            snprintf(pf_text, sizeof(pf_text), "%u", pfs[pi]);
++            setenv("DS4_QWEN4_BF16_GEMV_NSG", nsg_text, 1);
++            setenv("DS4_QWEN4_BF16_GEMV_PF", pf_text, 1);
++            for (uint32_t mode = 0; mode < 2u; mode++) {
++                setenv("DS4_QWEN4_BF16_GEMV", mode ? "1" : "0", 1);
++                require_ok(ds4_gpu_qwen4_bf16_gemv_enabled(1u, 30u, in_dim, out_rows, T) == (int)mode,
++                           "BF16 GEMV shape and enable predicate");
++                require_ok(ds4_gpu_tensor_write(gout, 0, initial, (n + guard) * sizeof(*initial)),
++                           "BF16 GEMV output reset");
++                require_ok(ds4_gpu_qwen4_multi_gemv_tensor(gx, T, in_dim, 1u, outs,
++                                                           a->base, a->size, offsets, types, rows),
++                           mode ? "BF16 candidate GEMV" : "BF16 generic GEMV");
++                char name[128];
++                snprintf(name, sizeof(name), "BF16 GEMV T=%u NSG=%u PF=%u mode=%u +guard",
++                         T, nsgs[ni], pfs[pi], mode);
++                check_tensor(name, gout, ref, n + guard, 2e-5);
++                float *got = download(gout, n);
++                if (mode == 0u) memcpy(generic, got, n * sizeof(*generic));
++                else check_exact_f32("BF16 candidate preserves generic bits", got, generic, n);
++                free(got);
++            }
++        }
++    }
++    setenv("DS4_QWEN4_BF16_GEMV", "1", 1);
++    require_ok(!ds4_gpu_qwen4_bf16_gemv_enabled(1u, 30u, in_dim, out_rows, 4u), "BF16 GEMV rejects T4");
++    require_ok(!ds4_gpu_qwen4_bf16_gemv_enabled(1u, 30u, 4096u, out_rows, 1u), "BF16 GEMV rejects input width");
++    require_ok(!ds4_gpu_qwen4_bf16_gemv_enabled(1u, 30u, in_dim, 255u, 1u), "BF16 GEMV rejects output width");
++    require_ok(!ds4_gpu_qwen4_bf16_gemv_enabled(2u, 30u, in_dim, out_rows, 1u), "BF16 GEMV rejects multi-output");
++    require_ok(!ds4_gpu_qwen4_bf16_gemv_enabled(1u, 8u, in_dim, out_rows, 1u), "BF16 GEMV rejects Q8_0");
++    unsetenv("DS4_QWEN4_BF16_GEMV");
++    unsetenv("DS4_QWEN4_BF16_GEMV_NSG");
++    unsetenv("DS4_QWEN4_BF16_GEMV_PF");
++    ds4_gpu_tensor_free(gout);
++    ds4_gpu_tensor_free(gx);
++    free(generic);
++    free(initial);
++    free(ref);
++    free(x);
++    free(weights);
++    a->used = arena_used;
++    g_rng = rng;
++}
++#endif
++
+ static void test_moe(arena_t *a, uint32_t NE, uint32_t slots, uint32_t E, uint32_t F, uint32_t T, uint32_t wtype) {
+     test_moe_types(a, NE, slots, E, F, T, wtype, wtype ? 8u : 0u);
+ }
+@@ -5656,6 +5736,13 @@ int main(void) {
+     }
+ #endif
+ #ifdef __APPLE__
++    if (getenv("DS4_TEST_QWEN4_BF16_GEMV_ONLY")) {
++        test_bf16_gemv_rows(&arena, 1u);
++        test_bf16_gemv_rows(&arena, 2u);
++        test_bf16_gemv_rows(&arena, 3u);
++        printf("isolated BF16 GEMV tests passed\n");
++        return 0;
++    }
+     if (getenv("DS4_TEST_QWEN4_Q6K_DOWN_ONLY")) {
+         test_q6k_down_rows(&arena, 2048, 1, 14u);
+         test_q6k_down_rows(&arena, 2048, 2, 8u);
+@@ -5812,6 +5899,9 @@ int main(void) {
+     test_moe(&arena, 16, 10, 2560, 640, 2, 12u);
+ #ifdef __APPLE__
+     test_q6_K_split(&arena);
++    test_bf16_gemv_rows(&arena, 1u);
++    test_bf16_gemv_rows(&arena, 2u);
++    test_bf16_gemv_rows(&arena, 3u);
+     test_q6k_down_rows(&arena, 2048, 1, 14u);
+     test_q6k_down_rows(&arena, 2048, 2, 8u);
+     test_q6k_down_rows(&arena, 2048, 9, 14u);

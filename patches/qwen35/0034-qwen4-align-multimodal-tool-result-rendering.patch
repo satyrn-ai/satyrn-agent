@@ -1,0 +1,75 @@
+From d4e1854be9a430caca5979daa3160d273af11e00 Mon Sep 17 00:00:00 2001
+From: Koudai Aono <koxudaxi@gmail.com>
+Date: Sat, 5 Dec 2026 04:51:48 +0900
+Subject: [PATCH 34/49] qwen4: align multimodal tool result rendering
+
+Use the validated compact-template gate for multimodal tool messages, selecting the tool role and delimiter newline instead of the legacy tool_response wrapper. Compare both render entry points and document the shared compact assistant/tool contract.
+
+Upstream: not offered, fork only
+
+Retire-when: multimodal and text tool results share the Qwen4 final template upstream
+
+Carried-commits: none (authored here)
+---
+ ds4.c                    | 11 +++++++----
+ tests/test_qwen4_model.c |  8 ++++++++
+ 2 files changed, 15 insertions(+), 4 deletions(-)
+
+diff --git a/ds4.c b/ds4.c
+index 2b018458..309a196f 100644
+--- a/ds4.c
++++ b/ds4.c
+@@ -44102,6 +44102,7 @@ struct ds4_vocab {
+     str_i32_table token_to_id;
+     str_i32_table merge_rank;
+     bool ignore_merges;
++    /* Qwen4 final template: compact assistant thinking and tool-role results. */
+     bool compact_think;
+ };
+ 
+@@ -75884,12 +75885,13 @@ int ds4_chat_append_multimodal_message(
+         }
+         const int old_len = tokens->len;
+         ds4_vocab *vocab = &e->vocab;
+-        qwen4_chat_open(vocab, "user", tokens);
+-        if (tool) bpe_tokenize_text(vocab, "<tool_response>\n", tokens);
++        const bool compact = vocab->compact_think;
++        qwen4_chat_open(vocab, tool && compact ? "tool" : "user", tokens);
++        if (tool && !compact) bpe_tokenize_text(vocab, "<tool_response>\n", tokens);
+         size_t moved = 0;
+         for (size_t i = 0; i <= image_count; i++) {
+             const char *text = text_parts[i] ? text_parts[i] : "";
+-            if (tool) bpe_tokenize_tool_response_text(vocab, text, tokens);
++            if (tool && !compact) bpe_tokenize_tool_response_text(vocab, text, tokens);
+             else bpe_tokenize_text(vocab, text, tokens);
+             if (i == image_count) break;
+             if (!ds4_prompt_append_vision(e, tokens, &spans[i], &embeddings[i], error, error_cap)) {
+@@ -75902,7 +75904,8 @@ int ds4_chat_append_multimodal_message(
+             }
+             moved++;
+         }
+-        if (tool) bpe_tokenize_text(vocab, "\n</tool_response>", tokens);
++        if (tool && compact) bpe_tokenize_text(vocab, "\n", tokens);
++        else if (tool) bpe_tokenize_text(vocab, "\n</tool_response>", tokens);
+         qwen4_chat_close(vocab, tokens);
+         return 1;
+     }
+diff --git a/tests/test_qwen4_model.c b/tests/test_qwen4_model.c
+index e5325f73..4b464782 100644
+--- a/tests/test_qwen4_model.c
++++ b/tests/test_qwen4_model.c
+@@ -344,6 +344,14 @@ static void check_tokenizer_and_chat(const char *path) {
+     ds4_chat_append_message(&e, &out, "tool", "abc");
+     const int result[] = {0,30,31,34,31,1,31};
+     expect_ids(&out, result, sizeof(result) / sizeof(result[0]));
++    ds4_tokens multimodal = {0};
++    const char *parts[] = {"abc"};
++    char error[96];
++    assert(ds4_chat_append_multimodal_message(&e, &multimodal, "tool", parts, NULL, 0, NULL,
++                                              error, sizeof(error)) == 1);
++    assert(multimodal.len == out.len);
++    for (int i = 0; i < out.len; i++) assert(multimodal.v[i] == out.v[i]);
++    ds4_tokens_free(&multimodal);
+     token_vec_free(&out);
+     ds4_chat_append_message(&e, &out, "tool", "");
+     const int empty_result[] = {0,30,31,31,1,31};

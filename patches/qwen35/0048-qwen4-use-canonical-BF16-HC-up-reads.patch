@@ -1,0 +1,83 @@
+From 7928918d01d5cb7cd0dd88d4fab26ef53d51c090 Mon Sep 17 00:00:00 2001
+From: Koudai Aono <koxudaxi@gmail.com>
+Date: Sat, 5 Dec 2026 18:48:51 +0900
+Subject: [PATCH 48/49] qwen4: use canonical BF16 HC up reads
+
+Reuse qwen4_w_bf16 for cached prefetch reads, make invalid NSG values fall back to four explicitly, document the unreachable stock tail, and pin the generic test arm off the new default.
+
+Upstream: not offered, fork only
+
+Retire-when: BF16 HC up accessor and NSG policy are canonical upstream
+
+Carried-commits: none (authored here)
+---
+ ds4_metal.m                |  4 ++--
+ metal/qwen4.metal          | 10 ++++++----
+ tests/test_qwen4_kernels.c |  2 ++
+ 3 files changed, 10 insertions(+), 6 deletions(-)
+
+diff --git a/ds4_metal.m b/ds4_metal.m
+index f3131c96..ac7a6826 100644
+--- a/ds4_metal.m
++++ b/ds4_metal.m
+@@ -49030,8 +49030,8 @@ int ds4_gpu_qwen4_hc_gate_mix_tensor(
+     }
+     const bool pair = n_tokens == 2u && getenv("DS4_QWEN4_NO_HC_PAIR") == NULL;
+     if (!pair && ds4_gpu_qwen4_hc_mix_bf16_enabled(weight_type, n_embd, n_rank, n_hc, n_tokens)) {
+-        uint32_t nsg = (uint32_t)ds4_gpu_env_u64("DS4_QWEN4_HC_MIX_BF16_NSG", 4u, 4u, 16u);
+-        if (nsg != 4u && nsg != 8u && nsg != 16u) nsg = 4u;
++        uint64_t raw = ds4_gpu_env_u64("DS4_QWEN4_HC_MIX_BF16_NSG", 4u, 0u, 64u);
++        uint32_t nsg = raw == 4u || raw == 8u || raw == 16u ? (uint32_t)raw : 4u;
+         return qwen4_dispatch(QWEN4_K_HC_GATE_MIX_BF16_PF, &args, sizeof(args), b, 4,
+                               MTLSizeMake((n_embd + nsg - 1u) / nsg, n_tokens, 1),
+                               MTLSizeMake(nsg * 32u, 1, 1),
+diff --git a/metal/qwen4.metal b/metal/qwen4.metal
+index 9131d80b..d4af4803 100644
+--- a/metal/qwen4.metal
++++ b/metal/qwen4.metal
+@@ -295,13 +295,14 @@ kernel void kernel_qwen4_hc_gate_mix_bf16_pf(
+     const uint d = tgpig.x * nsg + sgitg;
+     if (d >= E || tok >= args.n_tokens) return;
+     const uint s = tiisg / 8, lane = tiisg % 8;
+-    device const ushort *wr = (device const ushort *)w_up + (uint64_t)(s * E + d) * rank;
++    const qwen4_w_bf16 w(w_up);
++    const uint64_t row = (uint64_t)(s * E + d) * rank;
+     float acc = 0.0f;
+     uint r = lane;
+     for (; r + 56u < rank; r += 64u) {
+         float wv[8], xv[8], sv[8];
+         for (uint i = 0; i < 8u; i++) {
+-            wv[i] = as_type<float>((uint)wr[r + 8u * i] << 16);
++            wv[i] = w.at(row + r + 8u * i);
+             xv[i] = activated[r + 8u * i].x;
+             sv[i] = activated[r + 8u * i].y;
+         }
+@@ -313,11 +314,12 @@ kernel void kernel_qwen4_hc_gate_mix_bf16_pf(
+             acc = acc + u;
+         }
+     }
++    /* General-layout tail; unreachable at the gated rank=256. */
+     for (; r < rank; r += 8u) {
+ #pragma clang fp reassociate(off)
+ #pragma clang fp contract(off)
+-        const float w = as_type<float>((uint)wr[r] << 16);
+-        const float t = activated[r].x * w;
++        const float w0 = w.at(row + r);
++        const float t = activated[r].x * w0;
+         const float u = t * activated[r].y;
+         acc = acc + u;
+     }
+diff --git a/tests/test_qwen4_kernels.c b/tests/test_qwen4_kernels.c
+index 6ebf2bfd..66e1bfd4 100644
+--- a/tests/test_qwen4_kernels.c
++++ b/tests/test_qwen4_kernels.c
+@@ -5943,7 +5943,9 @@ int main(void) {
+     test_hc(&arena, 2560, 320, 1, 8u);
+ #ifdef __APPLE__
+     test_hc(&arena, 2048, 256, 2, 30u);  /* includes the T=2 pair kernel */
++    setenv("DS4_QWEN4_HC_MIX_BF16", "0", 1);
+     test_hc(&arena, 2048, 256, 1, 30u);
++    unsetenv("DS4_QWEN4_HC_MIX_BF16");
+     test_hc(&arena, 64, 8, 3, 30u);
+ #endif
+     test_hc(&arena, 64, 8, 5, 1u);

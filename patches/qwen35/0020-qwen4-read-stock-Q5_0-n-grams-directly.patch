@@ -1,0 +1,432 @@
+From 80b6c6126640f51ca52c04f9b75da10ef60f9b3e Mon Sep 17 00:00:00 2001
+From: Koudai Aono <koxudaxi@gmail.com>
+Date: Fri, 4 Dec 2026 15:05:10 +0900
+Subject: [PATCH 20/49] qwen4: read stock Q5_0 n-grams directly
+
+Accept embedded Q5_0 n-gram tables as well as trailing BF16 packs. Decode requested Q5_0 rows with the same 22-byte block layout as llama.cpp, keep embedded bytes out of warm/prefetch and resident accounting, and preserve batched reads and error recovery.
+
+Covered independent Q5_0 values, duplicate and unordered rows, embedded unaligned tables, truncation and non-finite scales, malformed types and widths, CPU prefetch/warm exclusion, and seven stock rows compared bit for bit with an independent Python decoder.
+
+Upstream: not offered, fork only
+Retire-when: upstream ds4 reads stock Q5_0 Qwen n-gram tables directly
+Carried-commits: none (authored here)
+---
+ ds4.c                     | 126 +++++++++++++++++++++-------
+ tests/test_qwen4_ngrams.c | 168 ++++++++++++++++++++++++++++++++++++--
+ 2 files changed, 260 insertions(+), 34 deletions(-)
+
+diff --git a/ds4.c b/ds4.c
+index 662c7235..abf13d84 100644
+--- a/ds4.c
++++ b/ds4.c
+@@ -2428,6 +2428,7 @@ enum {
+     DS4_TENSOR_F16      = 1,
+     DS4_TENSOR_Q4_0     = 2,
+     DS4_TENSOR_Q4_1     = 3,
++    DS4_TENSOR_Q5_0     = 6,
+     DS4_TENSOR_Q8_0     = 8,
+     DS4_TENSOR_Q2_K     = 10,
+     DS4_TENSOR_Q4_K     = 12,
+@@ -2731,12 +2732,25 @@ static void model_prefetch_cpu_mapping(const ds4_model *m) {
+      * mapping into the page cache before token generation reaches it.
+      */
+ #if defined(POSIX_MADV_WILLNEED)
+-    const int rc = posix_madvise((void *)m->map, (size_t)m->size, POSIX_MADV_WILLNEED);
+-    if (rc != 0) {
+-        ds4_log(stderr,
+-                DS4_LOG_WARNING,
+-                "ds4: warning: POSIX_MADV_WILLNEED failed for CPU model mapping: %s\n",
+-                strerror(rc));
++    uint64_t starts[2] = {0, m->size}, ends[2] = {m->size, m->size};
++    size_t n_ranges = 1;
++    const ds4_tensor *table = m->ngram_tensor;
++    if (table && table->abs_offset < m->size &&
++        table->bytes <= m->size - table->abs_offset) {
++        ends[0] = table->abs_offset;
++        starts[1] = table->abs_offset + table->bytes;
++        n_ranges = 2;
++    }
++    for (size_t i = 0; i < n_ranges; i++) {
++        if (starts[i] >= ends[i]) continue;
++        const int rc = posix_madvise((void *)(m->map + starts[i]),
++                                     (size_t)(ends[i] - starts[i]), POSIX_MADV_WILLNEED);
++        if (rc != 0) {
++            ds4_log(stderr,
++                    DS4_LOG_WARNING,
++                    "ds4: warning: POSIX_MADV_WILLNEED failed for CPU model mapping: %s\n",
++                    strerror(rc));
++        }
+     }
+ #else
+     (void)m;
+@@ -2887,9 +2901,11 @@ static void model_unmap_qwen_ngrams(ds4_model *m, const char *path) {
+     for (uint64_t i = 0; i < m->n_tensors; i++) {
+         const ds4_tensor *t = &m->tensors[i];
+         if (ds4_streq(t->name, "per_layer_token_embd.weight")) {
+-            if (table || t->type != DS4_TENSOR_BF16 || t->ndim != 2 ||
+-                !t->dim[0] || t->dim[0] > 160 || !t->dim[1] || t->dim[1] > UINT32_MAX)
+-                ds4_die("Qwen requires original BF16 n-grams; repack with gguf-tools/qwen4_native_ngrams.py");
++            if (table || (t->type != DS4_TENSOR_BF16 && t->type != DS4_TENSOR_Q5_0) ||
++                t->ndim != 2 || !t->dim[0] || t->dim[0] > 160 ||
++                (t->type == DS4_TENSOR_Q5_0 && (t->dim[0] % 32u) != 0) ||
++                !t->dim[1] || t->dim[1] > UINT32_MAX)
++                ds4_die("unsupported Qwen n-gram encoding or layout");
+             table = t;
+         } else {
+             if (!t->bytes) ds4_die("unsupported Qwen resident tensor type");
+@@ -2901,8 +2917,9 @@ static void model_unmap_qwen_ngrams(ds4_model *m, const char *path) {
+      * rejects them when binding its required n-gram tensor. */
+     if (!table) return;
+     const long page = sysconf(_SC_PAGESIZE);
+-    if (page <= 0 || table->abs_offset % (uint64_t)page || resident_end > table->abs_offset)
+-        ds4_die("Qwen n-grams must follow page-aligned weights; repack with gguf-tools/qwen4_native_ngrams.py");
++    if (table->type == DS4_TENSOR_BF16 &&
++        (page <= 0 || table->abs_offset % (uint64_t)page || resident_end > table->abs_offset))
++        ds4_die("Qwen BF16 n-grams must follow page-aligned weights; repack with gguf-tools/qwen4_native_ngrams.py");
+     int fd = open(path, O_RDONLY | O_CLOEXEC);
+     struct stat main_st, table_st;
+     if (fd < 0) ds4_die_errno("cannot open n-gram table", path);
+@@ -2921,9 +2938,14 @@ static void model_unmap_qwen_ngrams(ds4_model *m, const char *path) {
+     (void)posix_fadvise(fd, (off_t)table->abs_offset, (off_t)table->bytes, POSIX_FADV_NOREUSE);
+ #endif
+ #endif
+-    if (munmap((void *)(m->map + table->abs_offset), (size_t)(m->size - table->abs_offset)))
+-        ds4_die_errno("cannot unmap disk-only n-grams", path);
+-    m->size = table->abs_offset;
++    /* Native BF16 packs trail the resident weights and can be unmapped. Stock
++     * Q5_0 tables are embedded before other weights, so keep the mapping but
++     * exclude their bytes from every residency and warming path. */
++    if (table->type == DS4_TENSOR_BF16) {
++        if (munmap((void *)(m->map + table->abs_offset), (size_t)(m->size - table->abs_offset)))
++            ds4_die_errno("cannot unmap disk-only n-grams", path);
++        m->size = table->abs_offset;
++    }
+     m->ngram_fd = fd;
+     m->ngram_tensor = table;
+ }
+@@ -3778,18 +3800,30 @@ static void model_warm_weights(const ds4_model *m) {
+     const uint8_t *p = m->map;
+     volatile uint64_t checksum = 0;
+     const double t0 = now_sec();
++    uint64_t starts[2] = {start, end}, ends[2] = {end, end};
++    size_t n_ranges = 1;
++    uint64_t warm_bytes = end - start;
++    const ds4_tensor *table = m->ngram_tensor;
++    if (table && table->abs_offset < end && table->bytes <= end - table->abs_offset) {
++        ends[0] = table->abs_offset;
++        starts[1] = table->abs_offset + table->bytes;
++        n_ranges = 2;
++        warm_bytes -= table->bytes;
++    }
+ 
+     fprintf(stderr, "ds4: warming mapped tensor pages: %.2f GiB\n",
+-            (double)(end - start) / (1024.0 * 1024.0 * 1024.0));
++            (double)warm_bytes / (1024.0 * 1024.0 * 1024.0));
+ 
++    for (size_t r = 0; r < n_ranges; r++) {
++        if (starts[r] >= ends[r]) continue;
+ #if defined(POSIX_MADV_WILLNEED)
+-    (void)posix_madvise((void *)(p + start), (size_t)(end - start), POSIX_MADV_WILLNEED);
++        (void)posix_madvise((void *)(p + starts[r]), (size_t)(ends[r] - starts[r]), POSIX_MADV_WILLNEED);
+ #endif
+-
+-    for (uint64_t off = start; off < end; off += page) {
+-        checksum += p[off];
++        for (uint64_t off = starts[r]; off < ends[r]; off += page) {
++            checksum += p[off];
++        }
++        checksum += p[ends[r] - 1];
+     }
+-    checksum += p[end - 1];
+ 
+     const double t1 = now_sec();
+     fprintf(stderr, "ds4: warmed tensor pages in %.3fs (checksum=%llu)\n",
+@@ -5832,8 +5866,8 @@ static void weights_validate_qwen4_layout(
+         ds4_die("Qwen GGUF lacks its n-grams; repack with gguf-tools/qwen4_native_ngrams.py");
+     if (w->ple_embd) {
+         const uint32_t t = w->ple_embd->type;
+-        if (t != DS4_TENSOR_BF16) {
+-            fprintf(stderr, "ds4: n-gram embeddings must use original BF16, got type %u\n", t);
++        if (t != DS4_TENSOR_BF16 && t != DS4_TENSOR_Q5_0) {
++            fprintf(stderr, "ds4: n-gram embeddings must use BF16 or Q5_0, got type %u\n", t);
+             exit(1);
+         }
+         if (w->ple_embd->ndim != 2 || w->ple_embd->dim[0] != DS4_N_PLE_HEAD_DIM ||
+@@ -59189,12 +59223,15 @@ static void qwen4_ple_step(int token, int *prev, uint32_t *rows);
+ static bool qwen4_ngram_row(const ds4_model *m, uint32_t row, float *out) {
+     const ds4_tensor *t = m->ngram_tensor;
+     if (!t || m->ngram_fd < 0 || !out || row >= t->dim[1] ||
+-        t->type != DS4_TENSOR_BF16 || !t->dim[0] || t->dim[0] > 160) {
++        (t->type != DS4_TENSOR_BF16 && t->type != DS4_TENSOR_Q5_0) ||
++        !t->dim[0] || t->dim[0] > 160 ||
++        (t->type == DS4_TENSOR_Q5_0 && (t->dim[0] % 32u) != 0)) {
+         errno = EINVAL;
+         return false;
+     }
+-    uint8_t raw[320];
+-    const uint32_t bytes = (uint32_t)t->dim[0] * 2u;
++    uint8_t raw[352];
++    const uint32_t bytes = t->type == DS4_TENSOR_BF16 ?
++        (uint32_t)t->dim[0] * 2u : (uint32_t)t->dim[0] / 32u * 22u;
+     const uint64_t offset = t->abs_offset + (uint64_t)row * bytes;
+     uint32_t done = 0;
+     while (done < bytes) {
+@@ -59206,6 +59243,30 @@ static bool qwen4_ngram_row(const ds4_model *m, uint32_t row, float *out) {
+         }
+         done += (uint32_t)n;
+     }
++    if (t->type == DS4_TENSOR_Q5_0) {
++        for (uint32_t b = 0; b < t->dim[0] / 32u; b++) {
++            const uint8_t *block = raw + b * 22u;
++            uint16_t dh;
++            memcpy(&dh, block, sizeof(dh));
++            const float d = f16_to_f32(dh);
++            if (!isfinite(d)) {
++                errno = EDOM;
++                return false;
++            }
++            uint32_t qh;
++            memcpy(&qh, block + 2, sizeof(qh));
++            const uint8_t *qs = block + 6;
++            for (uint32_t j = 0; j < 16; j++) {
++                const uint8_t xh0 = ((qh >> j) << 4) & 0x10u;
++                const uint8_t xh1 = (qh >> (j + 12u)) & 0x10u;
++                const int x0 = (int)((qs[j] & 0x0fu) | xh0) - 16;
++                const int x1 = (int)((qs[j] >> 4) | xh1) - 16;
++                out[b * 32u + j] = (float)x0 * d;
++                out[b * 32u + j + 16u] = (float)x1 * d;
++            }
++        }
++        return true;
++    }
+     for (size_t i = 0; i < t->dim[0]; i++) {
+         uint32_t bits = ((uint32_t)raw[2*i] | ((uint32_t)raw[2*i+1] << 8)) << 16;
+         if ((bits & 0x7f800000u) == 0x7f800000u) {
+@@ -59623,8 +59684,9 @@ static bool qwen4_graph_weights_supported(const ds4_weights *w) {
+         fprintf(stderr, "ds4: Qwen3.8 GPU graph needs Q8_0/Q4_0/F16/BF16/F32 dense weights\n");
+         return false;
+     }
+-    if (!w->ple_embd || w->ple_embd->type != DS4_TENSOR_BF16) {
+-        fprintf(stderr, "ds4: Qwen3.8 requires original BF16 n-grams in the model GGUF\n");
++    if (!w->ple_embd ||
++        (w->ple_embd->type != DS4_TENSOR_BF16 && w->ple_embd->type != DS4_TENSOR_Q5_0)) {
++        fprintf(stderr, "ds4: Qwen requires BF16 or Q5_0 n-grams in the model GGUF\n");
+         return false;
+     }
+     if (DS4_N_NEXTN_PREDICT != 0) {
+@@ -74116,7 +74178,8 @@ static int ds4_engine_open_internal(ds4_engine **out,
+                  load_output,
+                  load_output_optional);
+     if (e->model.ngram_tensor) {
+-        fprintf(stderr, "ds4: Qwen BF16 n-grams: %.2f GiB, disk reads only\n",
++        fprintf(stderr, "ds4: Qwen %s n-grams: %.2f GiB, disk reads only\n",
++                tensor_type_name(e->model.ngram_tensor->type),
+                 (double)e->model.ngram_tensor->bytes / (1024.0 * 1024.0 * 1024.0));
+     }
+     if (e->vision_ready && DS4_MODEL_FAMILY == DS4_MODEL_FAMILY_DEEPSEEK41) {
+@@ -75417,7 +75480,12 @@ int ds4_engine_embd_dim(ds4_engine *e) {
+ }
+ 
+ uint64_t ds4_engine_model_bytes(ds4_engine *e) {
+-    return e->model.size;
++    const ds4_model *m = &e->model;
++    const ds4_tensor *table = m->ngram_tensor;
++    if (table && table->abs_offset < m->size &&
++        table->bytes <= m->size - table->abs_offset)
++        return m->size - table->bytes;
++    return m->size;
+ }
+ 
+ bool ds4_engine_has_vision(ds4_engine *e) {
+diff --git a/tests/test_qwen4_ngrams.c b/tests/test_qwen4_ngrams.c
+index f00ab29d..9003498b 100644
+--- a/tests/test_qwen4_ngrams.c
++++ b/tests/test_qwen4_ngrams.c
+@@ -1,4 +1,19 @@
+ #define DS4_NO_GPU
++#include <assert.h>
++#include <stddef.h>
++#include <stdint.h>
++
++static const uint8_t *madvise_addr[8];
++static size_t madvise_len[8];
++static size_t madvise_count;
++static int test_posix_madvise(void *addr, size_t len, int advice) {
++    (void)advice;
++    assert(madvise_count < 8);
++    madvise_addr[madvise_count] = addr;
++    madvise_len[madvise_count++] = len;
++    return 0;
++}
++#define posix_madvise test_posix_madvise
+ #ifndef __APPLE__
+ #include <pthread.h>
+ static int test_pthread_create(pthread_t *, const pthread_attr_t *, void *(*)(void *), void *);
+@@ -51,11 +66,152 @@ static void fixture(const char *path, bool bad_alignment, uint32_t type) {
+     assert(!fclose(f));
+ }
+ 
+-int main(void) {
+-    char path[] = "/tmp/ds4-qwen-ngrams-XXXXXX";
+-    int fd = mkstemp(path);
++static uint16_t q5_scale(uint32_t block) {
++    static const uint16_t scales[] = {0x3c00, 0xc000, 0x0000, 0x3800};
++    return scales[block & 3u];
++}
++
++static uint32_t q5_high(uint32_t block) {
++    static const uint32_t high[] = {0x00000000u, 0x0fffffffu, 0xffffffffu, 0x05a5a5a5u};
++    return high[block & 3u];
++}
++
++static uint8_t q5_nibbles(uint32_t block, uint32_t j) {
++    switch (block & 3u) {
++    case 0: return (uint8_t)j;
++    case 1: return (uint8_t)(0xf0u | (15u - j));
++    case 2: return 0xa5u;
++    default: return 0x69u;
++    }
++}
++
++static float q5_expected(uint32_t row, uint32_t col) {
++    (void)row;
++    const uint32_t block = col / 32u, j = col % 16u;
++    const uint32_t qh = q5_high(block), qs = q5_nibbles(block, j);
++    const uint32_t second = col % 32u >= 16u;
++    const uint32_t high = second ? ((qh >> (j + 12u)) & 0x10u) :
++                                   (((qh >> j) << 4) & 0x10u);
++    const int q = (int)((second ? qs >> 4 : qs & 0x0fu) | high) - 16;
++    const float scale = (block & 3u) == 0u ? 1.0f :
++                        (block & 3u) == 1u ? -2.0f :
++                        (block & 3u) == 2u ? 0.0f : 0.5f;
++    return (float)q * scale;
++}
++
++static void q5_fixture(const char *path, uint32_t type, uint64_t width) {
++    const uint64_t rows = 1000, blocks = width / 32u + (width % 32u != 0u);
++    const uint64_t table_bytes = rows * blocks * 22u;
++    FILE *f = fopen(path, "wb");
++    assert(f);
++    assert(fwrite("GGUF", 4, 1, f) == 1);
++    u32(f, 3); u64(f, 2); u64(f, 1);
++    str(f, "general.architecture"); u32(f, 8); str(f, "qwen4exp");
++    str(f, "per_layer_token_embd.weight"); u32(f, 2); u64(f, width); u64(f, rows); u32(f, type); u64(f, 0);
++    str(f, "token_embd.weight"); u32(f, 2); u64(f, 1); u64(f, 1); u32(f, 0);
++    u64(f, (table_bytes + 31u) / 32u * 32u);
++    const uint64_t data_start = ((uint64_t)ftell(f) + 31u) / 32u * 32u;
++    assert(!fseek(f, (long)data_start, SEEK_SET));
++    for (uint64_t r = 0; r < rows; r++) {
++        for (uint64_t b = 0; b < blocks; b++) {
++            const uint16_t scale = q5_scale((uint32_t)b);
++            const uint32_t high = q5_high((uint32_t)b);
++            assert(fwrite(&scale, 2, 1, f) == 1);
++            assert(fwrite(&high, 4, 1, f) == 1);
++            for (uint32_t j = 0; j < 16; j++) {
++                const uint8_t qs = q5_nibbles((uint32_t)b, j);
++                assert(fwrite(&qs, 1, 1, f) == 1);
++            }
++        }
++    }
++    assert(!fseek(f, (long)(data_start + (table_bytes + 31u) / 32u * 32u), SEEK_SET));
++    u32(f, 0x3f800000);
++    assert(!fclose(f));
++}
++
++static void check_madvise_excludes(const ds4_model *m) {
++    const uint8_t *begin = m->map + m->ngram_tensor->abs_offset;
++    const uint8_t *end = begin + m->ngram_tensor->bytes;
++    for (size_t i = 0; i < madvise_count; i++) {
++        assert(madvise_addr[i] + madvise_len[i] <= begin || madvise_addr[i] >= end);
++    }
++}
++
++static void test_q5(const char *path) {
++    q5_fixture(path, 6, 128);
++    ds4_model m;
++    model_open(&m, path, false, false);
++    assert(m.ngram_fd >= 0 && m.ngram_tensor && m.ngram_tensor->type == 6);
++    assert(m.size == m.file_size && m.ngram_tensor->abs_offset % 65536u != 0);
++    ds4_engine engine = {0};
++    engine.model = m;
++    assert(ds4_engine_model_bytes(&engine) == m.file_size - m.ngram_tensor->bytes);
++    assert(*(const float *)tensor_data(&m, model_find_tensor(&m, "token_embd.weight")) == 1.0f);
++
++    enum { N = 9001 };
++    uint32_t *rows = malloc(N * sizeof(*rows));
++    float *out = malloc((size_t)N * 128 * sizeof(*out));
++    assert(rows && out);
++    for (size_t i = 0; i < N; i++) rows[i] = (i * 173u) % 1000u;
++    rows[1] = rows[0]; rows[N-1] = 999;
++    const size_t sizes[] = {0,16,255,256,257,4095,4096,4097,N};
++    for (size_t ni = 0; ni < sizeof(sizes)/sizeof(*sizes); ni++) {
++        const size_t n = sizes[ni];
++        assert(qwen4_ngram_read(&m, rows, n, out));
++        for (size_t i = 0; i < n; i++)
++            for (uint32_t c = 0; c < 128; c++) {
++                const float expected = q5_expected(rows[i], c);
++                if (out[i*128+c] != expected)
++                    fprintf(stderr, "Q5 mismatch row=%u col=%u got=%g expected=%g\n",
++                            rows[i], c, out[i*128+c], expected);
++                assert(out[i*128+c] == expected);
++            }
++    }
++
++    madvise_count = 0;
++    model_prefetch_cpu_mapping(&m);
++    check_madvise_excludes(&m);
++    madvise_count = 0;
++    model_warm_weights(&m);
++    check_madvise_excludes(&m);
++
++    uint32_t invalid = 1000;
++    assert(!qwen4_ngram_read(&m, &invalid, 1, out) && errno == EINVAL);
++    const uint64_t scale_offset = m.ngram_tensor->abs_offset;
++    int fd = open(path, O_WRONLY);
+     assert(fd >= 0);
++    const uint16_t nan = 0x7e00;
++    assert(pwrite(fd, &nan, 2, (off_t)scale_offset) == 2);
++    uint32_t first = 0;
++    assert(!qwen4_ngram_read(&m, &first, 1, out) && errno == EDOM);
++    const uint16_t one = 0x3c00;
++    assert(pwrite(fd, &one, 2, (off_t)scale_offset) == 2);
++    assert(!ftruncate(fd, (off_t)(m.ngram_tensor->abs_offset + m.ngram_tensor->bytes - 1u)));
++    uint32_t last = 999;
++    assert(!qwen4_ngram_read(&m, &last, 1, out) && errno == EIO);
+     close(fd);
++    model_close(&m);
++    free(rows); free(out);
++
++    const uint32_t types[] = {1, 6, 12};
++    const uint64_t widths[] = {128, 127, 128};
++    for (size_t i = 0; i < 3; i++) {
++        q5_fixture(path, types[i], widths[i]);
++        pid_t pid = fork();
++        assert(pid >= 0);
++        if (!pid) { model_open(&m, path, false, false); _exit(0); }
++        int status;
++        assert(waitpid(pid, &status, 0) == pid && WIFEXITED(status) && WEXITSTATUS(status) != 0);
++    }
++}
++
++int main(void) {
++    const char *dir = getenv("DS4_TEST_TMPDIR");
++    if (!dir) dir = "/tmp";
++    char path[1024];
++    snprintf(path, sizeof(path), "%s/ds4-qwen-ngrams.gguf", dir);
++    unlink(path);
++    int fd;
+     fixture(path, false, 30);
+     ds4_model m;
+     model_open(&m, path, false, false);
+@@ -124,7 +280,9 @@ int main(void) {
+         int status;
+         assert(waitpid(pid, &status, 0) == pid && WIFEXITED(status) && WEXITSTATUS(status) != 0);
+     }
+-    free(rows); free(out); unlink(path);
+-    puts("Qwen BF16 n-grams: disk-only mapping, exact reads, batches and errors OK");
++    free(rows); free(out);
++    test_q5(path);
++    unlink(path);
++    puts("Qwen BF16 and Q5_0 n-grams: disk-only mapping, exact reads, batches and errors OK");
+     return 0;
+ }

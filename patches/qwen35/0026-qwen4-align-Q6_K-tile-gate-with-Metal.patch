@@ -1,0 +1,26 @@
+From a3a503ec18793379200455359c4c70be8d8c1589 Mon Sep 17 00:00:00 2001
+From: Koudai Aono <koxudaxi@gmail.com>
+Date: Fri, 4 Dec 2026 21:42:28 +0900
+Subject: [PATCH 26/49] qwen4: align Q6_K tile gate with Metal
+
+Use DS4_HAS_QWEN4_METAL for both routed-expert admission and tiled-MoE selection so host-only and non-Metal builds cannot disagree about Q6_K availability.
+Upstream: not offered, fork only
+Retire-when: Q6_K graph admission and tiled dispatch share one backend gate upstream
+Carried-commits: none (authored here)
+---
+ ds4.c | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/ds4.c b/ds4.c
+index 1ef1414f..f9c43df4 100644
+--- a/ds4.c
++++ b/ds4.c
+@@ -59702,7 +59702,7 @@ static bool qwen4_graph_dense_ok(const ds4_tensor *t) {
+ 
+ /* expert types the tiled prefill GEMM stages (kernel_qwen4_moe_mm_*) */
+ static bool qwen4_expert_type_has_mm(uint32_t type) {
+-#ifdef __APPLE__
++#ifdef DS4_HAS_QWEN4_METAL
+     if (type == DS4_TENSOR_Q6_K) return true;
+ #endif
+     return type == DS4_TENSOR_Q8_0 || type == DS4_TENSOR_MXFP4 || type == DS4_TENSOR_Q4_K ||

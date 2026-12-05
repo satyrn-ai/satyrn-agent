@@ -1,0 +1,152 @@
+From 9fa4f8570b3b91094476c8159caa2255f4af23e1 Mon Sep 17 00:00:00 2001
+From: Koudai Aono <koxudaxi@gmail.com>
+Date: Fri, 4 Dec 2026 23:25:06 +0900
+Subject: [PATCH 28/49] qwen4: validate stock PLE hash arrays
+
+Require the exact stock 35B multipliers, head offsets, and vocabulary sizes when selecting the 35B profile, while leaving Flash Next arrays unchanged. Add one altered-entry rejection fixture for each array.
+Upstream: not offered, fork only
+Retire-when: upstream validates the stock Qwen4 PLE hash arrays with equivalent fixtures
+Carried-commits: none (authored here)
+---
+ ds4.c                    | 21 +++++++++++++++++++-
+ tests/test_qwen4_model.c | 43 ++++++++++++++++++++++++++++++++--------
+ 2 files changed, 55 insertions(+), 9 deletions(-)
+
+diff --git a/ds4.c b/ds4.c
+index 04b9a366..6c165756 100644
+--- a/ds4.c
++++ b/ds4.c
+@@ -7579,6 +7579,17 @@ static void config_validate_qwen4_model(const ds4_model *m) {
+ 
+     /* PLE n-gram hash: one layer, constants carried verbatim */
+     {
++        static const uint64_t expected_multipliers[] = {
++            23703573157769ULL, 20109073645365ULL, 8052911324071ULL
++        };
++        static const uint64_t expected_offsets[] = {
++            0, 10000019, 20000098, 30000201, 40000322, 50000461, 60000602, 70000771,
++            80000960, 90001183, 100001412, 110001659, 120001912, 130002173, 140002444, 150002747
++        };
++        static const uint64_t expected_sizes[] = {
++            10000019, 10000079, 10000103, 10000121, 10000139, 10000141, 10000169, 10000189,
++            10000223, 10000229, 10000247, 10000253, 10000261, 10000271, 10000303, 10000339
++        };
+         uint64_t vals[DS4_MAX_PLE_HEADS];
+         uint32_t n = 0;
+         config_read_qwen4_u64_array(m, "qwen4exp.ple.layers", vals, DS4_MAX_PLE_HEADS, &n);
+@@ -7601,17 +7612,25 @@ static void config_validate_qwen4_model(const ds4_model *m) {
+         }
+         config_read_qwen4_u64_array(m, "qwen4exp.ple.layer_multipliers", vals, DS4_MAX_PLE_HEADS, &n);
+         if (n != DS4_N_PLE_NGRAM) ds4_die("qwen4exp.ple.layer_multipliers has the wrong length");
+-        for (uint32_t i = 0; i < n; i++) g_ds4_qwen4_ple.multiplier[i] = vals[i];
++        for (uint32_t i = 0; i < n; i++) {
++            if (DS4_MODEL_VARIANT == DS4_VARIANT_QWEN4_35B && vals[i] != expected_multipliers[i])
++                ds4_die("qwen4exp.ple.layer_multipliers differs from the stock 35B profile");
++            g_ds4_qwen4_ple.multiplier[i] = vals[i];
++        }
+         config_read_qwen4_u64_array(m, "qwen4exp.ple.head_offsets", vals, DS4_MAX_PLE_HEADS, &n);
+         if (n != n_heads) ds4_die("qwen4exp.ple.head_offsets has the wrong length");
+         for (uint32_t i = 0; i < n; i++) {
+             if (vals[i] > UINT32_MAX) ds4_die("PLE head offset does not fit 32 bits");
++            if (DS4_MODEL_VARIANT == DS4_VARIANT_QWEN4_35B && vals[i] != expected_offsets[i])
++                ds4_die("qwen4exp.ple.head_offsets differs from the stock 35B profile");
+             g_ds4_qwen4_ple.head_offset[i] = (uint32_t)vals[i];
+         }
+         config_read_qwen4_u64_array(m, "qwen4exp.ple.head_vocab_sizes", vals, DS4_MAX_PLE_HEADS, &n);
+         if (n != n_heads) ds4_die("qwen4exp.ple.head_vocab_sizes has the wrong length");
+         for (uint32_t i = 0; i < n; i++) {
+             if (vals[i] == 0 || vals[i] > UINT32_MAX) ds4_die("PLE head vocab size is out of range");
++            if (DS4_MODEL_VARIANT == DS4_VARIANT_QWEN4_35B && vals[i] != expected_sizes[i])
++                ds4_die("qwen4exp.ple.head_vocab_sizes differs from the stock 35B profile");
+             g_ds4_qwen4_ple.head_vocab[i] = (uint32_t)vals[i];
+             const uint64_t end = (uint64_t)g_ds4_qwen4_ple.head_offset[i] + vals[i];
+             if (end > g_ds4_qwen4_ple.n_rows) g_ds4_qwen4_ple.n_rows = end;
+diff --git a/tests/test_qwen4_model.c b/tests/test_qwen4_model.c
+index 24578a50..4bdd587e 100644
+--- a/tests/test_qwen4_model.c
++++ b/tests/test_qwen4_model.c
+@@ -20,6 +20,9 @@ typedef enum {
+     LAYOUT_BAD_QKV,
+     LAYOUT_BAD_VIEW_WIDTH,
+     LAYOUT_BAD_ROPE_SECTIONS,
++    LAYOUT_BAD_PLE_MULTIPLIER,
++    LAYOUT_BAD_PLE_OFFSET,
++    LAYOUT_BAD_PLE_VOCAB,
+     LAYOUT_BAD_BETA,
+     LAYOUT_BAD_HC
+ } test_layout;
+@@ -48,7 +51,7 @@ static void key_u64_array(FILE *f, const char *key, const uint64_t *values, uint
+     for (uint64_t i = 0; i < count; i++) u64(f, values[i]);
+ }
+ 
+-static void metadata(FILE *f, uint32_t blocks, uint32_t nextn, bool rope_sections, uint64_t *n_kv) {
++static void metadata(FILE *f, uint32_t blocks, uint32_t nextn, test_layout layout, uint64_t *n_kv) {
+     static const uint64_t multipliers[] = {23703573157769ULL, 20109073645365ULL, 8052911324071ULL};
+     static const uint64_t offsets[] = {
+         0, 10000019, 20000098, 30000201, 40000322, 50000461, 60000602, 70000771,
+@@ -74,7 +77,7 @@ static void metadata(FILE *f, uint32_t blocks, uint32_t nextn, bool rope_section
+     KV_U32("qwen4exp.attention.key_length", 256);
+     KV_U32("qwen4exp.attention.value_length", 256);
+     KV_U32("qwen4exp.rope.dimension_count", 64);
+-    if (rope_sections) {
++    if (layout != LAYOUT_BAD_ROPE_SECTIONS) {
+         const uint32_t sections[] = {11, 11, 10, 0};
+         key_u32_array(f, "qwen4exp.rope.dimension_sections", sections, 4);
+         (*n_kv)++;
+@@ -103,9 +106,33 @@ static void metadata(FILE *f, uint32_t blocks, uint32_t nextn, bool rope_section
+     KV_U32("qwen4exp.ple.conv_kernel", 4);
+     KV_U32("qwen4exp.ple.eos_token_id", 248044);
+     KV_U32("qwen4exp.embedding_length_per_layer_input", 128);
+-    key_u64_array(f, "qwen4exp.ple.layer_multipliers", multipliers, 3); (*n_kv)++;
+-    key_u64_array(f, "qwen4exp.ple.head_offsets", offsets, 16); (*n_kv)++;
+-    key_u64_array(f, "qwen4exp.ple.head_vocab_sizes", sizes, 16); (*n_kv)++;
++    if (layout == LAYOUT_BAD_PLE_MULTIPLIER) {
++        uint64_t altered[3];
++        memcpy(altered, multipliers, sizeof(altered));
++        altered[0] ^= 1u;
++        key_u64_array(f, "qwen4exp.ple.layer_multipliers", altered, 3);
++    } else {
++        key_u64_array(f, "qwen4exp.ple.layer_multipliers", multipliers, 3);
++    }
++    (*n_kv)++;
++    if (layout == LAYOUT_BAD_PLE_OFFSET) {
++        uint64_t altered[16];
++        memcpy(altered, offsets, sizeof(altered));
++        altered[1]++;
++        key_u64_array(f, "qwen4exp.ple.head_offsets", altered, 16);
++    } else {
++        key_u64_array(f, "qwen4exp.ple.head_offsets", offsets, 16);
++    }
++    (*n_kv)++;
++    if (layout == LAYOUT_BAD_PLE_VOCAB) {
++        uint64_t altered[16];
++        memcpy(altered, sizes, sizeof(altered));
++        altered[2]--;
++        key_u64_array(f, "qwen4exp.ple.head_vocab_sizes", altered, 16);
++    } else {
++        key_u64_array(f, "qwen4exp.ple.head_vocab_sizes", sizes, 16);
++    }
++    (*n_kv)++;
+ #undef KV_U32
+ }
+ 
+@@ -185,8 +212,7 @@ static void fixture_with_pre(const char *path, test_layout layout, const char *p
+     u32(f, 3);
+     u64(f, n_tensors);
+     u64(f, 0);
+-    metadata(f, layout == LAYOUT_MTP ? 41 : 40, layout == LAYOUT_MTP ? 1 : 0,
+-             layout != LAYOUT_BAD_ROPE_SECTIONS, &n_kv);
++    metadata(f, layout == LAYOUT_MTP ? 41 : 40, layout == LAYOUT_MTP ? 1 : 0, layout, &n_kv);
+     tokenizer_metadata(f, pre, &n_kv);
+ 
+     uint64_t offset = 0;
+@@ -546,7 +572,8 @@ int main(void) {
+ 
+     const test_layout bad[] = {
+         LAYOUT_DUPLICATE_QKV, LAYOUT_BAD_QKV, LAYOUT_BAD_VIEW_WIDTH,
+-        LAYOUT_BAD_ROPE_SECTIONS, LAYOUT_BAD_BETA, LAYOUT_BAD_HC
++        LAYOUT_BAD_ROPE_SECTIONS, LAYOUT_BAD_PLE_MULTIPLIER, LAYOUT_BAD_PLE_OFFSET,
++        LAYOUT_BAD_PLE_VOCAB, LAYOUT_BAD_BETA, LAYOUT_BAD_HC
+     };
+     for (size_t i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) {
+         fixture(path, bad[i]);

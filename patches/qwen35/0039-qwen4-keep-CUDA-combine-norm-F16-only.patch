@@ -1,0 +1,30 @@
+From 40448344afa2928bb9438a5a45bb73b770463c5e Mon Sep 17 00:00:00 2001
+From: Koudai Aono <koxudaxi@gmail.com>
+Date: Sat, 5 Dec 2026 08:48:54 +0900
+Subject: [PATCH 39/49] qwen4: keep CUDA combine norm F16 only
+
+Remove references to Metal-private device and BF16 predicate symbols from the CUDA combine-norm admission helper. Preserve historical CUDA F16 dispatch and reject BF16 as before.
+
+Upstream: not offered, fork only
+
+Retire-when: CUDA combine-norm admission compiles without Metal-private symbols upstream
+
+Carried-commits: none (authored here)
+---
+ ds4_qwen4_cuda.cuh | 3 +--
+ 1 file changed, 1 insertion(+), 2 deletions(-)
+
+diff --git a/ds4_qwen4_cuda.cuh b/ds4_qwen4_cuda.cuh
+index 55b33c90..28a0e772 100644
+--- a/ds4_qwen4_cuda.cuh
++++ b/ds4_qwen4_cuda.cuh
+@@ -2300,8 +2300,7 @@ extern "C" int ds4_gpu_qwen4_hc_combine_norm_enabled(void) {
+     return ds4_gpu_qwen4_decode_fusions_enabled();
+ }
+ extern "C" int ds4_gpu_qwen4_hc_combine_norm_allowed(uint32_t type) {
+-    return (type == 1u && ds4_gpu_qwen4_decode_fusions_enabled()) ||
+-           (type == 30u && ds4_gpu_device_name_contains("M4 Max") && ds4_gpu_qwen4_hc_combine_norm_enabled());
++    return type == 1u && ds4_gpu_qwen4_decode_fusions_enabled();
+ }
+ 
+ extern "C" int ds4_gpu_qwen4_hc_combine_norm_tensor(ds4_gpu_tensor *next, const ds4_gpu_tensor *blk,

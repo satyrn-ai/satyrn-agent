@@ -1,0 +1,284 @@
+From 4658ded6e472c1cca14abff0051752f847cae9b6 Mon Sep 17 00:00:00 2001
+From: Koudai Aono <koxudaxi@gmail.com>
+Date: Fri, 4 Dec 2026 16:09:55 +0900
+Subject: [PATCH 22/49] qwen4: support the tokenizer and chat template
+
+Read tokenizer.ggml.pre=qwen4 to enable whole-piece-first BPE lookup, compact thinking, high/xhigh/low/off effort text, and tool-role results. Preserve qwen35 and Flash Next merge and chat behavior.
+
+Covered direct whole-piece and fallback merges, Unicode, every think mode, compact assistant/tool-call history, tool-role results, stock graph types, and native frontend regressions. Reference prompts and token IDs are captured from the pinned llama.cpp Jinja implementation.
+
+Upstream: not offered, fork only
+Retire-when: upstream ds4 supports Qwen4 tokenizer and final chat template behavior
+Carried-commits: none (authored here)
+---
+ ds4.c                    |  57 ++++++++++++++++----
+ tests/test_qwen4_model.c | 111 ++++++++++++++++++++++++++++++++++++++-
+ 2 files changed, 157 insertions(+), 11 deletions(-)
+
+diff --git a/ds4.c b/ds4.c
+index 11b3c619..633b5085 100644
+--- a/ds4.c
++++ b/ds4.c
+@@ -44038,6 +44038,8 @@ struct ds4_vocab {
+     int endoftext_id;
+     str_i32_table token_to_id;
+     str_i32_table merge_rank;
++    bool ignore_merges;
++    bool compact_think;
+ };
+ 
+ /* Engine-side tensor-parallel state.  The transport context is owned by the
+@@ -44511,6 +44513,17 @@ static void bpe_emit_piece(const ds4_vocab *vocab, ds4_str raw_piece, token_vec
+     uint64_t encoded_len = 0;
+     char *encoded = byte_encode(raw_piece, &encoded_len);
+ 
++    /* Qwen4's tiktoken-style vocabulary first accepts an exact whole piece.
++     * Otherwise it falls back to the same BPE merges as qwen35. */
++    if (vocab->ignore_merges) {
++        int token = -1;
++        if (table_get(&vocab->token_to_id, encoded, encoded_len, &token)) {
++            token_vec_push(out, token);
++            free(encoded);
++            return;
++        }
++    }
++
+     int n_sym = 0;
+     int cap_sym = 32;
+     owned_str *sym = xcalloc((size_t)cap_sym, sizeof(sym[0]));
+@@ -45193,6 +45206,12 @@ static void vocab_load(ds4_vocab *vocab, const ds4_model *model) {
+         table_put(&vocab->token_to_id, vocab->token[i], i);
+     }
+ 
++    ds4_str pre = {0};
++    if (model_get_string(model, "tokenizer.ggml.pre", &pre)) {
++        vocab->ignore_merges = ds4_streq(pre, "qwen4");
++        vocab->compact_think = vocab->ignore_merges;
++    }
++
+     table_init(&vocab->merge_rank, merges.len);
+     c = cursor_at(model, merges.data_pos);
+     for (uint64_t i = 0; i < merges.len; i++) {
+@@ -45347,6 +45366,10 @@ static const char *DS4_QWEN4_REASONING_XHIGH =
+ static const char *DS4_QWEN4_REASONING_LOW =
+     "Reasoning effort is set to low. Keep your thinking brief and focused, "
+     "moving directly to the conclusion without unnecessary elaboration.";
++static const char *DS4_QWEN4_35B_REASONING_XHIGH = "Reasoning effort is set to xhigh.";
++static const char *DS4_QWEN4_35B_REASONING_HIGH = "Reasoning effort is set to high.";
++static const char *DS4_QWEN4_35B_REASONING_LOW = "Reasoning effort is set to low.";
++static const char *DS4_QWEN4_35B_REASONING_OFF = "Reasoning effort is set to off.";
+ 
+ static void qwen4_chat_open(const ds4_vocab *vocab, const char *role, token_vec *out) {
+     token_vec_push(out, vocab->im_start_id);
+@@ -45362,7 +45385,9 @@ static void qwen4_chat_close(const ds4_vocab *vocab, token_vec *out) {
+ static void qwen4_chat_assistant_prefix(const ds4_vocab *vocab, ds4_think_mode think_mode, token_vec *out) {
+     qwen4_chat_open(vocab, "assistant", out);
+     token_vec_push(out, vocab->think_start_id);
+-    if (ds4_think_mode_enabled(think_mode)) {
++    if (vocab->compact_think) {
++        if (!ds4_think_mode_enabled(think_mode)) token_vec_push(out, vocab->think_end_id);
++    } else if (ds4_think_mode_enabled(think_mode)) {
+         bpe_tokenize_text(vocab, "\n", out);
+     } else {
+         bpe_tokenize_text(vocab, "\n\n", out);
+@@ -45589,15 +45614,18 @@ void ds4_chat_append_message(ds4_engine *e, ds4_tokens *tokens, const char *role
+ 
+     if (ds4_model_is_qwen4()) {
+         if (!strcmp(role, "tool") || !strcmp(role, "function")) {
+-            /* The template's <tool_response> and </tool_response> are the
+-             * vocabulary's own special tokens, as the model saw them in
+-             * training; rendering them as plain BPE pieces showed the model
+-             * text it never learned as a tool result. The result itself stays
+-             * untrusted text that cannot spell a control token. */
+-            qwen4_chat_open(vocab, "user", tokens);
+-            tokenize_rendered_chat_vocab(vocab, "<tool_response>\n", tokens);
+-            bpe_tokenize_tool_response_text(vocab, content, tokens);
+-            tokenize_rendered_chat_vocab(vocab, "\n</tool_response>", tokens);
++            if (vocab->compact_think) {
++                /* Qwen4 uses a tool role and no tool_response wrapper. Plain
++                 * BPE keeps result text from becoming a control token. */
++                qwen4_chat_open(vocab, "tool", tokens);
++                bpe_tokenize_text(vocab, content, tokens);
++            } else {
++                /* The older template wraps results in a user turn. */
++                qwen4_chat_open(vocab, "user", tokens);
++                tokenize_rendered_chat_vocab(vocab, "<tool_response>\n", tokens);
++                bpe_tokenize_tool_response_text(vocab, content, tokens);
++                tokenize_rendered_chat_vocab(vocab, "\n</tool_response>", tokens);
++            }
+         } else {
+             const char *name = (!strcmp(role, "system") || !strcmp(role, "developer")) ? "system" :
+                                !strcmp(role, "assistant") ? "assistant" : "user";
+@@ -75423,6 +75451,15 @@ void ds4_engine_sampling_defaults(ds4_engine *e, float *temperature,
+  * Templates without a reasoning effort (Qwen3.5/3.6) never add one. */
+ const char *ds4_qwen4_reasoning_effort_text(ds4_think_mode mode) {
+     if (!g_ds4_qwen_reasoning_effort) return NULL;
++    if (DS4_MODEL_VARIANT == DS4_VARIANT_QWEN4_35B) {
++        switch (mode) {
++        case DS4_THINK_MAX: return DS4_QWEN4_35B_REASONING_XHIGH;
++        case DS4_THINK_HIGH:
++        case DS4_THINK_MEDIUM: return DS4_QWEN4_35B_REASONING_HIGH;
++        case DS4_THINK_LOW: return DS4_QWEN4_35B_REASONING_LOW;
++        case DS4_THINK_NONE: return DS4_QWEN4_35B_REASONING_OFF;
++        }
++    }
+     switch (mode) {
+     case DS4_THINK_HIGH:
+     case DS4_THINK_MAX:  return DS4_QWEN4_REASONING_XHIGH;
+diff --git a/tests/test_qwen4_model.c b/tests/test_qwen4_model.c
+index 25df5a10..580462ff 100644
+--- a/tests/test_qwen4_model.c
++++ b/tests/test_qwen4_model.c
+@@ -94,6 +94,30 @@ static void metadata(FILE *f, uint32_t blocks, uint32_t nextn, uint64_t *n_kv) {
+ #undef KV_U32
+ }
+ 
++static void key_string_array(FILE *f, const char *key, const char *const *values, uint64_t count) {
++    str(f, key);
++    u32(f, 9);
++    u32(f, 8);
++    u64(f, count);
++    for (uint64_t i = 0; i < count; i++) str(f, values[i]);
++}
++
++static void tokenizer_metadata(FILE *f, const char *pre, uint64_t *n_kv) {
++    static const char *const tokens[] = {
++        "<|im_start|>", "<|im_end|>", "<think>", "</think>", "<tool_call>", "</tool_call>",
++        "<|endoftext|>", "<tool_response>", "</tool_response>", "hello", "he", "llo", "Ġworld",
++        "ĠcafÃ©", "Ġcaf", "Ã©", "Reasoning", "l", "o", "Ġeffort", "Ġis", "Ġset", "Ġto",
++        "Ġhigh", "Ġxhigh", "Ġlow", "Ġoff", "system", "user", "assistant", "tool", "Ċ", "ĊĊ",
++        "Explain", "abc", "<function=read_file>", "<parameter=path>", "</parameter>", "</function>",
++        "a.txt", "We", "Ġneed", "Ġmore", "Ġtime", ".", "<", "function", "=", "x", ">",
++        "parameter", "y", "</", "a", ".txt"
++    };
++    static const char *const merges[] = {"h e", "Ġ caf"};
++    key_string(f, "tokenizer.ggml.pre", pre); (*n_kv)++;
++    key_string_array(f, "tokenizer.ggml.tokens", tokens, sizeof(tokens) / sizeof(tokens[0])); (*n_kv)++;
++    key_string_array(f, "tokenizer.ggml.merges", merges, 2); (*n_kv)++;
++}
++
+ static uint64_t test_bytes(uint32_t type, uint64_t d0, uint64_t d1) {
+     if (type == DS4_TENSOR_BF16 || type == DS4_TENSOR_F16) return d0 * d1 * 2u;
+     if (type == DS4_TENSOR_Q6_K) return d0 * d1 / 256u * 210u;
+@@ -135,7 +159,7 @@ static void make_tensors(test_tensor *tensors, uint64_t *count, test_layout layo
+     add_tensor(tensors, count, "blk.0.hc_ffn_down_inject.weight", 8192, 260, DS4_TENSOR_BF16);
+ }
+ 
+-static void fixture(const char *path, test_layout layout) {
++static void fixture_with_pre(const char *path, test_layout layout, const char *pre) {
+     test_tensor tensors[MAX_TENSORS] = {0};
+     uint64_t n_tensors = 0, n_kv = 0;
+     make_tensors(tensors, &n_tensors, layout);
+@@ -146,6 +170,7 @@ static void fixture(const char *path, test_layout layout) {
+     u64(f, n_tensors);
+     u64(f, 0);
+     metadata(f, layout == LAYOUT_MTP ? 41 : 40, layout == LAYOUT_MTP ? 1 : 0, &n_kv);
++    tokenizer_metadata(f, pre, &n_kv);
+ 
+     uint64_t offset = 0;
+     for (uint64_t i = 0; i < n_tensors; i++) {
+@@ -168,6 +193,10 @@ static void fixture(const char *path, test_layout layout) {
+     assert(!fclose(f));
+ }
+ 
++static void fixture(const char *path, test_layout layout) {
++    fixture_with_pre(path, layout, "qwen4");
++}
++
+ static void expect_tensor(ds4_model *m, const char *name, uint32_t type,
+                           uint64_t d0, uint64_t d1, uint64_t abs_offset) {
+     const ds4_tensor *t = model_find_tensor(m, name);
+@@ -213,6 +242,84 @@ static void expect_open_fails(const char *path) {
+     assert(WIFEXITED(status) && WEXITSTATUS(status) != 0);
+ }
+ 
++static void expect_ids(const token_vec *out, const int *ids, size_t count) {
++    if ((size_t)out->len != count) {
++        fprintf(stderr, "token count got %d expected %zu; actual:", out->len, count);
++        for (int i = 0; i < out->len; i++) fprintf(stderr, " %d", out->v[i]);
++        fputc('\n', stderr);
++    }
++    assert((size_t)out->len == count);
++    for (size_t i = 0; i < count; i++) {
++        if (out->v[i] != ids[i]) {
++            fprintf(stderr, "token mismatch at %zu got %d expected %d; actual:", i, out->v[i], ids[i]);
++            for (int j = 0; j < out->len; j++) fprintf(stderr, " %d", out->v[j]);
++            fputc('\n', stderr);
++        }
++        assert(out->v[i] == ids[i]);
++    }
++}
++
++static void load_tokenizer(const char *path, const char *pre, ds4_model *m, ds4_vocab *v) {
++    fixture_with_pre(path, LAYOUT_MTP, pre);
++    model_open(m, path, false, false);
++    vocab_load(v, m);
++}
++
++static void check_tokenizer_and_chat(const char *path) {
++    ds4_model m;
++    ds4_vocab v;
++    load_tokenizer(path, "qwen4", &m, &v);
++    g_ds4_shape = DS4_SHAPE_QWEN4_35B;
++    token_vec out = {0};
++    bpe_tokenize_text(&v, "hello", &out);
++    const int hello[] = {9};
++    expect_ids(&out, hello, 1);
++    token_vec_free(&out);
++    bpe_tokenize_text(&v, " café", &out);
++    const int cafe[] = {13};
++    expect_ids(&out, cafe, 1);
++    token_vec_free(&out);
++
++    ds4_engine e = {0};
++    e.vocab = v;
++    const struct { ds4_think_mode mode; int effort; bool close; } modes[] = {
++        {DS4_THINK_MAX, 24, false}, {DS4_THINK_HIGH, 23, false},
++        {DS4_THINK_MEDIUM, 23, false}, {DS4_THINK_LOW, 25, false}, {DS4_THINK_NONE, 26, true},
++    };
++    for (size_t i = 0; i < sizeof(modes) / sizeof(modes[0]); i++) {
++        ds4_encode_chat_prompt(&e, NULL, "Explain", modes[i].mode, &out);
++        const int expected[] = {0,27,31,16,19,20,21,22,modes[i].effort,44,1,31,0,28,31,33,1,31,0,29,31,2,3};
++        expect_ids(&out, expected, modes[i].close ? 23 : 22);
++        token_vec_free(&out);
++    }
++
++    ds4_chat_append_message(&e, &out, "assistant", "<think>We need more time.</think><tool_call>abc</tool_call>");
++    const int history[] = {0,29,31,2,40,41,42,43,44,3,4,34,5,1,31};
++    expect_ids(&out, history, sizeof(history) / sizeof(history[0]));
++    token_vec_free(&out);
++    ds4_chat_append_message(&e, &out, "tool", "abc");
++    const int result[] = {0,30,31,34,1,31};
++    expect_ids(&out, result, sizeof(result) / sizeof(result[0]));
++    token_vec_free(&out);
++    vocab_free(&v);
++    model_close(&m);
++
++    load_tokenizer(path, "qwen35", &m, &v);
++    g_ds4_shape = DS4_SHAPE_QWEN4_EXP;
++    bpe_tokenize_text(&v, "hello", &out);
++    const int old_hello[] = {10,17,17,18};
++    expect_ids(&out, old_hello, sizeof(old_hello) / sizeof(old_hello[0]));
++    token_vec_free(&out);
++    e.vocab = v;
++    ds4_encode_chat_prompt(&e, NULL, "Explain", DS4_THINK_NONE, &out);
++    const int old_suffix[] = {2,31,31,3,31,31};
++    assert(out.len >= 6);
++    for (size_t i = 0; i < 6; i++) assert(out.v[out.len - 6 + i] == old_suffix[i]);
++    token_vec_free(&out);
++    vocab_free(&v);
++    model_close(&m);
++}
++
+ static void stock_tensor(ds4_tensor *t, uint32_t type, uint64_t d0, uint64_t d1) {
+     memset(t, 0, sizeof(*t));
+     t->type = type;
+@@ -340,6 +447,8 @@ int main(void) {
+         expect_open_fails(path);
+     }
+ 
++    unlink(path);
++    check_tokenizer_and_chat(path);
+     unlink(path);
+     check_stock_graph_types();
+     puts("Qwen4 model profiles, stock tensor views, and graph types OK");
