@@ -79,22 +79,22 @@ CUDA-only, so the Metal gate does not apply to them. The gate for those five was
 Qwen3.8-27B-Q4_K_M.gguf bash tests/ds4_e2e_test.sh` on an Apple M4 Max: the
 CUDA additions left the Metal paths working, which is what adoption required.
 
-`ds4-check --model qwen35` applies all 52 patches onto a pristine clone of the
+`ds4-check --model qwen35` applies all 53 patches onto a pristine clone of the
 pin, and the reconstructed tree matches `.ds4/tree` byte for byte in every file
 the series touches.
 
-Every one of the 52 carries `Upstream:`, `Retire-when:` and
+Every one of the 53 carries `Upstream:`, `Retire-when:` and
 `Carried-commits:`. `0014`-`0018` shipped without them and were reworded in the
 scratch tree and re-exported, not edited in their generated files.
 
 ### 2.2 Stock Qwen4-35B on Metal
 
-`qwen35/0019`-`0052` add the stock 35B model, quantized n-grams, stock Metal
+`qwen35/0019`-`0053` add the stock 35B model, quantized n-grams, stock Metal
 quantizations, chat behavior, residency/profile hardening, Q6_K tiled MoE,
 BF16 dense prefill tiles, PLE hash validation, opt-in BF16 decode
 combine-norm, tool-result delimiters and legacy escaping, backend-specific
 fusion tests, preserved F16 combine-norm defaults, and the M4 Max Q6_K, BF16
-HC-down, and BF16 HC-up decode kernels plus opt-in Q4_K mid/down word kernels:
+HC-down, BF16 HC-up, Q4_K mid, and Q4_K down decode kernels:
 
 | File | Patch | Carried commits | Upstream | Metal gate |
 | --- | --- | --- | --- | --- |
@@ -132,6 +132,7 @@ HC-down, and BF16 HC-up decode kernels plus opt-in Q4_K mid/down word kernels:
 | `qwen35/0050` | add Q4_K mid prefetch kernel | none, authored here | not offered, fork only | pass, M4 Max |
 | `qwen35/0051` | simplify Q4_K mid to one row | none, authored here | not offered, fork only | pass, M4 Max |
 | `qwen35/0052` | add Q4_K down word kernel | none, authored here | not offered, fork only | pass, M4 Max |
+| `qwen35/0053` | enable Q4_K mid and down on M4 Max | none, authored here | not offered, fork only | pass, M4 Max |
 
 The Qwen4 gate includes the reconstructed native suites, live stock-GGUF
 inference and tool calls, fixed-position logit comparisons, and three-run

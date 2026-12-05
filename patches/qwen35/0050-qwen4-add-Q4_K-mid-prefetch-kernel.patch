@@ -1,7 +1,7 @@
 From 07a5024bf576dffe235606d5b79470ca90030208 Mon Sep 17 00:00:00 2001
 From: Koudai Aono <koxudaxi@gmail.com>
 Date: Sat, 5 Dec 2026 20:32:07 +0900
-Subject: [PATCH 50/52] qwen4: add Q4_K mid prefetch kernel
+Subject: [PATCH 50/53] qwen4: add Q4_K mid prefetch kernel
 
 Add a stock-shape Q4_K gate/up mid kernel with grouped-style word loads and two-block lookahead, preserving generic bits, shared Q4_K/Q8_0 behavior, and invalid-expert zeroing across NSG variants.
 

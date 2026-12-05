@@ -1,0 +1,65 @@
+From 2db75303fa82041fa807e9a8174d399fb5462830 Mon Sep 17 00:00:00 2001
+From: Koudai Aono <koxudaxi@gmail.com>
+Date: Sat, 5 Dec 2026 22:43:50 +0900
+Subject: [PATCH 53/53] qwen4: enable Q4_K mid and down on M4 Max
+
+Enable the exact Q4_K mid word-load and Q4_K down word-load kernels together on M4 Max after the combined ABBA gates pass at both contexts. Preserve explicit rollback and all shared paths.
+
+Upstream: not offered, fork only
+
+Retire-when: exact Q4_K mid/down word-load defaults are upstream
+
+Carried-commits: none (authored here)
+---
+ ds4_metal.m                | 4 ++--
+ tests/test_qwen4_kernels.c | 8 ++++----
+ 2 files changed, 6 insertions(+), 6 deletions(-)
+
+diff --git a/ds4_metal.m b/ds4_metal.m
+index ca55ddb2..51b50731 100644
+--- a/ds4_metal.m
++++ b/ds4_metal.m
+@@ -50216,7 +50216,7 @@ int ds4_gpu_qwen4_moe_mid_q4k_pf_enabled(uint32_t weight_type, uint32_t in_dim,
+                                         uint32_t out_rows, uint32_t n_tokens) {
+     if (weight_type != 12u || in_dim != 2048u || out_rows != 512u || n_tokens > 3u) return 0;
+     const int override = ds4_gpu_env_bool("DS4_QWEN4_Q4K_MID_PF");
+-    return override >= 0 ? override != 0 : 0;
++    return override >= 0 ? override != 0 : ds4_gpu_device_is_m4_max();
+ }
+ 
+ int ds4_gpu_qwen4_moe_mid_tensor(
+@@ -50294,7 +50294,7 @@ int ds4_gpu_qwen4_moe_down_q4k_enabled(uint32_t weight_type, uint32_t in_dim,
+                                        uint32_t out_dim, uint32_t n_tokens) {
+     if (weight_type != 12u || in_dim != 512u || out_dim != 2048u || n_tokens > 3u) return 0;
+     const int override = ds4_gpu_env_bool("DS4_QWEN4_Q4K_DOWN");
+-    return override >= 0 ? override != 0 : 0;
++    return override >= 0 ? override != 0 : ds4_gpu_device_is_m4_max();
+ }
+ 
+ int ds4_gpu_qwen4_moe_down_tensor(
+diff --git a/tests/test_qwen4_kernels.c b/tests/test_qwen4_kernels.c
+index d2c2a320..56a09334 100644
+--- a/tests/test_qwen4_kernels.c
++++ b/tests/test_qwen4_kernels.c
+@@ -2939,8 +2939,8 @@ static void test_moe_mid_q4k_pf(arena_t *a, uint32_t T, uint32_t shared_type) {
+     require_ok(ds4_gpu_tensor_write(gsel, 0, sel, (uint64_t)T * slots * sizeof(int32_t)),
+                "Q4_K mid PF selected upload");
+     unsetenv("DS4_QWEN4_Q4K_MID_PF");
+-    require_ok(!ds4_gpu_qwen4_moe_mid_q4k_pf_enabled(12u, E, F, T),
+-               "Q4_K mid PF initial default off");
++    require_ok(ds4_gpu_qwen4_moe_mid_q4k_pf_enabled(12u, E, F, T) == ds4_gpu_device_is_m4_max(),
++               "Q4_K mid PF default follows M4 Max device");
+     const uint32_t nsgs[] = {1u, 2u, 4u, 8u};
+     for (uint32_t ni = 0; ni < 4u; ni++) {
+         char text[8];
+@@ -3030,8 +3030,8 @@ static void test_moe_down_q4k_word(arena_t *a, uint32_t T, uint32_t shared_type)
+     require_ok(ds4_gpu_tensor_write(gsel, 0, sel, (uint64_t)T * slots * sizeof(int32_t)),
+                "Q4_K down word selected upload");
+     unsetenv("DS4_QWEN4_Q4K_DOWN");
+-    require_ok(!ds4_gpu_qwen4_moe_down_q4k_enabled(12u, F, E, T),
+-               "Q4_K down word initial default off");
++    require_ok(ds4_gpu_qwen4_moe_down_q4k_enabled(12u, F, E, T) == ds4_gpu_device_is_m4_max(),
++               "Q4_K down word default follows M4 Max device");
+     for (uint32_t mode = 0; mode < 3u; mode++) {
+         setenv("DS4_QWEN4_Q4K_DOWN", mode ? "1" : "0", 1);
+         if (mode == 2u) setenv("DS4_QWEN4_MOE_MV_SPECIALIZE", "1", 1);
