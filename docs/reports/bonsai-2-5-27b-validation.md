@@ -917,3 +917,91 @@ Task 7 Metal (implementation, defaults, live gates), Satyrn/Metal adoption and
 full Task 12 remain pending. CUDA Task 11 is adopted for the scoped gates above;
 the retained HIGH-thinking serial tool diagnostic and residency limitations are
 recorded rather than hidden. Task 7 is not marked complete.
+
+## Issue 56 PTQ1_0 CUDA performance
+
+Status: **performance gate passed on the pinned RTX 3090 corpus.** This is a
+separate optimization result; it does not complete the blocked reference matrix
+or any Metal gate above.
+
+### Implementation and identity
+
+The branch starts at `873b10f49cb0d7950eb4e9cdc78263025b1b8ed4` and ends at
+`7ba89b04687f7b0645f70ac8359ecbcb0d510f7c`; the reconstructed native head is
+`39c211ae83f56548f5fc35b2acc2d3264d7c3d30`. It adds Q8_1/DP4A MMVQ and tiled
+MMQ PTQ1_0 products, then replaces generic narrow decode with a dedicated
+planar-transposed activation layout and kernel. The final block dot uses an
+explicit non-FFMA multiply/add because contraction changed the pinned
+`native-tool` near-tie even though the integer products were equal. The scalar
+implementation remains available through `DS4_CUDA_MMQ=0`.
+
+| Field | Value |
+| --- | --- |
+| GPU | NVIDIA GeForce RTX 3090, `sm_86` |
+| Compiler | CUDA 12.9.86, GCC 16.2.0, `nvcc --use_fast_math -arch=sm_86` |
+| Model SHA-256 | `e0fc5f3d47b9c926d52677d303b19df356a2376614b3e1cb9973865fc04ca431` |
+| Model input | `/tmp/PTQ-copy.gguf` |
+| Reference | `tests/e2e/bonsai25/reference.json` |
+| Generation | context 4096, `temperature=0`, `seed=1`, 24 tokens per prompt |
+| MTP configuration | off, and on with three drafts and `p_min=0` |
+
+### Correctness and portable gates
+
+Both final live configurations passed all five prompts with zero token
+mismatches and no truncated generations. The three-draft run exercised 114
+verification calls, 434 verification rows and at most four rows per call. Its
+worst deltas were `0.079053` absolute and `0.057912` relative, within the pinned
+`PTQ1_0` tolerances. The native Bonsai CUDA suite passed in both the optimized
+configuration and with `DS4_CUDA_MMQ=0`, using the appropriate independent Q8
+and original FP32 oracles.
+
+The complete static gate, `bash tests/ds4_tools_test.sh` (`50 passed`), and the
+model-free suite (`493 passed`, 100% branch coverage) also passed. Raw native,
+live and portable logs are under
+`.superpowers/sdd/2026-12-05-bonsai-25-cuda-performance/` in the implementation
+worktree; these local artifacts are not committed build output.
+
+### Final benchmark
+
+Each configuration ran one warmup followed by five fresh full-model measured
+executions. Rates are total prompt tokens divided by total prefill time and
+total generated tokens divided by total decode time for each execution. The
+table reports median and inclusive range over the five measured executions;
+there were no prompt-cache hits or failed prompts.
+
+| MTP | Prefill tok/s, median (range) | Decode tok/s, median (range) |
+| --- | ---: | ---: |
+| off | 865.70 (841.11-867.82) | 61.08 (61.02-61.19) |
+| on, three drafts | 633.06 (625.84-634.59) | 98.70 (98.55-99.38) |
+
+For the three-draft configuration, mean ± sample standard deviation was
+`631.17 ± 3.69` prefill tok/s and `98.92 ± 0.40` decode tok/s. Issue 56's
+proposed minima are `244.54` and `88.36` tok/s respectively. **Every measured
+three-draft pass exceeded both minima**, not just the median. The earlier
+single-pass baseline was `31.46` prefill and `16.63` decode tok/s, so the final
+medians are about `20.13×` and `5.93×` that baseline. The baseline is retained
+only as a comparison point, not presented as a repeated measurement.
+
+The benchmark loop was:
+
+```bash
+tools/ds4-cuda.sh make -C .ds4/tree CUDA_ARCH=sm_86 tests/test_bonsai25_live
+for mode in off on; do
+  for pass in 0 1 2 3 4 5; do  # pass 0 is warmup
+    tools/ds4-cuda.sh env \
+      BONSAI25_BACKEND=cuda \
+      BONSAI25_DEVICE_NAME='NVIDIA GeForce RTX 3090' \
+      BONSAI25_MTP_MODE=$mode BONSAI25_MTP_DRAFT_TOKENS=3 BONSAI25_MTP_P_MIN=0 \
+      BONSAI25_MODEL=/tmp/PTQ-copy.gguf \
+      BONSAI25_REFERENCE="$PWD/tests/e2e/bonsai25/reference.json" \
+      .ds4/tree/tests/test_bonsai25_live \
+      > ".superpowers/sdd/2026-12-05-bonsai-25-cuda-performance/bench-final-$mode-$pass.jsonl" \
+      2> ".superpowers/sdd/2026-12-05-bonsai-25-cuda-performance/bench-final-$mode-$pass.log"
+  done
+done
+```
+
+The scope is one GPU architecture, one pinned model and five 24-token prompts.
+It proves the issue's acceptance gate on that corpus, not parity or throughput
+on other CUDA architectures, ROCm, Metal, longer generations, or arbitrary
+prompts. No Qwen DFlash or server-level performance claim is added.
