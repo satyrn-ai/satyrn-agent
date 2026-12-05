@@ -1,7 +1,7 @@
 From 340d4394d244fb3749e4f0bfe05d0b45f69d3ae0 Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Roch=C3=A9=20Compaan?= <roche@upfrontsoftware.co.za>
 Date: Sat, 5 Dec 2026 23:34:47 +0200
-Subject: [PATCH 29/29] perf(ds4): route Bonsai PTQ1 through MMVQ and MMQ
+Subject: [PATCH 29/30] perf(ds4): route Bonsai PTQ1 through MMVQ and MMQ
 
 ---
  cuda/mmq/common.cuh        |   7 ++
