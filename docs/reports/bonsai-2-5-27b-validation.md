@@ -1253,3 +1253,106 @@ The same review verified that the current report no longer treats the
 reference-only `consumer-cuda-profile` blocker as a contradiction with native
 CUDA consumer acceptance. The Qwen Metal regression and this CUDA gate decision
 are separate open items.
+
+## 26. Bonsai Metal prefill tiling
+
+Status: **passing, measured on the M6; Studio comparison blocked on the model.**
+
+The dense Q2_0/PQ2_0 Metal path reached only a batched GEMV: four output rows
+and eight token columns per threadgroup, eight scalar FP32 accumulators, no
+simdgroup matrix operation. The dense-mm branch in `qwen4_gemv_rows` admits
+F32/F16 only and the Q8 branch admits Q8_0, so Q2_0/PQ2_0 fell through the
+terminal type switch. The host already batched prefill into one
+`qwen4_graph_forward_tokens` call per 2048-token chunk; the kernel, not the
+host, was the per-token bottleneck.
+
+Patch 0031 adds Q2_0 group-64 and PQ2_0 group-128 block dequantizers and
+instantiates the generic `kernel_mul_mm` template for both, with all-float
+operands so no fp16 rounding is introduced where the scalar kernel had none.
+Prefill batches larger than eight tokens route to the tiled kernels; decode
+and two/three-row verification keep the existing kernel. The tiled entries
+refuse `n_tokens <= 8`, which is what makes the routing seam testable from the
+GPU-only test surface. No CUDA source and no recorded reference value changed.
+
+### Measured throughput
+
+Identical script, fresh process, `ctx=8192`, 122-token prompt, eight output
+tokens, PQ2_0 artifact on the M6 Mac mini with 16 GiB:
+
+| Run | Load (s) | TTFT (s) | Round (s) | Prefill tok/s | Decode tok/s |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Before | 0.413 | 113.908 | 116.141 | 1.071 | 3.584 |
+| After | 2.371 | 2.632 | 4.871 | 46.360 | 3.572 |
+
+Prefill improved by about 43x. Decode is unchanged by design: `n_tok <= 8`
+still uses the scalar kernel. An isolated 512-token by 5120-by-5120 product on
+the same host measured 0.008 s tiled against 0.356 s for the previous batched
+GEMV after warmup.
+
+The end-to-end agent command (`satyrn-agent --non-interactive --prompt ...`)
+now finishes in 40.99 s instead of exceeding fifteen minutes, because the
+harness's several-thousand-token system prompt is the dominant cost. It still
+ends with `model response ended with max_tokens` at the requested 64 output
+tokens, which is the expected terminal reason for that cap, not a failure.
+
+### Gates after the change
+
+- `tests/test_bonsai25_metal`: pass, including the new tiled oracle cases at
+  T = 9/31/32/33 and K = 128/5120/17408 for both packings, plus refusal cases
+  for null buffers, zero shapes, short buffers, overflowing offset/shape,
+  group-64 PQ2_0 misuse, and `T <= 8`.
+- `tests/test_bonsai25_mtp_metal`: all checks pass, including the RF3 snapshot
+  round-trip, the eight open-verify refusals, and off/on reactivation.
+- Pinned live harness at `ctx=4096`: 5/5 prompts pass, zero token mismatches,
+  worst deltas 0.003116 absolute and 0.004030 relative, inside the recorded
+  0.12/0.066 tolerance. Prefill per prompt is now 0.87/1.24/0.83/4.01/1.23 s.
+- Satyrn Bonsai live acceptance at `ctx=8192`: 6 passed in 173.26 s.
+- `tools/ds4-export.sh` regenerated the series as 31 patches and
+  `tools/ds4-sync.sh --model qwen35` reconstructed an identical tree.
+
+These are informational throughput numbers on a shared host, not a performance
+gate. The Mac Studio comparison is blocked because the Bonsai artifact is not
+present there yet.
+
+## 27. Bonsai Metal decode coefficients
+
+Status: **passing on the M6; decode improved but still behind llama.cpp.**
+
+The scalar Bonsai decode kernel multiplied each decoded weight into eight
+independent accumulators, re-reading activations per row and per token. Patch
+0033 replaces that with the base-4 coefficient collapse used by the pinned
+PrismML llama.cpp PQ2_0 decode: each 16-activation group becomes one group sum
+plus sixteen coefficients once, and each weight row is then a sign-weighted sum
+of those coefficients. The arithmetic identity is unchanged and activations
+stay fp32; no fp16 rounding is introduced.
+
+`DS4_BONSAI25_COEFF_OFF=1` restores the scalar kernel for A/B comparison.
+Prefill routing from patch 0031 is untouched.
+
+### Measured decode throughput
+
+Same M6 Mac mini, 16 GiB, `ctx=8192`, 128 generated tokens, fresh processes:
+
+| Variant | Run 1 | Run 2 | Mean |
+| --- | ---: | ---: | ---: |
+| Coefficient (new default) | 5.8526 | 5.8244 | 5.839 tok/s |
+| Scalar (`DS4_BONSAI25_COEFF_OFF=1`) | 2.7018 | 2.7030 | 2.702 tok/s |
+| llama.cpp PQ2_0, same host and artifact | — | — | 16.38 tok/s |
+
+The coefficient kernel is about 2.16x the scalar kernel on this host. It does
+not reach llama.cpp's 16.38 tok/s, so no claim of parity or superiority is
+made. A prefill/decode timing run with `max_tokens=8` still shows the tiled
+prefill at about 46.3 tok/s.
+
+### Gates after the change
+
+- `tests/test_bonsai25_metal`: pass, including the pre-existing fault-injection
+  cases and the tiled prefill oracle.
+- `tests/test_bonsai25_mtp_metal`: all checks pass.
+- Pinned live harness: 5/5 prompts pass, zero token mismatches, worst deltas
+  0.003122 absolute and 0.004025 relative.
+- Satyrn Bonsai live acceptance at `ctx=8192`: 6 passed in 117.54 s.
+- `ds4-export.sh` regenerated 33 patches and `ds4-sync.sh` reconstructed an
+  identical tree.
+
+These remain informational throughput numbers, not a performance gate.

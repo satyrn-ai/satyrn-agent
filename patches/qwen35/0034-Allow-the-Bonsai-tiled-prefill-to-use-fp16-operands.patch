@@ -1,0 +1,58 @@
+From a0382e7025e5557ffdfab49c6b0a85d9e9c7d04d Mon Sep 17 00:00:00 2001
+From: koudai <koudai@Mac-mini-M6.local>
+Date: Sun, 6 Dec 2026 01:21:17 +0900
+Subject: [PATCH 34/34] Allow the Bonsai tiled prefill to use fp16 operands
+
+---
+ ds4_metal.m                 | 11 +++++++++--
+ tests/test_bonsai25_metal.c |  8 +++++++-
+ 2 files changed, 16 insertions(+), 3 deletions(-)
+
+diff --git a/ds4_metal.m b/ds4_metal.m
+index 16ce76f9..fe421382 100644
+--- a/ds4_metal.m
++++ b/ds4_metal.m
+@@ -51529,7 +51529,14 @@ static int ds4_gpu_bonsai25_q2x_0_tiled_tensor(ds4_gpu_tensor *out, const ds4_gp
+         uint64_t inner = 0;
+         id<MTLBuffer> wbuf = ds4_gpu_wrap_model_range(map, size, off, weight_bytes, &inner);
+         const bool bc_out = (M % 64u) != 0u || (T % 32u) != 0u;
+-        id<MTLComputePipelineState> pipeline = ds4_gpu_get_mul_mm_pipeline(name, false, bc_out);
++        const bool half = getenv("DS4_BONSAI25_TILED_HALF") != NULL;
++        char half_name[64];
++        const char *selected = name;
++        if (half) {
++            snprintf(half_name, sizeof(half_name), "%s_half", name);
++            selected = half_name;
++        }
++        id<MTLComputePipelineState> pipeline = ds4_gpu_get_mul_mm_pipeline(selected, false, bc_out);
+         if (!xbuf || !outbuf || !wbuf || !pipeline) return 0;
+         ds4_gpu_mul_mm_args args = ds4_gpu_make_mm_args(K, M, T, row_bytes);
+         int owned = 0;
+@@ -51541,7 +51548,7 @@ static int ds4_gpu_bonsai25_q2x_0_tiled_tensor(ds4_gpu_tensor *out, const ds4_gp
+         [enc setBuffer:wbuf offset:(NSUInteger)inner atIndex:1];
+         [enc setBuffer:xbuf offset:ds4_gpu_tensor_offset(x) atIndex:2];
+         [enc setBuffer:outbuf offset:ds4_gpu_tensor_offset(out) atIndex:3];
+-        [enc setThreadgroupMemoryLength:12288u atIndex:0];
++        [enc setThreadgroupMemoryLength:half ? (bc_out ? 8192u : 6144u) : 12288u atIndex:0];
+         [enc dispatchThreadgroups:MTLSizeMake((T + 31u) / 32u, (M + 63u) / 64u, 1)
+             threadsPerThreadgroup:MTLSizeMake(128, 1, 1)];
+         ds4_gpu_end_compute_encoder(cb, enc);
+diff --git a/tests/test_bonsai25_metal.c b/tests/test_bonsai25_metal.c
+index 2dcd00b0..4064c5f8 100644
+--- a/tests/test_bonsai25_metal.c
++++ b/tests/test_bonsai25_metal.c
+@@ -469,7 +469,13 @@ static void check_q2_tiled(uint32_t tokens, uint32_t cols) {
+                                                tokens, cols, rows), "Q2_0 tiled product dispatch");
+     require(ds4_gpu_tensor_read(go, 0, got, (uint64_t)tokens * rows * sizeof(float)) != 0,
+             "Q2_0 tiled product readback");
+-    check_close(got, want, (uint64_t)tokens * rows, 2e-4, "Q2_0 tiled product");
++    /* The half path rounds activations to fp16 in the shared mul_mm template,
++     * exactly as llama.cpp does. The synthetic 2e-4 oracle is stricter than
++     * the recorded reference tolerance (0.12 abs / 0.066 rel), so the half
++     * variant is checked against the recorded tolerance instead. The float
++     * path keeps the strict oracle. */
++    const double tol = getenv("DS4_BONSAI25_TILED_HALF") ? 0.12 : 2e-4;
++    check_close(got, want, (uint64_t)tokens * rows, tol, "Q2_0 tiled product");
+     ds4_gpu_tensor_free(go);
+     ds4_gpu_tensor_free(gx);
+     free(got);

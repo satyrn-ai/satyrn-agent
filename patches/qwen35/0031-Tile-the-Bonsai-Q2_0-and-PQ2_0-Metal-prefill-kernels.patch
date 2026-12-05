@@ -1,0 +1,358 @@
+From b83c288fd47c9d4cb4e371d6b43585f9de04581a Mon Sep 17 00:00:00 2001
+From: koudai <koudai@Mac-mini-M6.local>
+Date: Sat, 5 Dec 2026 20:48:35 +0900
+Subject: [PATCH 31/34] Tile the Bonsai Q2_0 and PQ2_0 Metal prefill kernels
+
+---
+ ds4.c                       |  10 +++
+ ds4_gpu.h                   |  15 ++++
+ ds4_metal.m                 |  63 +++++++++++++++++
+ metal/bonsai25.metal        |  55 +++++++++++++++
+ tests/test_bonsai25_metal.c | 137 ++++++++++++++++++++++++++++++++++++
+ 5 files changed, 280 insertions(+)
+
+diff --git a/ds4.c b/ds4.c
+index 43fd4397..2990c075 100644
+--- a/ds4.c
++++ b/ds4.c
+@@ -61049,11 +61049,21 @@ static bool qwen4_gemv_rows(ds4_gpu_tensor *out, const ds4_model *m, const ds4_t
+     }
+     switch (w->type) {
+     case DS4_TENSOR_Q2_0:
++        if (n_tok > 8u && in_dim <= UINT32_MAX && out_dim <= UINT32_MAX) {
++            rc = ds4_gpu_bonsai25_q2_0_tiled_tensor(out, x, m->map, m->size, w->abs_offset,
++                                                    n_tok, (uint32_t)in_dim, (uint32_t)out_dim);
++            if (rc) break;
++        }
+         rc = in_dim <= UINT32_MAX && out_dim <= UINT32_MAX &&
+              ds4_gpu_bonsai25_q2_0_mm_tensor(out, x, m->map, m->size, w->abs_offset,
+                                             n_tok, (uint32_t)in_dim, (uint32_t)out_dim);
+         break;
+     case DS4_TENSOR_PQ2_0:
++        if (n_tok > 8u && in_dim <= UINT32_MAX && out_dim <= UINT32_MAX) {
++            rc = ds4_gpu_bonsai25_pq2_0_tiled_tensor(out, x, m->map, m->size, w->abs_offset,
++                                                    n_tok, (uint32_t)in_dim, (uint32_t)out_dim);
++            if (rc) break;
++        }
+         rc = in_dim <= UINT32_MAX && out_dim <= UINT32_MAX &&
+              ds4_gpu_bonsai25_pq2_0_mm_tensor(out, x, m->map, m->size, w->abs_offset,
+                                              n_tok, (uint32_t)in_dim, (uint32_t)out_dim);
+diff --git a/ds4_gpu.h b/ds4_gpu.h
+index 3a2061d5..09262c33 100644
+--- a/ds4_gpu.h
++++ b/ds4_gpu.h
+@@ -3864,6 +3864,21 @@ int ds4_gpu_bonsai25_pq2_0_mm_tensor(
+         const void *model_map, uint64_t model_size, uint64_t weight_offset,
+         uint32_t n_tokens, uint32_t in_dim, uint32_t out_rows);
+ 
++/* Tiled prefill variants for prompt batches larger than eight tokens.  They
++ * reuse the generic `kernel_mul_mm` template with the Bonsai block layouts,
++ * so a weight block is decoded once per 32 tokens instead of once per token.
++ * Both refuse `n_tokens <= 8` so decode and two/three-row verification keep
++ * the recorded scalar kernel, and refuse PTQ1_0 by never accepting type 143.
++ * Refusals return 0 before launch. */
++int ds4_gpu_bonsai25_q2_0_tiled_tensor(
++        ds4_gpu_tensor *out, const ds4_gpu_tensor *x,
++        const void *model_map, uint64_t model_size, uint64_t weight_offset,
++        uint32_t n_tokens, uint32_t in_dim, uint32_t out_rows);
++int ds4_gpu_bonsai25_pq2_0_tiled_tensor(
++        ds4_gpu_tensor *out, const ds4_gpu_tensor *x,
++        const void *model_map, uint64_t model_size, uint64_t weight_offset,
++        uint32_t n_tokens, uint32_t in_dim, uint32_t out_rows);
++
+ /* Bonsai 2.5 PTQ1_0 projection over the group-128 ternary rows at
+  * weight_offset: out[t][row] = sum_k w[row][k] * x[t][k], where a block
+  * stores an fp16 magnitude, five base-3 trits per byte in 24 bytes and four
+diff --git a/ds4_metal.m b/ds4_metal.m
+index c9dbe326..4d22ebe7 100644
+--- a/ds4_metal.m
++++ b/ds4_metal.m
+@@ -51496,6 +51496,69 @@ int ds4_gpu_bonsai25_pq2_0_mm_tensor(ds4_gpu_tensor *out, const ds4_gpu_tensor *
+     return ds4_gpu_bonsai25_q2x_0_mm_tensor(out, x, map, size, off, T, K, M, 128u, 34u);
+ }
+ 
++/* Tiled prefill path. This follows the GLM-5.3 BF16 and Q6_K tiled wrappers,
++ * not the scalar Bonsai wrapper: `kernel_mul_mm` binds weights@1, x@2, out@3,
++ * needs the mul_mm function constants, and always stages 128 threads with
++ * threadgroup memory. `bc_inp` stays false because K is a multiple of the
++ * block geometry, which is also a multiple of 32, so the K tail is padded.
++ * Returning 0 for T <= 8 keeps decode and short verification on the recorded
++ * scalar kernel and makes the routing seam testable. */
++static int ds4_gpu_bonsai25_q2x_0_tiled_tensor(ds4_gpu_tensor *out, const ds4_gpu_tensor *x,
++        const void *map, uint64_t size, uint64_t off, uint32_t T, uint32_t K, uint32_t M,
++        uint32_t block_elems, uint32_t block_bytes, const char *name) {
++    if (!g_initialized && !ds4_gpu_init()) return 0;
++    if (!out || !x || !map || T <= 8u || !K || !M || (K % block_elems) != 0u) return 0;
++    const uint64_t x_floats = (uint64_t)T * K, out_floats = (uint64_t)T * M;
++    if (x_floats / K != T || out_floats / M != T ||
++        x_floats > UINT64_MAX / sizeof(float) || out_floats > UINT64_MAX / sizeof(float)) {
++        return 0;
++    }
++    const uint64_t row_bytes = (uint64_t)(K / block_elems) * block_bytes;
++    const uint64_t weight_bytes = row_bytes * M;
++    if (row_bytes == 0 || weight_bytes / row_bytes != M || off > size || weight_bytes > size - off) return 0;
++    if (ds4_gpu_tensor_bytes(x) < x_floats * sizeof(float) ||
++        ds4_gpu_tensor_bytes(out) < out_floats * sizeof(float)) {
++        return 0;
++    }
++    @autoreleasepool {
++        id<MTLBuffer> xbuf = ds4_gpu_tensor_buffer(x);
++        id<MTLBuffer> outbuf = ds4_gpu_tensor_buffer(out);
++        uint64_t inner = 0;
++        id<MTLBuffer> wbuf = ds4_gpu_wrap_model_range(map, size, off, weight_bytes, &inner);
++        const bool bc_out = (M % 64u) != 0u || (T % 32u) != 0u;
++        id<MTLComputePipelineState> pipeline = ds4_gpu_get_mul_mm_pipeline(name, false, bc_out);
++        if (!xbuf || !outbuf || !wbuf || !pipeline) return 0;
++        ds4_gpu_mul_mm_args args = ds4_gpu_make_mm_args(K, M, T, row_bytes);
++        int owned = 0;
++        id<MTLCommandBuffer> cb = ds4_gpu_command_buffer(&owned);
++        if (!cb) return 0;
++        id<MTLComputeCommandEncoder> enc = ds4_gpu_compute_encoder(cb);
++        [enc setComputePipelineState:pipeline];
++        [enc setBytes:&args length:sizeof(args) atIndex:0];
++        [enc setBuffer:wbuf offset:(NSUInteger)inner atIndex:1];
++        [enc setBuffer:xbuf offset:ds4_gpu_tensor_offset(x) atIndex:2];
++        [enc setBuffer:outbuf offset:ds4_gpu_tensor_offset(out) atIndex:3];
++        [enc setThreadgroupMemoryLength:12288u atIndex:0];
++        [enc dispatchThreadgroups:MTLSizeMake((T + 31u) / 32u, (M + 63u) / 64u, 1)
++            threadsPerThreadgroup:MTLSizeMake(128, 1, 1)];
++        ds4_gpu_end_compute_encoder(cb, enc);
++        if (!ds4_gpu_finish_command_buffer(cb, owned, name)) return 0;
++    }
++    return 1;
++}
++
++int ds4_gpu_bonsai25_q2_0_tiled_tensor(ds4_gpu_tensor *out, const ds4_gpu_tensor *x,
++        const void *map, uint64_t size, uint64_t off, uint32_t T, uint32_t K, uint32_t M) {
++    return ds4_gpu_bonsai25_q2x_0_tiled_tensor(out, x, map, size, off, T, K, M, 64u, 18u,
++                                               "kernel_bonsai25_q2_0_tiled_mm");
++}
++
++int ds4_gpu_bonsai25_pq2_0_tiled_tensor(ds4_gpu_tensor *out, const ds4_gpu_tensor *x,
++        const void *map, uint64_t size, uint64_t off, uint32_t T, uint32_t K, uint32_t M) {
++    return ds4_gpu_bonsai25_q2x_0_tiled_tensor(out, x, map, size, off, T, K, M, 128u, 34u,
++                                               "kernel_bonsai25_pq2_0_tiled_mm");
++}
++
+ int ds4_gpu_bonsai25_mtp_stage_tensor(
+         ds4_gpu_tensor *cat, const ds4_gpu_tensor *e, const ds4_gpu_tensor *h,
+         const void *model_map, uint64_t model_size, uint64_t enorm_offset, uint64_t hnorm_offset,
+diff --git a/metal/bonsai25.metal b/metal/bonsai25.metal
+index ae8a0d97..afd0da0a 100644
+--- a/metal/bonsai25.metal
++++ b/metal/bonsai25.metal
+@@ -84,6 +84,61 @@ static inline float bonsai25_q2_scale(device const uchar * block) {
+     return (float)as_type<half>(bits);
+ }
+ 
++/* Tiled prefill products. Q2_0 packs 64 values into 18 bytes (a 2-byte fp16
++ * scale plus 16 packed 2-bit bytes) and PQ2_0 packs 128 values into 34 bytes,
++ * so `nl` is 4 and 8 under the template's 16*nl-values-per-block rule. The
++ * scale is read byte-wise on purpose: the weight buffer is bound at an
++ * arbitrary inner offset, so a `half` member would add an alignment
++ * requirement the scalar kernel never had. */
++struct bonsai25_q2_0_block64 {
++    uchar d0;
++    uchar d1;
++    uchar qs[16];
++};
++
++struct bonsai25_pq2_0_block128 {
++    uchar d0;
++    uchar d1;
++    uchar qs[32];
++};
++
++template <typename type4x4>
++static inline void bonsai25_q2_dequantize16(device const uchar * block, short il, thread type4x4 & reg) {
++    float4x4 values;
++    const float d = bonsai25_q2_scale(block);
++    const short base = 16 * il;
++    for (short i = 0; i < 16; i++) {
++        const short j = base + i;
++        const uchar q = (block[2 + (j >> 2)] >> (2 * (j & 3))) & 3;
++        values[i / 4][i % 4] = ((float)q - 1.0f) * d;
++    }
++    reg = (type4x4)values;
++}
++
++void bonsai25_dequantize_q2_0(device const bonsai25_q2_0_block64 * block, short il, thread float4x4 & reg) {
++    bonsai25_q2_dequantize16((device const uchar *)block, il, reg);
++}
++
++void bonsai25_dequantize_pq2_0(device const bonsai25_pq2_0_block128 * block, short il, thread float4x4 & reg) {
++    bonsai25_q2_dequantize16((device const uchar *)block, il, reg);
++}
++
++// All-float operands: the scalar kernel never rounds x, and the recorded
++// tolerances are relative-to-max, so no fp16 rounding is introduced here.
++template [[host_name("kernel_bonsai25_q2_0_tiled_mm")]]
++kernel mul_mm_t kernel_mul_mm<
++        float, float4x4, simdgroup_float8x8,
++        float, float2x4, simdgroup_float8x8,
++        bonsai25_q2_0_block64, 4, bonsai25_dequantize_q2_0,
++        float, float4x4, float, float2x4>;
++
++template [[host_name("kernel_bonsai25_pq2_0_tiled_mm")]]
++kernel mul_mm_t kernel_mul_mm<
++        float, float4x4, simdgroup_float8x8,
++        float, float2x4, simdgroup_float8x8,
++        bonsai25_pq2_0_block128, 8, bonsai25_dequantize_pq2_0,
++        float, float4x4, float, float2x4>;
++
+ // Four output rows per threadgroup, up to eight token columns per dispatch.
+ // Each simdgroup owns one output row and each lane walks 32-value half-blocks.
+ kernel void kernel_bonsai25_q2_0(
+diff --git a/tests/test_bonsai25_metal.c b/tests/test_bonsai25_metal.c
+index 7e3093ae..2dcd00b0 100644
+--- a/tests/test_bonsai25_metal.c
++++ b/tests/test_bonsai25_metal.c
+@@ -435,11 +435,148 @@ static void check_mtp_stage(void) {
+     ds4_gpu_tensor_free(ge);
+ }
+ 
++/* Tiled prefill products, checked against the same independent decoders as
++ * the scalar kernel. No Metal Bonsai entry accepts PTQ1_0 (type 143), and the
++ * CUDA-only PTQ1_0 cases are unchanged. */
++static void check_q2_tiled(uint32_t tokens, uint32_t cols) {
++    const uint32_t rows = 4;
++    const uint64_t packed_bytes = (uint64_t)rows * (cols / 64u) * 18u;
++    require(q2_weight_map != NULL && q2_weight_map_bytes >= packed_bytes, "Q2_0 tiled map capacity");
++    double *weights = allocate((uint64_t)rows * cols * sizeof(double));
++    double *x = allocate((uint64_t)tokens * cols * sizeof(double));
++    double *want = allocate((uint64_t)tokens * rows * sizeof(double));
++    float *xf = allocate((uint64_t)tokens * cols * sizeof(float));
++    float *got = allocate((uint64_t)tokens * rows * sizeof(float));
++    for (uint64_t i = 0; i < (uint64_t)rows * cols; i++) weights[i] = random_float();
++    for (uint64_t i = 0; i < (uint64_t)tokens * cols; i++) {
++        x[i] = random_float();
++        xf[i] = (float)x[i];
++    }
++    encode_q2(q2_weight_map, weights, rows, cols);
++    for (uint32_t t = 0; t < tokens; t++) {
++        for (uint32_t r = 0; r < rows; r++) {
++            double sum = 0.0;
++            for (uint32_t k = 0; k < cols; k++) {
++                sum += decode_q2(q2_weight_map, cols, r, k) * x[(uint64_t)t * cols + k];
++            }
++            want[(uint64_t)t * rows + r] = sum;
++        }
++    }
++    ds4_gpu_tensor *gx = upload(xf, (uint64_t)tokens * cols);
++    ds4_gpu_tensor *go = ds4_gpu_tensor_alloc((uint64_t)tokens * rows * sizeof(float));
++    require(go != NULL, "Q2_0 tiled output allocation");
++    require(ds4_gpu_bonsai25_q2_0_tiled_tensor(go, gx, q2_weight_map, q2_weight_map_bytes, 0,
++                                               tokens, cols, rows), "Q2_0 tiled product dispatch");
++    require(ds4_gpu_tensor_read(go, 0, got, (uint64_t)tokens * rows * sizeof(float)) != 0,
++            "Q2_0 tiled product readback");
++    check_close(got, want, (uint64_t)tokens * rows, 2e-4, "Q2_0 tiled product");
++    ds4_gpu_tensor_free(go);
++    ds4_gpu_tensor_free(gx);
++    free(got);
++    free(xf);
++    free(want);
++    free(x);
++    free(weights);
++}
++
++static void check_pq2_tiled(uint32_t tokens, uint32_t cols) {
++    const uint32_t rows = 4;
++    const uint64_t row_bytes = (uint64_t)(cols / 128u) * 34u;
++    const uint64_t packed_bytes = row_bytes * rows;
++    require(q2_weight_map != NULL && q2_weight_map_bytes >= packed_bytes, "PQ2_0 tiled map capacity");
++    pack_pq2(q2_weight_map, rows, cols, 0);
++    double *x = allocate((uint64_t)tokens * cols * sizeof(double));
++    double *want = allocate((uint64_t)tokens * rows * sizeof(double));
++    float *xf = allocate((uint64_t)tokens * cols * sizeof(float));
++    float *got = allocate((uint64_t)tokens * rows * sizeof(float));
++    for (uint64_t i = 0; i < (uint64_t)tokens * cols; i++) {
++        x[i] = random_float();
++        xf[i] = (float)x[i];
++    }
++    ds4_gpu_tensor *gx = upload(xf, (uint64_t)tokens * cols);
++    ds4_gpu_tensor *go = ds4_gpu_tensor_alloc((uint64_t)tokens * rows * sizeof(float));
++    require(go != NULL, "PQ2_0 tiled output allocation");
++    require(ds4_gpu_bonsai25_pq2_0_tiled_tensor(go, gx, q2_weight_map, q2_weight_map_bytes, 0,
++                                                tokens, cols, rows), "PQ2_0 tiled product dispatch");
++    require(ds4_gpu_tensor_read(go, 0, got, (uint64_t)tokens * rows * sizeof(float)) != 0,
++            "PQ2_0 tiled product readback");
++    for (uint32_t t = 0; t < tokens; t++) {
++        require(bonsai25_pq2_0_product_ref(q2_weight_map, x + (uint64_t)t * cols,
++                                           want + (uint64_t)t * rows, rows, cols),
++                "independent PQ2_0 tiled reference");
++    }
++    check_close(got, want, (uint64_t)tokens * rows, 3e-4, "PQ2_0 tiled product");
++    ds4_gpu_tensor_free(go);
++    ds4_gpu_tensor_free(gx);
++    free(got);
++    free(xf);
++    free(want);
++    free(x);
++}
++
++static void check_tiled_refusals(void) {
++    const uint32_t tokens = 9, cols = 128, rows = 4;
++    float x[tokens * cols];
++    for (uint32_t i = 0; i < tokens * cols; i++) x[i] = random_float();
++    ds4_gpu_tensor *gx = upload(x, tokens * cols);
++    ds4_gpu_tensor *go = ds4_gpu_tensor_alloc(tokens * rows * sizeof(float));
++    ds4_gpu_tensor *small = ds4_gpu_tensor_alloc(sizeof(float));
++    require(go && small, "tiled refusal allocations");
++    require(ds4_gpu_bonsai25_pq2_0_tiled_tensor(go, gx, q2_weight_map, q2_weight_map_bytes, 0,
++                                                tokens, cols, rows), "PQ2_0 tiled refusal baseline");
++    require(!ds4_gpu_bonsai25_pq2_0_tiled_tensor(go, gx, q2_weight_map, q2_weight_map_bytes, 0, 8, cols, rows),
++            "tiled entry refuses decode-sized batches");
++    require(!ds4_gpu_bonsai25_pq2_0_tiled_tensor(go, gx, q2_weight_map, q2_weight_map_bytes, 0, 1, cols, rows),
++            "tiled entry refuses a single token");
++    require(!ds4_gpu_bonsai25_pq2_0_tiled_tensor(NULL, gx, q2_weight_map, q2_weight_map_bytes, 0, tokens, cols, rows),
++            "tiled null output");
++    require(!ds4_gpu_bonsai25_pq2_0_tiled_tensor(go, NULL, q2_weight_map, q2_weight_map_bytes, 0, tokens, cols, rows),
++            "tiled null input");
++    require(!ds4_gpu_bonsai25_pq2_0_tiled_tensor(go, gx, NULL, q2_weight_map_bytes, 0, tokens, cols, rows),
++            "tiled null map");
++    require(!ds4_gpu_bonsai25_pq2_0_tiled_tensor(go, gx, q2_weight_map, q2_weight_map_bytes, 0, 0, cols, rows),
++            "tiled zero tokens");
++    require(!ds4_gpu_bonsai25_pq2_0_tiled_tensor(go, gx, q2_weight_map, q2_weight_map_bytes, 0, tokens, 64, rows),
++            "PQ2_0 tiled group-64 refusal");
++    require(!ds4_gpu_bonsai25_pq2_0_tiled_tensor(go, gx, q2_weight_map, q2_weight_map_bytes, 0, tokens, cols, 0),
++            "tiled zero rows");
++    require(!ds4_gpu_bonsai25_pq2_0_tiled_tensor(small, gx, q2_weight_map, q2_weight_map_bytes, 0, tokens, cols, rows),
++            "tiled short output");
++    require(!ds4_gpu_bonsai25_pq2_0_tiled_tensor(go, small, q2_weight_map, q2_weight_map_bytes, 0, tokens, cols, rows),
++            "tiled short input");
++    require(!ds4_gpu_bonsai25_pq2_0_tiled_tensor(go, gx, q2_weight_map, 16, 0, tokens, cols, rows),
++            "tiled short model range");
++    require(!ds4_gpu_bonsai25_pq2_0_tiled_tensor(go, gx, q2_weight_map, q2_weight_map_bytes, UINT64_MAX,
++                                                 tokens, cols, rows), "tiled overflowing offset");
++    require(!ds4_gpu_bonsai25_pq2_0_tiled_tensor(go, gx, q2_weight_map, q2_weight_map_bytes, 0,
++                                                 UINT32_MAX, UINT32_MAX, UINT32_MAX), "tiled overflowing shape");
++    ds4_gpu_tensor_free(small);
++    ds4_gpu_tensor_free(go);
++    ds4_gpu_tensor_free(gx);
++}
++
++static void check_tiled_products(void) {
++    const uint32_t counts[] = {9, 31, 32, 33};
++    for (size_t i = 0; i < sizeof(counts) / sizeof(counts[0]); i++) {
++        check_q2_tiled(counts[i], 1024u);
++        check_q2_tiled(counts[i], 5120u);
++        check_q2_tiled(counts[i], 17408u);
++    }
++    const uint32_t widths[] = {128, 5120, 17408};
++    for (size_t c = 0; c < sizeof(counts) / sizeof(counts[0]); c++) {
++        for (size_t w = 0; w < sizeof(widths) / sizeof(widths[0]); w++) {
++            check_pq2_tiled(counts[c], widths[w]);
++        }
++    }
++    check_tiled_refusals();
++}
++
+ int main(void) {
+     check_transforms();
+     check_refusals();
+     check_q2_products();
+     check_pq2_products();
++    check_tiled_products();
+     check_mtp_stage();
+     puts("Bonsai 2.5 Metal transforms and Q2_0 graph: pass");
+     ds4_gpu_cleanup();
