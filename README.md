@@ -197,6 +197,33 @@ export SATYRN_TEST_DRAFTER="$HOME/models/dflash-Qwen3.8-27B-Q4_0.gguf"
 See [tests/e2e/README.md](tests/e2e/README.md) for the other required inputs and
 the test command.
 
+## Bonsai 2.5 artifacts
+
+Use revision `28a7093cc25bc151cc2b284c5570f12ce343fdcf` of
+`prism-ml/Ternary-Bonsai-2.5-27B-GGUF`. Download only the artifact for the
+selected backend (Q2_0 is the graph-correctness scaffold, not a product
+fallback):
+
+| Backend / use | File | SHA-256 |
+| --- | --- | --- |
+| correctness scaffold | `Ternary-Bonsai-2.5-27B-Q2_0-mtp.gguf` | `b0f83de8481c3200c529aef5fb495dbfedf2a4a3f017f7a3ea0a69c67be1d306` |
+| Metal product | `Ternary-Bonsai-2.5-27B-PQ2_0-mtp.gguf` | `ededc9fc0a8a6a8dd30914d107b2d2ce7674d789f1d05a1a481f240609aa6c23` |
+| CUDA product | `Ternary-Bonsai-2.5-27B-PTQ1_0-mtp.gguf` | `e0fc5f3d47b9c926d52677d303b19df356a2376614b3e1cb9973865fc04ca431` |
+
+```bash
+export BONSAI_REVISION=28a7093cc25bc151cc2b284c5570f12ce343fdcf
+export BONSAI_FILE=Ternary-Bonsai-2.5-27B-PQ2_0-mtp.gguf
+curl --fail --location --continue-at - \
+  "https://huggingface.co/prism-ml/Ternary-Bonsai-2.5-27B-GGUF/resolve/$BONSAI_REVISION/$BONSAI_FILE" \
+  --output "$HOME/models/$BONSAI_FILE"
+echo 'ededc9fc0a8a6a8dd30914d107b2d2ce7674d789f1d05a1a481f240609aa6c23  '"$HOME/models/$BONSAI_FILE" | shasum -a 256 -c -
+```
+
+Bonsai support is text-only: vision, mmproj, image and PDF inputs are excluded.
+The loader preserves the metadata context limit of 262144, but there is no
+live 262K-context performance or capacity guarantee. Use the recorded practical
+context for the host and check available memory before a live run.
+
 ## Bonsai 2.5 on Metal
 
 The Metal demo configuration runs the pinned PQ2_0 MTP artifact

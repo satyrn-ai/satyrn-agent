@@ -1177,3 +1177,25 @@ devenv shell -- uv run --frozen pytest tests/e2e/live -q
 Run from the repository root with the native library rebuilt on that host. This
 suite is **pending, not passed**. Bonsai Metal adoption is recorded separately
 and does not change the design to `Implemented` while this regression is open.
+
+## 24. Task 12 Metal requirement audit
+
+The final Metal audit maps the review-focus requirements to executable
+evidence, rather than inferring support from a successful model open:
+
+| Requirement | Metal evidence |
+| --- | --- |
+| RF1 malformed tensors / layouts | Host fingerprint, NextN inventory, type/shape/stride/overflow and allocation tests; Metal transform/PQ2_0 short-buffer, bad-group, short-map and overflow refusals before dispatch |
+| RF2 batch boundaries | Transform rows 1/2/4; PQ2_0 widths 1/2/4/8/31/32/33 at K=128/5120/17408; real MTP verify rows 2/3/4/8; AUTO live two-row proof |
+| RF3 state integrity | Native snapshot round-trip and eight atomic open-verify refusals with continued-generation equality; Satyrn save/switch/fork/off-on matrix |
+| RF4 decode policy | Host OFF/AUTO/ON, plain-head, invalid cap and p-min cases; live `/mtp`, off/on reactivation and atomic Bonsai+DFlash refusal |
+| RF5 wrong artifact/backend | Full SHA-256 checks on every live input; PTQ1_0 on Metal exits 2 with the explicit CUDA-packing error; no Q2_0 fallback |
+
+The exact pinned Qwen live regression is the only Metal adoption item left
+pending on the Mac Studio. CUDA-only reference gates, raw selected logits and
+the pinned CCCL testing-build execution remain separately blocked as section 19
+records. The design is `In review`, not `Implemented`.
+
+Final commands and their output are listed with the review evidence. The native
+series reconstructs at 29 patches. Documentation-only changes use the complete
+static gate and direct `git diff --check`; no tests were added to assert prose.
