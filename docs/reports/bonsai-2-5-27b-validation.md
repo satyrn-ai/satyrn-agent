@@ -156,9 +156,10 @@ Packing, Q2_0 baseline vs candidate:
 | multi-turn | PQ2_0 | 0.025973 | 0.013728 | text equal |
 | multi-turn | PTQ1_0 | 0.079780 | 0.039584 | ids equal |
 
-PQ2_0 text is byte-identical to Q2_0 on all five prompts, but token ids are
-absent, so `packing_comparison.equivalent` is `false` and the packing token
-tolerance remains blocked.
+*Historical initial comparison, superseded by §19.* PQ2_0 text was
+byte-identical to Q2_0 on all five prompts before token ids were available.
+Separate Metal captures now establish token-id equality and
+`packing_comparison.equivalent: true`.
 
 Runtime, PrismML Q2_0 vs stock Q2_0:
 
@@ -181,10 +182,10 @@ headroom:
 * `stock_vs_prism_q2_0`: max abs 0.097 (observed 0.064398), max relative 0.053
   (observed 0.035035), max token mismatches 1 (observed 1).
 * `q2_0_vs_default_packing`: max abs 0.120 (observed 0.079780), max relative
-  0.066 (observed 0.043648), `max_token_mismatches: null` with
-  `max_token_mismatches: 0` with `blocked_reason: null`. The initial null value
-  was replaced only after the Metal captures established zero mismatches;
-  numeric bounds were not relaxed (§19).
+  0.066 (observed 0.043648), `max_token_mismatches: 0` with
+  `blocked_reason: null`. The initial null value was replaced only after the
+  Metal captures established zero mismatches; numeric bounds were not relaxed
+  (§19).
 
 ## 9. Build identity
 
@@ -1203,7 +1204,7 @@ the pinned CCCL testing-build execution remain separately blocked as section 19
 records. The design is `In review`, not `Implemented`.
 
 Final commands and their output are listed with the review evidence. The native
-series reconstructs at 29 patches. Documentation-only changes use the complete
+series reconstructs at 31 patches after the review-fix patches. Documentation-only changes use the complete
 static gate and direct `git diff --check`; no tests were added to assert prose.
 
 ## 25. Review authority and remaining owner decision
