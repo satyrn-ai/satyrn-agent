@@ -1,8 +1,9 @@
 """Environment-gated Bonsai 2.5 built-in MTP matrix.
 
-Tasks 10-11 run this on Metal and CUDA with a patched library. The portable
-suite never imports a native engine, so these tests stay skipped without the
-explicit live environment and must not be claimed as executed by Task 9.
+Task 11 runs this on CUDA with a patched library. Task 10 Metal coverage
+belongs to the Apple Metal handoff in #51. The portable suite never imports a
+native engine, so these tests stay skipped without the explicit live
+environment and must not be claimed as executed by Task 9.
 """
 
 from __future__ import annotations
