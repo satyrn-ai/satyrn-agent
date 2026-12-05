@@ -91,10 +91,10 @@ The fixture hash-checks the PTQ1_0 artifact against the Bonsai corpus, asserts
 the opened backend and `sm_86` device identity, and requires explicit consumer
 `3/0` (or the test's stated AUTO control). It does not use the Qwen
 `SATYRN_TEST_MODEL` or `SATYRN_TEST_DRAFTER` variables and never skips a branch
-because they are absent. The file covers ordinary text, xhigh and medium
-reasoning effort, native tools, multi-turn, `/mtp`, `/new`, `/switch`, fork,
-supported-state round-trips and atomic open-verify refusals with unchanged
-continued generation.
+because they are absent. The Python file covers ordinary text, xhigh and medium
+reasoning effort, native tools, multi-turn, `/mtp`, `/new`, `/switch`, and fork.
+The native `test_bonsai25_mtp_cuda` harness covers supported-state round-trips
+and atomic open-verify refusals with unchanged continued generation.
 
 The native acceptance gate is:
 
