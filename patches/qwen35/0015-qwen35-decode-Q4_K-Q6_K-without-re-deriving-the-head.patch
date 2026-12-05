@@ -1,7 +1,7 @@
 From 0892d97cdc2a42835fa62d1a9e56f31ec80500ee Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Roch=C3=A9=20Compaan?= <roche@upfrontsoftware.co.za>
 Date: Thu, 12 Nov 2026 19:01:30 +0200
-Subject: [PATCH 15/40] qwen35: decode Q4_K/Q6_K without re-deriving the header
+Subject: [PATCH 15/41] qwen35: decode Q4_K/Q6_K without re-deriving the header
  per element
 
 The generic value<> path recomputes the super-block index, the 6-bit scale
