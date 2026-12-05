@@ -128,10 +128,10 @@ the final RTX 3090 run also passed all five qwen35 native suites and the full
 serial Qwen behavioral prompt set against the approved target identity. Metal
 and Qwen DFlash acceptance remain outside this CUDA adoption.
 
-`ds4-check --model qwen35` applies all twenty-six patches onto a pristine
-clone of the pin. The reconstruction is byte-identical to the editable tree for
-every touched file, `0025` and `0026` included; only the `[PATCH n/26]`
-subject denominator differs from the twenty-five-patch export.
+At the CUDA adoption point, `ds4-check --model qwen35` applied all twenty-six
+patches onto a pristine clone of the pin. The reconstruction was byte-identical
+to the editable tree for every touched file, `0025` and `0026` included. The
+series has since grown to 31 patches; see §2.3.
 
 ### 2.3 Bonsai 2.5 on Metal
 
