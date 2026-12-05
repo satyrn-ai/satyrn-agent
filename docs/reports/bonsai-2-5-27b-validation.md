@@ -1041,3 +1041,42 @@ at link because the Metal transform/Q2_0 symbols were absent. Shader compile
 failures and the intermediate grouped-inverse test error are preserved in
 `task3-metal-green-*.log`; the latter was a test bug that applied one 6144-wide
 inverse instead of six 1024-wide blocks and was fixed before the passing run.
+
+## 21. Task 5 PQ2_0 Metal products and ordinary decoding
+
+Status: **pass with MTP off on focused and reconstructed SDK 15 builds.** Native
+commit `7bc2577c48de090d3259d6ab46f1a093edc774a8` exports patch 0028
+`Add Bonsai 2.5 PQ2_0 Metal weight products`; reconstructed head
+`41d349546b10c9248eef7088e18fb4b954ce1e92`.
+
+The existing independent host oracle already covers recorded PrismML packed
+bytes and dequantized weights, zero/sign levels, K=5120/17408, row widths
+1/2/4/8/31/32/33, malformed geometry, short buffers, overflowing sizes and
+wrong-group/wrong-sign fault injections. The Metal suite now runs the same
+width matrix and a recorded PQ2_0 row against that oracle. The shared Metal
+two-bit kernel takes explicit group geometry (64/18 for Q2_0, 128/34 for PQ2_0),
+so a wrong group cannot silently reuse Q2_0 decoding. All host, Metal, Qwen
+graph and oracle targets pass. Real Q2_0/PQ2_0/PTQ1_0 metadata checks also pass,
+including fingerprint, template and unclamped `context_length=262144`.
+
+The first PQ2_0 live attempt failed before generation with
+`qwen4 reference: unsupported tensor type`; adding the group-128 latent-row
+decoder fixed that specific RED case. The exact pinned PQ2_0 artifact then
+passed 5/5 prompts with MTP off on both native and reconstructed trees. Both
+runs have zero token mismatches and worst absolute/relative deltas
+0.003115/0.004094 against 0.120/0.066. No Q2_0 fallback or draft/verify call
+occurred. The reconstructed run used `ctx=4096`, took 606.77 s, and reported
+maximum host RSS 1329184768 bytes, peak memory footprint 1837451232 bytes and
+6.97 GiB resident model + 0.25 GiB KV + 1.09 GiB buffers = 8.31 GiB planned.
+Decode was about 2.36 tokens/s; prefill ranged from 0.101 to 0.125 tokens/s.
+These are informative unoptimized shared-host results.
+
+The reference harness was updated for the Stage 0 closure: both product
+packings require the frozen numeric zero token-mismatch field, and malformed,
+null, negative, fractional, non-finite or relaxed values fail before engine
+open. Its synthetic self-test passes. This also let the RF5 run reach native
+dispatch validation instead of stopping at the obsolete unfrozen-token guard.
+The pinned PTQ1_0 artifact exits 2 on Metal with
+`unsupported embedding or output head type 143 (the Bonsai 2.5 PTQ1_0 CUDA
+packing has no dispatch in this build)` on both trees. No Q2_0/PQ2_0 fallback
+or session was created.
