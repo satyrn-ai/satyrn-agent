@@ -1,7 +1,7 @@
 From 07a5f91e6f81c6a60e8624e5fc8dcbcede128ee7 Mon Sep 17 00:00:00 2001
 From: Koudai Aono <koxudaxi@gmail.com>
 Date: Sat, 5 Dec 2026 09:14:07 +0900
-Subject: [PATCH 41/53] qwen4: preserve legacy tool response escaping
+Subject: [PATCH 41/54] qwen4: preserve legacy tool response escaping
 
 Keep plain BPE only for compact tool results and restore the established escaped-close tokenizer for legacy text results. Assert text and zero-image multimodal parity for raw and escaped closing delimiters.
 

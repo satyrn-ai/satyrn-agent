@@ -1,7 +1,7 @@
 From b4ba2db25c11dad192998c6af7ab0315a8f3a46c Mon Sep 17 00:00:00 2001
 From: Koudai Aono <koxudaxi@gmail.com>
 Date: Sat, 5 Dec 2026 21:02:26 +0900
-Subject: [PATCH 51/53] qwen4: simplify Q4_K mid to one row
+Subject: [PATCH 51/54] qwen4: simplify Q4_K mid to one row
 
 Use one row and one block per candidate iteration to reduce register pressure, retaining generic-bitwise outputs. Keep the mixed production result opt-in rather than promoting it.
 

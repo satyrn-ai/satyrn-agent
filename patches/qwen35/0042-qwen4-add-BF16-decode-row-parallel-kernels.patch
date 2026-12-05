@@ -1,7 +1,7 @@
 From 83f1876a72ba8cf53781c6f578b1b6562a16618e Mon Sep 17 00:00:00 2001
 From: Koudai Aono <koxudaxi@gmail.com>
 Date: Sat, 5 Dec 2026 13:27:08 +0900
-Subject: [PATCH 42/53] qwen4: add BF16 decode row parallel kernels
+Subject: [PATCH 42/54] qwen4: add BF16 decode row parallel kernels
 
 Add shape-gated one-row BF16 and U=4 prefetch GEMV kernels with NSG selection and generic-bitwise tests at every geometry. Preserve default FP contraction and all other dispatch paths.
 

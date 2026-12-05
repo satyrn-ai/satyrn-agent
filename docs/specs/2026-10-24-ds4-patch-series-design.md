@@ -133,6 +133,7 @@ HC-down, BF16 HC-up, Q4_K mid, and Q4_K down decode kernels:
 | `qwen35/0051` | simplify Q4_K mid to one row | none, authored here | not offered, fork only | pass, M4 Max |
 | `qwen35/0052` | add Q4_K down word kernel | none, authored here | not offered, fork only | pass, M4 Max |
 | `qwen35/0053` | enable Q4_K mid and down on M4 Max | none, authored here | not offered, fork only | pass, M4 Max |
+| `qwen35/0054` | default GDN front 512 on M4 Max | none, authored here | not offered, fork only | pass, M4 Max |
 
 The Qwen4 gate includes the reconstructed native suites, live stock-GGUF
 inference and tool calls, fixed-position logit comparisons, and three-run

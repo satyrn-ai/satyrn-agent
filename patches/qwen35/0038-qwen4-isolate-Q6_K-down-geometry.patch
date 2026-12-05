@@ -1,7 +1,7 @@
 From 201858338d614e37906e1f1ffba8b6b00f1065f9 Mon Sep 17 00:00:00 2001
 From: Koudai Aono <koxudaxi@gmail.com>
 Date: Sat, 5 Dec 2026 08:36:45 +0900
-Subject: [PATCH 38/53] qwen4: isolate Q6_K down geometry
+Subject: [PATCH 38/54] qwen4: isolate Q6_K down geometry
 
 Keep blanket MoE specialization overrides from changing the Q6_K kernel grid and refill output sentinels between generic and candidate test arms so unwritten rows are detected.
 
