@@ -8,14 +8,13 @@ NextN head through the new session operations.
 
 from __future__ import annotations
 
-import threading
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, override
 
 from ds4py import ThinkMode
 
 from .config import DFlashMode, ModelFamily, MTPMode, ReasoningEffort, SatyrnConfig
-from .dflash import SpeculativeStep
+from .dflash import CounterRecorder, SpeculativeStep
 from .errors import ConfigurationError
 
 _BACKEND_DEFAULTS: dict[str, tuple[int, float]] = {"metal": (1, 0.6), "cuda": (3, 0.1)}
@@ -53,26 +52,21 @@ class MTPMetrics:
         return self.drafts_accepted / self.drafts_offered
 
 
-class MTPRecorder:
-    """Thread-safe cumulative MTP counters independent of the DFlash recorder."""
+class MTPRecorder(CounterRecorder[MTPMetrics]):
+    """MTP counters share only the recorder mechanism, never DFlash state."""
 
     def __init__(self) -> None:
-        self._lock = threading.Lock()
-        self._snapshot = MTPMetrics()
+        super().__init__(MTPMetrics())
 
-    def snapshot(self) -> MTPMetrics:
-        with self._lock:
-            return self._snapshot
-
-    def committed(self, offered: int, accepted: int, *, replacement: bool, discarded: int) -> None:
-        with self._lock:
-            current = self._snapshot
-            self._snapshot = MTPMetrics(
-                committed_blocks=current.committed_blocks + 1,
-                drafts_offered=current.drafts_offered + offered,
-                drafts_accepted=current.drafts_accepted + accepted,
-                discarded_tails=current.discarded_tails + discarded,
-            )
+    @override
+    def _next(self, offered: int, accepted: int, *, replacement: bool, discarded: int) -> MTPMetrics:
+        current = self._snapshot
+        return MTPMetrics(
+            committed_blocks=current.committed_blocks + 1,
+            drafts_offered=current.drafts_offered + offered,
+            drafts_accepted=current.drafts_accepted + accepted,
+            discarded_tails=current.discarded_tails + discarded,
+        )
 
 
 def resolve_mtp_policy(

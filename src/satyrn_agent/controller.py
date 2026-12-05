@@ -326,8 +326,10 @@ class RuntimeController:
         cleanup_error: BaseException | None = None
         try:
             self._install_plain(state)
-            self._restore_mtp(previous_policy)
+            # Keep the recorded policy truthful even when the native restore
+            # itself fails; the native call validates before mutation.
             state.mtp_policy = previous_policy
+            self._restore_mtp(previous_policy)
         except BaseException as cleanup:  # noqa: BLE001 - Preserve the native failure and best-effort cleanup failure.
             cleanup_error = cleanup
         self.publish_status(resolved="off", error=cleanup_error is not None)

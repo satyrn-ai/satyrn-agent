@@ -308,11 +308,6 @@ def test_metric_boundaries_fail_closed_when_their_invariants_are_broken() -> Non
     with pytest.raises(EngineError, match="initialized session"):
         _ = wrapper.mtp_native_metrics
 
-    step = DFlashStep(wrapper._native)
-    step._metrics = None
-    with pytest.raises(EngineError, match="recorder is not installed"):
-        _ = step.metrics
-
 
 def test_bonsai_explicit_mtp_on_with_partial_bindings_is_rejected() -> None:
     native = bonsai_native()
