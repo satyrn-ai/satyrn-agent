@@ -7,6 +7,8 @@ pinned llama.cpp without changing arithmetic or other models' dispatch. The
 current profile assigns about 1.94 ms/token to
 `kernel_mul_mv_q4_K_dense_f32`, so it is the next measured target.
 
+**Status:** Rejected after implementation and repeated profiling. NSG=4 and NSG=8 did not improve the Q4_K dense total; the uncommitted candidate was removed before publication and no default changed. Raw evidence is in `$E/performance/q4k-dense-geometry/variant-summary.json`.
+
 ## Approaches
 
 1. **Dedicated Qwen4 wrapper around the existing classic kernel (recommended).**

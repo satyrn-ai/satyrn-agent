@@ -31,6 +31,8 @@
 - Non-Apple builds can acquire unresolved Metal symbols: Task 1 compiles/runs the zero fallback and Task 3 repeats the reconstructed gate.
 - A median from a different session can be presented as a win: Task 2 uses only same-run ABBA pairs, and Task 3 uses fresh interleaved llama.cpp pairs.
 
+**Status:** Completed as a rejected performance experiment. The numerical suite passed, but repeated profiles kept generic NSG=2. The implementation commits were discarded before push; no patch 0054 remains in the delivered series.
+
 ---
 
 ### Task 1: Qwen4-specific NSG candidate and exact tests
