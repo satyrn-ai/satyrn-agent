@@ -43,6 +43,9 @@ in
     cuda.cuda_cudart
     cuda.cuda_cccl
     cuda.libcublas
+    # The memory and race checkers the CUDA gates run under; part of the same
+    # CUDA closure, so it rides the DS4_CUDA=1 gate.
+    cuda.cuda_sanitizer_api
   ];
 
   # String interpolation is evaluated eagerly, so the CUDA environment must be

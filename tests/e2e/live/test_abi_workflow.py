@@ -39,7 +39,7 @@ def test_build_check_manifest_and_load_workflow(live_settings: LiveSettings, tmp
 
     manifest = Manifest.read(manifest_path(library))
     satyrn_names = {binding.name for binding in BINDINGS}
-    assert len(satyrn_names) == 8
+    assert len(satyrn_names) == len(BINDINGS), "every Satyrn binding needs a unique name"
     assert {name for name, record in manifest.bindings.items() if record.source == "satyrn"} == satyrn_names
     for binding in BINDINGS:
         record = manifest.bindings[binding.name]

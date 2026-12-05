@@ -12,10 +12,11 @@ from ds4py.tui_commands import CommandError
 from prompt_toolkit.input import create_pipe_input
 from prompt_toolkit.output import DummyOutput
 
-from satyrn_agent.config import DFlashMode, ThinkCloseMode
+from satyrn_agent.config import DFlashMode, MTPMode, ThinkCloseMode
 from satyrn_agent.dflash import DFlashStep
-from satyrn_agent.errors import DFlashError, DFlashUnavailable
-from tests.e2e.model_free._harness import Harness, native_for, native_for_dflash, open_harness
+from satyrn_agent.errors import ConfigurationError, DFlashError, DFlashUnavailable
+from satyrn_agent.mtp import MTPStep
+from tests.e2e.model_free._harness import Harness, native_for, native_for_dflash, native_for_mtp, open_harness
 from tests.e2e.model_free._native import ScenarioFakeNative
 
 _THINK_USAGE = "/think-budget [<max_tokens> [bias]|off|close <bias|force>|until-first-write <on|off>]"
@@ -422,3 +423,247 @@ def test_slash_mode_change_waits_for_active_native_round(
             asyncio.run(run())
         finally:
             release.set()
+
+
+# --- Built-in MTP controls ---------------------------------------------------
+
+
+def test_initial_mtp_footer_query_and_updates_keep_counters_separate(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    native = native_for_mtp("alpha beta gamma")
+    argv = ["--mtp", "auto", "--nothink", "--temp", "0", "--top-k", "0", "--top-p", "0", "--min-p", "0"]
+    with open_harness(tmp_path, native, argv, monkeypatch, interactive=True) as harness:
+        tui = make_tui(harness)
+        controller = harness.wrappers[0].controller
+        dflash_status = tui.footer.custom["dflash"]
+        try:
+            assert dflash_status
+            assert tui.footer.custom["mtp"] == "mtp: auto/on, accept — (0/0)"
+            assert asyncio.run(tui.commands.execute("/mtp")) == "mtp: auto/on, accept — (0/0)"
+
+            assert asyncio.run(harness.runtime.run("first")) is not None
+            metrics = controller.state.mtp_recorder.snapshot()
+            assert metrics.drafts_offered > 0
+            assert metrics.drafts_accepted > 0
+            assert controller.state.recorder.snapshot().drafts_offered == 0
+            assert tui.footer.custom["mtp"] == controller.mtp_status_text()
+            assert tui.footer.custom["dflash"] == dflash_status
+
+            assert str(asyncio.run(tui.commands.execute("/mtp off"))).startswith("mtp: off, accept")
+            assert native.mtp_configures[-1] == (0, 0, 0.0)
+            assert isinstance(controller.state.step, PlainStep)
+            assert str(asyncio.run(tui.commands.execute("/mtp auto"))).startswith("mtp: auto/on, accept")
+            assert isinstance(controller.state.step, MTPStep)
+            assert str(asyncio.run(tui.commands.execute("/mtp on"))).startswith("mtp: on, accept")
+        finally:
+            tui.close()
+
+
+@pytest.mark.parametrize(
+    ("command", "usage"),
+    [
+        ("/mtp invalid", "/mtp [auto|on|off]"),
+        ("/mtp on extra", "/mtp [auto|on|off]"),
+    ],
+)
+def test_mtp_command_usage_errors(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    command: str,
+    usage: str,
+) -> None:
+    with open_harness(tmp_path, native_for_mtp("answer"), ["--mtp", "auto"], monkeypatch, interactive=True) as harness:
+        tui = make_tui(harness)
+        try:
+            with pytest.raises(CommandError, match=f"usage: {re.escape(usage)}"):
+                asyncio.run(tui.commands.execute(command))
+        finally:
+            tui.close()
+
+
+@pytest.mark.parametrize(
+    ("native", "match"),
+    [
+        (
+            ScenarioFakeNative(
+                {
+                    "script": [0],
+                    "calls": [],
+                    "model_family": "bonsai25",
+                    "has_builtin_mtp": False,
+                }
+            ),
+            "requires a loaded MTP head",
+        ),
+    ],
+)
+def test_mtp_explicit_on_without_a_head_preserves_pre_mutation_state(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    native: ScenarioFakeNative,
+    match: str,
+) -> None:
+    argv = ["--mtp", "off"]
+    with open_harness(tmp_path, native, argv, monkeypatch, interactive=True) as harness:
+        tui = make_tui(harness)
+        controller = harness.wrappers[0].controller
+        state = controller.state
+        previous_step = state.step
+        previous_status = tui.footer.custom["mtp"]
+        previous_history = harness.runtime.model.session.transcript.tokens
+        previous_configures = list(native.mtp_configures)
+        try:
+            with pytest.raises(ConfigurationError, match=match):
+                asyncio.run(tui.commands.execute("/mtp on"))
+            assert controller.state is state
+            assert state.mtp_requested is MTPMode.OFF
+            assert state.step is previous_step
+            assert tui.footer.custom["mtp"] == previous_status
+            assert harness.runtime.model.session.transcript.tokens == previous_history
+            assert native.mtp_configures == previous_configures
+        finally:
+            tui.close()
+
+
+def test_mtp_missing_bindings_are_reported_separately_from_dflash(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    native = ScenarioFakeNative(
+        {
+            "script": [0],
+            "calls": [],
+            "model_family": "bonsai25",
+            "missing": {
+                "ds4_engine_has_builtin_mtp",
+                "ds4_engine_builtin_mtp_verify_rows",
+                "ds4_session_builtin_mtp_configure",
+                "ds4_session_builtin_mtp_draft",
+                "ds4_session_builtin_mtp_verify",
+                "ds4_session_builtin_mtp_verify_select",
+                "ds4_session_builtin_mtp_verify_commit",
+                "ds4_session_builtin_mtp_metrics",
+            },
+        }
+    )
+    with open_harness(tmp_path, native, ["--mtp", "off"], monkeypatch, interactive=True) as harness:
+        tui = make_tui(harness)
+        try:
+            with pytest.raises(ConfigurationError, match="built-in MTP bindings are missing"):
+                asyncio.run(tui.commands.execute("/mtp on"))
+            assert "dflash" in tui.footer.custom
+        finally:
+            tui.close()
+
+
+def test_slash_mtp_change_waits_for_active_native_round(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    native = native_for_mtp("answer")
+    native.sample_started = threading.Event()
+    native.sample_release = threading.Event()
+    started = native.sample_started
+    release = native.sample_release
+    argv = ["--mtp", "auto", "--nothink", "--temp", "0", "--top-k", "0", "--top-p", "0", "--min-p", "0"]
+    with (
+        open_harness(tmp_path, native, argv, monkeypatch, interactive=True) as harness,
+        create_pipe_input() as input_,
+    ):
+        tui = TUI(
+            harness.runtime,
+            input=input_,
+            output=DummyOutput(),
+            configure_commands=harness.extension.configure_commands,
+        )
+        controller = harness.wrappers[0].controller
+
+        try:
+
+            async def run() -> None:
+                task = asyncio.create_task(tui.run("hello"))
+                await asyncio.wait_for(asyncio.to_thread(started.wait), 2)
+                input_.send_text("/mtp off\n/exit\n")
+                await asyncio.sleep(0.02)
+                assert isinstance(controller.state.step, MTPStep)
+                assert controller.state.mtp_requested is MTPMode.AUTO
+                release.set()
+                await asyncio.wait_for(task, 2)
+                assert controller.state.mtp_requested is MTPMode.OFF
+                assert isinstance(controller.state.step, PlainStep)
+                assert native.mtp_configures[-1] == (0, 0, 0.0)
+
+            asyncio.run(run())
+        finally:
+            tui.close()
+
+
+def test_mtp_invalid_verify_rows_refusal_leaves_native_configuration_unchanged(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    native = native_for_mtp("answer")
+    native.config["mtp_verify_rows"] = 1
+    with open_harness(tmp_path, native, ["--mtp", "off"], monkeypatch, interactive=True) as harness:
+        tui = make_tui(harness)
+        controller = harness.wrappers[0].controller
+        state = controller.state
+        previous_step = state.step
+        previous_configures = list(native.mtp_configures)
+        try:
+            with pytest.raises(ConfigurationError, match="at least two verify rows"):
+                asyncio.run(tui.commands.execute("/mtp on"))
+            assert controller.state is state
+            assert state.mtp_requested is MTPMode.OFF
+            assert state.step is previous_step
+            assert native.mtp_configures == previous_configures
+            assert not isinstance(state.step, MTPStep)
+        finally:
+            tui.close()
+
+
+def test_bonsai_dflash_refusal_leaves_native_mtp_configuration_unchanged(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    native = native_for_mtp("answer")
+    argv = ["--mtp", "auto", "--nothink", "--temp", "0", "--top-k", "0", "--top-p", "0", "--min-p", "0"]
+    with open_harness(tmp_path, native, argv, monkeypatch, interactive=True) as harness:
+        tui = make_tui(harness)
+        controller = harness.wrappers[0].controller
+        state = controller.state
+        previous_step = state.step
+        previous_configures = list(native.mtp_configures)
+        try:
+            with pytest.raises(DFlashUnavailable, match="does not support DFlash"):
+                asyncio.run(tui.commands.execute("/dflash on"))
+            assert controller.state is state
+            assert state.requested is DFlashMode.AUTO
+            assert state.step is previous_step
+            assert isinstance(state.step, MTPStep)
+            assert native.mtp_configures == previous_configures
+        finally:
+            tui.close()
+
+
+def test_failed_mtp_installation_restores_the_previous_native_policy(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    native = native_for_mtp("answer")
+    with open_harness(tmp_path, native, ["--mtp", "off"], monkeypatch, interactive=True) as harness:
+        tui = make_tui(harness)
+        controller = harness.wrappers[0].controller
+        previous_configures = list(native.mtp_configures)
+        native.responses["mode"] = [{"op": "mode", "error": "MTP install failed"}]
+        try:
+            with pytest.raises(DFlashError, match="MTP install failed"):
+                asyncio.run(tui.commands.execute("/mtp on"))
+            assert native.mtp_configures[-2:] == [(2, 1, 0.6), (0, 0, 0.0)]
+            assert native.mtp_configures[: len(previous_configures)] == previous_configures
+            assert controller.state.mtp_requested is MTPMode.ON
+            assert isinstance(controller.state.step, PlainStep)
+        finally:
+            tui.close()

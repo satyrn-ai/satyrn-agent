@@ -1,0 +1,425 @@
+From 14c2c267ae96dd17399c56a4afb7b7fc951d2d07 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Roch=C3=A9=20Compaan?= <roche@upfrontsoftware.co.za>
+Date: Thu, 3 Dec 2026 21:05:59 +0200
+Subject: [PATCH 25/28] fix(ds4): rebuild built-in MTP after checkpoint
+ reactivation
+
+Built-in MTP could not be re-enabled once a checkpoint had been
+synchronized: ds4_session_builtin_mtp_configure refused with "built-in MTP
+must be configured before the prompt is synchronized", so a session that
+turned MTP off and on again, or forked with it off, lost drafting for good.
+
+Re-enablement at a synchronized checkpoint now replays the committed
+transcript into a fresh MTP cache instead of refusing.  The rebuild frees a
+partly built cache and invalidates the session when the replay fails, so a
+failed rebuild never publishes a half caught-up state.
+
+Add a compute-capability binding so a caller can verify the device the
+backend actually opened (86 for the consumer sm_86 gate) instead of trusting
+the requested device name.  Metal reports no CUDA identity.
+
+Extend the native regression with off/on at a synchronized prompt, off/on
+after plain generation, and a checkpoint rebuild under the sanitizer.
+
+Upstream: not offered, fork only
+Retire-when: upstream supports Bonsai 2.5 built-in MTP
+Carried-commits: none (authored here)
+---
+ ds4.c                     |  62 +++++++++++-
+ ds4.h                     |   3 +
+ ds4_cuda.cu               |   8 ++
+ ds4_gpu.h                 |   3 +
+ ds4_metal.m               |   5 +
+ tests/test_bonsai25_mtp.c | 203 +++++++++++++++++++++++++++++++++++++-
+ 6 files changed, 276 insertions(+), 8 deletions(-)
+
+diff --git a/ds4.c b/ds4.c
+index d90f7dd0..d216df0c 100644
+--- a/ds4.c
++++ b/ds4.c
+@@ -76408,6 +76408,17 @@ int ds4_engine_model_variant(const ds4_engine *e) {
+     return DS4_MODEL_VARIANT;
+ }
+ 
++/* The compute capability of the live backend device, or -1 when the build or
++ * backend has no CUDA device identity. */
++int ds4_engine_device_compute_capability(ds4_engine *e) {
++#ifndef DS4_NO_GPU
++    if (e && e->backend == DS4_BACKEND_CUDA) return ds4_gpu_compute_capability();
++#else
++    (void)e;
++#endif
++    return -1;
++}
++
+ bool ds4_engine_has_reasoning_effort(ds4_engine *e) {
+     (void)e;
+     return g_ds4_qwen_reasoning_effort;
+@@ -90839,6 +90850,53 @@ static void ds4_builtin_mtp_record_commit(ds4_builtin_mtp *m, int n_draft, int n
+     if ((uint64_t)n_draft > accepted) m->discarded_tails += (uint64_t)n_draft - accepted;
+ }
+ 
++#ifdef DS4_HAS_QWEN4_GPU
++/* OFF frees the MTP cache, and ordinary steps advance the target graph without
++ * capturing MTP rows.  A later ON at a synchronized checkpoint must therefore
++ * replay the committed transcript into a fresh cache instead of refusing or
++ * reusing stale rows.  The replay is destructive to the target graph, so any
++ * failure leaves the session invalidated rather than publishing a partly
++ * caught-up cache. */
++static int ds4_builtin_mtp_rebuild_at_checkpoint(ds4_session *s, ds4_qwen4_gpu_graph *g,
++                                                 char *err, size_t errlen) {
++    if (s->checkpoint_image_count || s->checkpoint.len <= 0) {
++        payload_set_err(err, errlen,
++                        "built-in MTP cannot rebuild a checkpoint with image spans or no tokens");
++        return 1;
++    }
++    ds4_builtin_mtp_state *fresh = builtin_mtp_alloc(g->ctx_cap);
++    if (!fresh) {
++        payload_set_err(err, errlen, "built-in MTP buffer allocation failed");
++        return 1;
++    }
++    fresh->active = true;
++    g->bmtp = fresh;
++    token_vec replay = {0};
++    for (int i = 0; i < s->checkpoint.len; i++) token_vec_push(&replay, s->checkpoint.v[i]);
++    s->checkpoint.len = 0;
++    s->checkpoint_valid = false;
++    const int rc = ds4_session_sync(s, &replay, err, errlen);
++    token_vec_free(&replay);
++    if (rc != 0) {
++        builtin_mtp_free(g->bmtp);
++        g->bmtp = NULL;
++        g->qwen35_verify = DS4_QWEN35_VERIFY_OFF;
++        s->builtin_mtp.mode = DS4_BUILTIN_MTP_OFF;
++        s->builtin_mtp.draft_tokens = 0;
++        s->builtin_mtp.p_min = 0.0f;
++        s->builtin_mtp.active = false;
++        ds4_session_invalidate(s);
++        if (err && errlen) {
++            char detail[160];
++            snprintf(detail, sizeof(detail), "%.*s", (int)sizeof(detail) - 1, err);
++            snprintf(err, errlen, "built-in MTP cache rebuild failed: %s", detail);
++        }
++        return 1;
++    }
++    return 0;
++}
++#endif /* DS4_HAS_QWEN4_GPU */
++
+ int ds4_session_builtin_mtp_configure(ds4_session *s, int mode, int draft_tokens, float p_min,
+                                       char *err, size_t errlen) {
+     if (!s) {
+@@ -90871,9 +90929,7 @@ int ds4_session_builtin_mtp_configure(ds4_session *s, int mode, int draft_tokens
+             payload_set_err(err, errlen, "built-in MTP cannot be enabled with a DFlash drafter");
+             return 1;
+         }
+-        if (s->checkpoint_valid && !g->bmtp) {
+-            payload_set_err(err, errlen,
+-                            "built-in MTP must be configured before the prompt is synchronized");
++        if (s->checkpoint_valid && !g->bmtp && ds4_builtin_mtp_rebuild_at_checkpoint(s, g, err, errlen) != 0) {
+             return 1;
+         }
+         if (!g->bmtp) {
+diff --git a/ds4.h b/ds4.h
+index 0dbb0aac..4c752000 100644
+--- a/ds4.h
++++ b/ds4.h
+@@ -334,6 +334,9 @@ int ds4_engine_model_id(ds4_engine *e);
+ /* The variant recorded by the Stage 0 fingerprint. Bonsai 2.5 reports
+  * DS4_VARIANT_BONSAI25 while sharing the dense qwen35 session path. */
+ int ds4_engine_model_variant(const ds4_engine *e);
++/* The opened CUDA device's compute capability as major * 10 + minor (86 for
++ * sm_86), or -1 when the backend has no CUDA device identity. */
++int ds4_engine_device_compute_capability(ds4_engine *e);
+ /* Whether the loaded chat template exposes reasoning_effort. This is the
+  * capability, not the rendered text: medium is a supported effort whose
+  * template text is empty. */
+diff --git a/ds4_cuda.cu b/ds4_cuda.cu
+index 8f2df909..7c882a28 100644
+--- a/ds4_cuda.cu
++++ b/ds4_cuda.cu
+@@ -2961,6 +2961,14 @@ extern "C" int ds4_gpu_device_name(char *buf, uint64_t len) {
+     return 1;
+ }
+ 
++extern "C" int ds4_gpu_compute_capability(void) {
++    if (g_n_gpus < 1 || g_gpu[0].device_id < 0) return -1;
++    cudaDeviceProp prop;
++    memset(&prop, 0, sizeof(prop));
++    if (cudaGetDeviceProperties(&prop, g_gpu[0].device_id) != cudaSuccess) return -1;
++    return prop.major * 10 + prop.minor;
++}
++
+ static void qwen_q8k_ws_release(void); /* defined with the dp4a workspace */
+ 
+ extern "C" void ds4_gpu_cleanup(void) {
+diff --git a/ds4_gpu.h b/ds4_gpu.h
+index e103fd3c..1d8fe72f 100644
+--- a/ds4_gpu.h
++++ b/ds4_gpu.h
+@@ -51,6 +51,9 @@ void ds4_gpu_cleanup(void);
+  * name.  Callers that must not silently run on another GPU compare this
+  * against the expected name. */
+ int ds4_gpu_device_name(char *buf, uint64_t len);
++/* The compute capability of the device the backend opened, as major * 10 +
++ * minor (for example 86 for sm_86), or -1 when no CUDA device is open. */
++int ds4_gpu_compute_capability(void);
+ 
+ ds4_gpu_tensor *ds4_gpu_tensor_alloc(uint64_t bytes);
+ ds4_gpu_tensor *ds4_gpu_tensor_alloc_managed(uint64_t bytes);
+diff --git a/ds4_metal.m b/ds4_metal.m
+index 39feb0ba..d1a40f8d 100644
+--- a/ds4_metal.m
++++ b/ds4_metal.m
+@@ -2784,6 +2784,11 @@ static int ds4_gpu_device_name_contains(const char *needle) {
+     return g_metal_device_name[0] != '\0' && strstr(g_metal_device_name, needle) != NULL;
+ }
+ 
++int ds4_gpu_compute_capability(void) {
++    /* Metal has no CUDA compute-capability identity. */
++    return -1;
++}
++
+ int ds4_gpu_device_is_pre_m5_apple_silicon(void) {
+     return strncmp(g_metal_device_name, "Apple M", 7) == 0 &&
+            g_metal_device_name[7] >= '1' &&
+diff --git a/tests/test_bonsai25_mtp.c b/tests/test_bonsai25_mtp.c
+index dbae1048..bc17dd8a 100644
+--- a/tests/test_bonsai25_mtp.c
++++ b/tests/test_bonsai25_mtp.c
+@@ -759,13 +759,189 @@ static void check_short_continuation_sync(ds4_engine *engine) {
+         free(continued.v);
+         fail("sync after a one-token continuation failed");
+     }
++
++    anchor = ds4_session_argmax(session);
++    int drafts[8];
++    const int k = ds4_session_builtin_mtp_draft(session, anchor, 3, drafts, err, sizeof(err));
++    if (k != 3) fail("the MTP cache did not survive a short continuation sync");
++
++    /* The catch-up must leave a usable speculative block, not merely a
++     * non-error draft call: verify and compare continued generation with the
++     * serial control the same way the ordinary off/on gate does. */
++    int control[4];
++    serial_decode(engine, continued.v, continued.len, 4, control);
++    if (ds4_session_builtin_mtp_verify(session, anchor, drafts, k, err, sizeof(err)) != 0) fail(err);
++    int resumed[4];
++    got = 0;
++    resumed[got++] = anchor;
++    int accepted = 0, next_anchor = -1;
++    for (int row = 0; row <= k; row++) {
++        if (ds4_session_builtin_mtp_verify_select(session, row) != 0) fail("verify select failed");
++        const int candidate = ds4_session_argmax(session);
++        if (row < k && candidate == drafts[row]) {
++            accepted++;
++            continue;
++        }
++        next_anchor = candidate;
++        break;
++    }
++    if (next_anchor < 0) fail("the short continuation lost its next anchor");
++    if (ds4_session_builtin_mtp_verify_commit(session, 1 + accepted, err, sizeof(err)) != 0) fail(err);
++    for (int i = 0; i < accepted && got < 4; i++) resumed[got++] = drafts[i];
++    anchor = next_anchor;
++    while (got < 4) mtp_step(session, 3, &anchor, resumed, &got, 4, err);
++    for (int i = 0; i < 4; i++) {
++        if (resumed[i] != control[i]) fail("the short continuation changed continued generation");
++    }
++    printf("{\"check\":\"short-continuation-sync\",\"drafts\":%d,\"tokens_equal\":true}\n", k);
+     free(continued.v);
++    ds4_session_free(session);
++}
++
++/* `OFF` frees the MTP cache, so a later `ON` at an already synchronized
++ * checkpoint must rebuild it from the committed transcript instead of
++ * refusing.  The prompt case proves the immediate transition; the plain
++ * generation case proves the replay covers tokens produced while MTP was
++ * off. */
++static void check_off_on_after_prompt(ds4_engine *engine) {
++    const int *prompt;
++    int prompt_len;
++    read_prompt(&prompt, &prompt_len);
++    int control[8];
++    mtp_run control_run;
++    mtp_decode(engine, prompt, prompt_len, 8, control, 3, &control_run);
++
++    ds4_session *session = open_session(engine);
++    char err[256] = {0};
++    if (ds4_session_builtin_mtp_configure(session, DS4_BUILTIN_MTP_ON, 3, 0.0f, err, sizeof(err)) != 0) {
++        fail(err);
++    }
++    ds4_tokens tokens = make_tokens(prompt, prompt_len);
++    if (ds4_session_sync(session, &tokens, err, sizeof(err)) != 0) fail(err);
++    free(tokens.v);
++    const int anchor_before = ds4_session_argmax(session);
++
++    if (ds4_session_builtin_mtp_configure(session, DS4_BUILTIN_MTP_OFF, 0, NAN, err, sizeof(err)) != 0) {
++        fail(err);
++    }
++    if (ds4_session_builtin_mtp_configure(session, DS4_BUILTIN_MTP_ON, 3, 0.0f, err, sizeof(err)) != 0) {
++        fail("enabling MTP at a synchronized checkpoint must rebuild its cache");
++    }
++    int mode = -1, cap = 0;
++    float pmin = NAN;
++    if (ds4_session_builtin_mtp_resolved(session, &mode, &cap, &pmin) != 0) fail("resolved config failed");
++    if (mode != DS4_BUILTIN_MTP_ON || cap != 3 || pmin != 0.0f) {
++        fail("re-enabled MTP keeps the explicit 3/0 profile");
++    }
++    if (ds4_session_argmax(session) != anchor_before) {
++        fail("re-enabling MTP at a checkpoint changed the chosen continuation");
++    }
+ 
++    int drafts[8], out[8], got = 0;
++    const int k = ds4_session_builtin_mtp_draft(session, anchor_before, 3, drafts, err, sizeof(err));
++    if (k != 3) fail("re-enabled MTP at a synchronized prompt must offer three drafts");
++    if (ds4_session_builtin_mtp_verify(session, anchor_before, drafts, k, err, sizeof(err)) != 0) fail(err);
++    int accepted = 0, next_anchor = -1;
++    for (int row = 0; row <= k; row++) {
++        if (ds4_session_builtin_mtp_verify_select(session, row) != 0) fail("verify select failed");
++        const int candidate = ds4_session_argmax(session);
++        if (row < k && candidate == drafts[row]) {
++            accepted++;
++            continue;
++        }
++        next_anchor = candidate;
++        break;
++    }
++    if (next_anchor < 0) fail("the reactivated block lost its next anchor");
++    if (ds4_session_builtin_mtp_verify_commit(session, 1 + accepted, err, sizeof(err)) != 0) fail(err);
++    out[got++] = anchor_before;
++    for (int i = 0; i < accepted && got < 8; i++) out[got++] = drafts[i];
++    int anchor = next_anchor;
++    while (got < 8) mtp_step(session, 3, &anchor, out, &got, 8, err);
++    for (int i = 0; i < 8; i++) {
++        if (out[i] != control[i]) fail("re-enabling MTP at a prompt changed continued generation");
++    }
++    uint64_t blocks = 0, offered = 0, drafts_accepted = 0, discarded = 0;
++    if (ds4_session_builtin_mtp_metrics(session, &blocks, &offered, &drafts_accepted, &discarded) != 0) {
++        fail("metrics failed");
++    }
++    if (blocks == 0 || offered == 0 || drafts_accepted == 0) {
++        fail("re-enabled MTP must actually draft and accept tokens");
++    }
++    printf("{\"check\":\"off-on-after-prompt\",\"drafts\":%d,\"offered\":%llu,"
++           "\"accepted\":%llu,\"tokens_equal\":true}\n", k,
++           (unsigned long long)offered, (unsigned long long)drafts_accepted);
++    ds4_session_free(session);
++}
++
++static void check_off_on_after_plain_generation(ds4_engine *engine) {
++    const int *prompt;
++    int prompt_len;
++    read_prompt(&prompt, &prompt_len);
++    int control[8];
++    mtp_run control_run;
++    mtp_decode(engine, prompt, prompt_len, 8, control, 3, &control_run);
++
++    ds4_session *session = open_session(engine);
++    char err[256] = {0};
++    if (ds4_session_builtin_mtp_configure(session, DS4_BUILTIN_MTP_ON, 3, 0.0f, err, sizeof(err)) != 0) {
++        fail(err);
++    }
++    ds4_tokens tokens = make_tokens(prompt, prompt_len);
++    if (ds4_session_sync(session, &tokens, err, sizeof(err)) != 0) fail(err);
++    free(tokens.v);
++    int anchor = ds4_session_argmax(session), got = 0, out[8];
++    mtp_step(session, 3, &anchor, out, &got, 8, err);
++
++    if (ds4_session_builtin_mtp_configure(session, DS4_BUILTIN_MTP_OFF, 0, NAN, err, sizeof(err)) != 0) {
++        fail(err);
++    }
++    for (int i = 0; i < 2 && got < 8; i++) {
++        const int next = ds4_session_argmax(session);
++        if (next < 0) fail("plain continuation argmax failed");
++        out[got++] = next;
++        if (ds4_session_eval(session, next, err, sizeof(err)) != 0) fail(err);
++    }
++    if (ds4_session_builtin_mtp_configure(session, DS4_BUILTIN_MTP_ON, 3, 0.0f, err, sizeof(err)) != 0) {
++        fail("enabling MTP after plain generation must rebuild its cache");
++    }
+     anchor = ds4_session_argmax(session);
+     int drafts[8];
+     const int k = ds4_session_builtin_mtp_draft(session, anchor, 3, drafts, err, sizeof(err));
+-    if (k < 0) fail("the MTP cache did not survive a short continuation sync");
+-    printf("{\"check\":\"short-continuation-sync\",\"drafts\":%d}\n", k);
++    if (k != 3) fail("re-enabled MTP after plain generation must offer three drafts");
++    if (ds4_session_builtin_mtp_verify(session, anchor, drafts, k, err, sizeof(err)) != 0) fail(err);
++    int accepted = 0, next_anchor = -1;
++    for (int row = 0; row <= k; row++) {
++        if (ds4_session_builtin_mtp_verify_select(session, row) != 0) fail("verify select failed");
++        const int candidate = ds4_session_argmax(session);
++        if (row < k && candidate == drafts[row]) {
++            accepted++;
++            continue;
++        }
++        next_anchor = candidate;
++        break;
++    }
++    if (next_anchor < 0) fail("the reactivated block lost its next anchor");
++    if (ds4_session_builtin_mtp_verify_commit(session, 1 + accepted, err, sizeof(err)) != 0) fail(err);
++    if (got < 8) out[got++] = anchor;
++    for (int i = 0; i < accepted && got < 8; i++) out[got++] = drafts[i];
++    anchor = next_anchor;
++    while (got < 8) mtp_step(session, 3, &anchor, out, &got, 8, err);
++    for (int i = 0; i < 8; i++) {
++        if (out[i] != control[i]) {
++            fail("re-enabling MTP after plain generation changed continued generation");
++        }
++    }
++    uint64_t blocks = 0, offered = 0, drafts_accepted = 0, discarded = 0;
++    if (ds4_session_builtin_mtp_metrics(session, &blocks, &offered, &drafts_accepted, &discarded) != 0) {
++        fail("metrics failed");
++    }
++    if (blocks == 0 || offered == 0 || drafts_accepted == 0) {
++        fail("re-enabled MTP after plain generation must draft and accept tokens");
++    }
++    printf("{\"check\":\"off-on-after-plain\",\"drafts\":%d,\"offered\":%llu,"
++           "\"accepted\":%llu,\"tokens_equal\":true}\n", k,
++           (unsigned long long)offered, (unsigned long long)drafts_accepted);
+     ds4_session_free(session);
+ }
+ 
+@@ -921,8 +1097,9 @@ static void check_open_verify_refusals(ds4_engine *engine) {
+ 
+ /* A bounded real-model profile for compute-sanitizer: one prefill, one
+  * four-row verify, a snapshot round trip, a mismatch/zero-acceptance block,
+- * one two-row verify and the open-verify refusal guard.  The full gate stays
+- * the default; this only keeps memcheck's launch overhead tractable. */
++ * one two-row verify, the open-verify refusal guard and one checkpoint MTP
++ * rebuild.  The full gate stays the default; this only keeps memcheck's launch
++ * overhead tractable. */
+ static void check_sanitizer(ds4_engine *engine) {
+     const int *prompt;
+     int prompt_len;
+@@ -984,7 +1161,21 @@ static void check_sanitizer(ds4_engine *engine) {
+     }
+     if (next_anchor < 0) fail("the sanitizer two-row verify lost its next anchor");
+     if (ds4_session_builtin_mtp_verify_commit(session, 1 + accepted, err, sizeof(err)) != 0) fail(err);
+-    printf("{\"check\":\"sanitizer-profile\",\"tokens_equal\":true,\"rows\":4}\n");
++
++    if (ds4_session_builtin_mtp_configure(session, DS4_BUILTIN_MTP_OFF, 0, NAN, err, sizeof(err)) != 0) {
++        fail("sanitizer MTP off failed");
++    }
++    if (ds4_session_builtin_mtp_configure(session, DS4_BUILTIN_MTP_ON, 3, 0.0f, err, sizeof(err)) != 0) {
++        fail("sanitizer MTP reactivation failed");
++    }
++    anchor = ds4_session_argmax(session);
++    const int k3 = ds4_session_builtin_mtp_draft(session, anchor, 3, drafts, err, sizeof(err));
++    if (k3 != 3) fail("the sanitizer checkpoint rebuild offers three drafts");
++    if (ds4_session_builtin_mtp_verify(session, anchor, drafts, k3, err, sizeof(err)) != 0) fail(err);
++    if (ds4_session_builtin_mtp_verify_select(session, 0) != 0) fail("sanitizer reactivation select failed");
++    if (ds4_session_builtin_mtp_verify_commit(session, 1, err, sizeof(err)) != 0) fail(err);
++    printf("{\"check\":\"sanitizer-profile\",\"tokens_equal\":true,\"rows\":4,"
++           "\"reactivated_drafts\":%d}\n", k3);
+     free(tokens.v);
+     ds4_session_free(session);
+ }
+@@ -1066,6 +1257,8 @@ int main(int argc, char **argv) {
+            (unsigned long long)run.calls, (unsigned long long)run.rows,
+            (unsigned long long)run.serial_calls, run.max_rows, run.full, run.partial, run.zero);
+     check_short_continuation_sync(engine);
++    check_off_on_after_prompt(engine);
++    check_off_on_after_plain_generation(engine);
+     check_rf3(engine);
+     check_open_verify_refusals(engine);
+     ds4_engine_close(engine);

@@ -10,3 +10,4 @@ nixpkgs:
     - cuda_compat
     - cuda_nvrtc
     - libcublas
+    - cuda_sanitizer_api

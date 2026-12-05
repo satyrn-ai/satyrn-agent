@@ -1,0 +1,1106 @@
+From 08b2f8af23ac3e5d7b80c53ae3b8f80de496f965 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Roch=C3=A9=20Compaan?= <roche@upfrontsoftware.co.za>
+Date: Wed, 2 Dec 2026 18:55:56 +0200
+Subject: [PATCH 21/28] Add Bonsai 2.5 PQ2_0 host loading groundwork
+
+Recognize the PQ2_0 GGUF type with its group-128/34-byte layout, accept it in
+the Bonsai folded-weight contract while refusing mixed packings, and keep the
+graph dispatch closed so a CUDA build names the missing Metal packing before
+launch. Coverage includes an independent recorded-byte PQ2_0 product
+reference, layout/context/fault tests, and an MTP-off guard in the live
+harness. This is host groundwork only; Metal products and live PQ2_0 parity
+remain blocked.
+---
+ ds4.c                      | 149 +++++++---
+ tests/bonsai25_test.c      |  51 +++-
+ tests/bonsai25_test.h      |  16 +-
+ tests/test_bonsai25_host.c | 586 ++++++++++++++++++++++++++++++++++++-
+ tests/test_bonsai25_live.c |  12 +-
+ 5 files changed, 757 insertions(+), 57 deletions(-)
+
+diff --git a/ds4.c b/ds4.c
+index 0c5ec7a2..20c571b4 100644
+--- a/ds4.c
++++ b/ds4.c
+@@ -2375,6 +2375,7 @@ static const gguf_type_info gguf_types[] = {
+     [30] = {"bf16",     1,   2},
+     [39] = {"mxfp4",   32,  17},
+     [42] = {"q2_0",    64,  18},
++    [142] = {"pq2_0", 128,  34},
+ };
+ 
+ enum {
+@@ -2394,8 +2395,9 @@ enum {
+     DS4_TENSOR_BF16     = 30,
+     DS4_TENSOR_MXFP4    = 39,
+     /* Bonsai 2.5: upstream Q2_0 at group 64 is the correctness scaffold; the
+-     * Prism group-128 PQ2_0 and the ternary PTQ1_0 are the product packings
+-     * and stay unsupported until their own task lands. */
++     * Prism group-128 PQ2_0 is the Metal product packing, loaded and laid out
++     * here, and the ternary PTQ1_0 stays unsupported until its own task
++     * lands. */
+     DS4_TENSOR_Q2_0     = 42,
+     DS4_TENSOR_PQ2_0    = 142,
+     DS4_TENSOR_PTQ1_0   = 143,
+@@ -5799,18 +5801,32 @@ static void weights_validate_qwen4_layout(
+ 
+ /* qwen35 projections: the qwen4 dense types plus the K-quants of the common
+  * Q4_K_M recipes, which the Metal graph multiplies through the Q4_K and Q6_K
+- * dense kernels, and — for the Bonsai 2.5 variant only — its group-64 Q2_0
+- * rows, which the fingerprint has already laid out. */
++ * dense kernels, and — for the Bonsai 2.5 variant only — its folded Q2_0 and
++ * PQ2_0 rows, which the fingerprint has already laid out.  The graph still
++ * has to have a dispatch for the packing it is given. */
+ static bool tensor_type_is_qwen35_dense(uint32_t type) {
+     return tensor_type_is_qwen4_dense(type) || type == DS4_TENSOR_Q4_K || type == DS4_TENSOR_Q6_K ||
+-           (type == DS4_TENSOR_Q2_0 && ds4_model_is_bonsai25());
++           ((type == DS4_TENSOR_Q2_0 || type == DS4_TENSOR_PQ2_0) && ds4_model_is_bonsai25());
++}
++
++/* Name a Bonsai product packing explicitly when it has no dispatch in this
++ * build, so a wrong-artifact run fails with a packing/backend error instead of
++ * a bare ggml type number. */
++static const char *qwen35_packing_hint(uint32_t type) {
++    if (type == DS4_TENSOR_PQ2_0) {
++        return " (the Bonsai 2.5 PQ2_0 Metal packing has no dispatch in this build)";
++    }
++    if (type == DS4_TENSOR_PTQ1_0) {
++        return " (the Bonsai 2.5 PTQ1_0 CUDA packing has no dispatch in this build)";
++    }
++    return "";
+ }
+ 
+ static void tensor_expect_qwen35_dense_layout(const ds4_tensor *t, uint64_t d0, uint64_t d1) {
+     if (!t) ds4_die("internal error: missing tensor while validating layout");
+     if (!tensor_type_is_qwen35_dense(t->type)) {
+-        fprintf(stderr, "ds4: tensor %.*s has type %u, expected Q4_K, Q6_K, Q8_0, Q4_0, F16, BF16 or F32\n",
+-                (int)t->name.len, t->name.ptr, t->type);
++        fprintf(stderr, "ds4: tensor %.*s has type %u, expected Q4_K, Q6_K, Q8_0, Q4_0, F16, BF16 or F32%s\n",
++                (int)t->name.len, t->name.ptr, t->type, qwen35_packing_hint(t->type));
+         exit(1);
+     }
+     tensor_expect_layout(t, t->type, 2, d0, d1, 0);
+@@ -7423,6 +7439,9 @@ static void config_validate_qwen4_model(const ds4_model *m) {
+ enum {
+     BONSAI25_Q2_0_BLOCK_ELEMS = 64,
+     BONSAI25_Q2_0_BLOCK_BYTES = 18,
++    /* Prism PQ2_0: the same 2-bit codec with one fp16 scale per 128 values */
++    BONSAI25_PQ2_0_BLOCK_ELEMS = 128,
++    BONSAI25_PQ2_0_BLOCK_BYTES = 34,
+     BONSAI25_FWHT_MAX_BLOCK = 4096,
+ };
+ 
+@@ -7489,13 +7508,12 @@ static bool bonsai25_fwht_block_supported(uint64_t n) {
+  * byte size a loader or kernel must allocate. A refusal publishes nothing. */
+ static bool bonsai25_q2_0_layout(const ds4_tensor *t, uint32_t block_size,
+                                  bonsai25_q2_0_sizes *out, const char **error) {
+-    static const char *const wrong_type = "Bonsai Q2_0 tensor has the wrong type";
+-    static const char *const pq2_0 = "the Bonsai 2.5 PQ2_0 packing is not supported by this build";
++    static const char *const wrong_type = "Bonsai folded tensor has the wrong type";
+     static const char *const ptq1_0 = "the Bonsai 2.5 PTQ1_0 packing is not supported by this build";
+-    static const char *const bad_shape = "Bonsai Q2_0 tensor has an unsupported shape";
+-    static const char *const overflow = "Bonsai Q2_0 tensor dimensions overflow";
+-    static const char *const oversize = "Bonsai Q2_0 tensor exceeds the allocation limit";
+-    static const char *const short_buffer = "Bonsai Q2_0 tensor byte size does not match its shape";
++    static const char *const bad_shape = "Bonsai folded tensor has an unsupported shape";
++    static const char *const overflow = "Bonsai folded tensor dimensions overflow";
++    static const char *const oversize = "Bonsai folded tensor exceeds the allocation limit";
++    static const char *const short_buffer = "Bonsai folded tensor byte size does not match its shape";
+ 
+     if (!out || !error) return false;
+     memset(out, 0, sizeof(*out));
+@@ -7504,21 +7522,27 @@ static bool bonsai25_q2_0_layout(const ds4_tensor *t, uint32_t block_size,
+         *error = bad_shape;
+         return false;
+     }
+-    if (t->type == DS4_TENSOR_PQ2_0) {
+-        *error = pq2_0;
+-        return false;
+-    }
+-    if (t->type == DS4_TENSOR_PTQ1_0) {
++    /* Q2_0 is the group-64 correctness scaffold; PQ2_0 is the group-128
++     * Metal product packing.  Both use the same 2-bit codec and the same
++     * transform-aligned row contract. */
++    uint64_t block_elems = 0;
++    uint64_t block_bytes = 0;
++    if (t->type == DS4_TENSOR_Q2_0) {
++        block_elems = BONSAI25_Q2_0_BLOCK_ELEMS;
++        block_bytes = BONSAI25_Q2_0_BLOCK_BYTES;
++    } else if (t->type == DS4_TENSOR_PQ2_0) {
++        block_elems = BONSAI25_PQ2_0_BLOCK_ELEMS;
++        block_bytes = BONSAI25_PQ2_0_BLOCK_BYTES;
++    } else if (t->type == DS4_TENSOR_PTQ1_0) {
+         *error = ptq1_0;
+         return false;
+-    }
+-    if (t->type != DS4_TENSOR_Q2_0) {
++    } else {
+         *error = wrong_type;
+         return false;
+     }
+     if (!bonsai25_fwht_block_supported(block_size) || t->ndim != 2 ||
+         t->dim[0] == 0 || t->dim[1] == 0 ||
+-        t->dim[0] % block_size != 0 || t->dim[0] % BONSAI25_Q2_0_BLOCK_ELEMS != 0) {
++        t->dim[0] % block_size != 0 || t->dim[0] % block_elems != 0) {
+         *error = bad_shape;
+         return false;
+     }
+@@ -7528,12 +7552,12 @@ static bool bonsai25_q2_0_layout(const ds4_tensor *t, uint32_t block_size,
+         *error = overflow;
+         return false;
+     }
+-    const uint64_t blocks = cols / BONSAI25_Q2_0_BLOCK_ELEMS;
+-    if (blocks > UINT64_MAX / BONSAI25_Q2_0_BLOCK_BYTES) {
++    const uint64_t blocks = cols / block_elems;
++    if (blocks > UINT64_MAX / block_bytes) {
+         *error = overflow;
+         return false;
+     }
+-    const uint64_t row_bytes = blocks * BONSAI25_Q2_0_BLOCK_BYTES;
++    const uint64_t row_bytes = blocks * block_bytes;
+     if (rows > UINT64_MAX / row_bytes) {
+         *error = overflow;
+         return false;
+@@ -7833,14 +7857,44 @@ static const ds4_tensor *bonsai25_find_named(const ds4_model *m, ds4_str name) {
+     return NULL;
+ }
+ 
+-static bool bonsai25_require_q2_0(const ds4_tensor *t, uint32_t block_size, const char **error) {
++/* Every folded dense weight of one artifact must use the same packing.
++ * `folded_type` starts at 0 and is filled by the first accepted tensor, so a
++ * mixed Q2_0/PQ2_0 pack is refused as a malformed artifact instead of letting
++ * two decoders disagree at run time. */
++static bool bonsai25_folded_layout(const ds4_tensor *t, uint32_t block_size,
++                                   uint32_t *folded_type, const char **error) {
+     bonsai25_q2_0_sizes sizes;
+-    return bonsai25_q2_0_layout(t, block_size, &sizes, error);
++    if (!bonsai25_q2_0_layout(t, block_size, &sizes, error)) return false;
++    if (*folded_type == 0) {
++        *folded_type = t->type;
++    } else if (*folded_type != t->type) {
++        *error = "the Bonsai pack mixes Q2_0 and PQ2_0 folded weights";
++        return false;
++    }
++    return true;
+ }
+ 
++static bool bonsai25_require_folded(const ds4_model *m, const char *name,
++                                    uint32_t ndim, uint64_t d0, uint64_t d1,
++                                    uint32_t block_size, uint32_t *folded_type,
++                                    const char **error) {
++    const ds4_tensor *t = model_find_tensor(m, name);
++    if (!t) {
++        *error = "a required Bonsai weight is missing from the GGUF";
++        return false;
++    }
++    if (t->ndim != ndim || t->dim[0] != d0 || (ndim > 1 && t->dim[1] != d1)) {
++        *error = "a required Bonsai weight has the wrong shape";
++        return false;
++    }
++    return bonsai25_folded_layout(t, block_size, folded_type, error);
++}
++
++/* The higher-precision tensors (norms, MTP attention/FFN) are exact-type
++ * matches; a folded product packing in one of those slots is malformed. */
+ static bool bonsai25_require_shaped(const ds4_model *m, const char *name, uint32_t type,
+                                     uint32_t ndim, uint64_t d0, uint64_t d1,
+-                                    uint32_t block_size, const char **error) {
++                                    const char **error) {
+     const ds4_tensor *t = model_find_tensor(m, name);
+     if (!t) {
+         *error = "a required Bonsai weight is missing from the GGUF";
+@@ -7850,10 +7904,9 @@ static bool bonsai25_require_shaped(const ds4_model *m, const char *name, uint32
+         *error = "a required Bonsai weight has the wrong shape";
+         return false;
+     }
+-    if (type == DS4_TENSOR_Q2_0) return bonsai25_require_q2_0(t, block_size, error);
+     if (t->type != type) {
+         if (t->type == DS4_TENSOR_PQ2_0 || t->type == DS4_TENSOR_PTQ1_0) {
+-            *error = "a Bonsai product packing appeared in the Q2_0 variant";
++            *error = "a Bonsai product packing appeared where a higher-precision tensor is required";
+         } else {
+             *error = "a required Bonsai weight has the wrong type";
+         }
+@@ -7865,7 +7918,7 @@ static bool bonsai25_require_shaped(const ds4_model *m, const char *name, uint32
+ /* The MTP block is optional: Bonsai ships with and without one, and Qwen3.5
+  * MTP GGUFs must still load as Qwen. When `qwen35.nextn_predict_layers` says
+  * the block exists, every tensor the drafter binds has to be inventoried. */
+-static bool bonsai25_validate_mtp(const ds4_model *m, uint32_t block_size, const char **error) {
++static bool bonsai25_validate_mtp(const ds4_model *m, const char **error) {
+     const uint32_t nextn = DS4_N_NEXTN_PREDICT;
+     if (nextn == 0) return true;
+     const uint32_t il = DS4_N_LAYER - nextn;
+@@ -7917,7 +7970,7 @@ static bool bonsai25_validate_mtp(const ds4_model *m, uint32_t block_size, const
+             return false;
+         }
+         if (!bonsai25_require_shaped(m, name, required[i].type, required[i].ndim,
+-                                     dims[i][0], dims[i][1], block_size, error)) {
++                                     dims[i][0], dims[i][1], error)) {
+             *error = "a required Bonsai MTP weight is missing or has the wrong layout";
+             return false;
+         }
+@@ -7956,6 +8009,7 @@ static bool bonsai25_validate_fingerprint(const ds4_model *m, const char **error
+     ds4_array_ref names;
+     if (!bonsai25_string_array(m, "prism.hadamard.weight_names", &names, error)) return false;
+     ds4_cursor nc = cursor_at(m, names.data_pos);
++    uint32_t folded_type = 0;
+     bool token_embd_forward = false;
+     bool output_forward = false;
+     bool qkv_forward = false;
+@@ -7971,7 +8025,7 @@ static bool bonsai25_validate_fingerprint(const ds4_model *m, const char **error
+             *error = "prism.hadamard names a weight that is missing from the GGUF";
+             return false;
+         }
+-        if (!bonsai25_require_q2_0(t, hadamard.block_size, error)) return false;
++        if (!bonsai25_folded_layout(t, hadamard.block_size, &folded_type, error)) return false;
+         ds4_tensor *mutable_t = (ds4_tensor *)t;
+         mutable_t->bonsai_transform = bonsai25_gdn_v_grouped(m) &&
+             bonsai25_name_has_suffix(name, ".ssm_out.weight") ? 3u : 1u;
+@@ -8007,17 +8061,21 @@ static bool bonsai25_validate_fingerprint(const ds4_model *m, const char **error
+ 
+     const uint64_t lin_qkv = (uint64_t)DS4_N_LIN_K_HEAD * DS4_N_LIN_HEAD_DIM * 2u +
+                              (uint64_t)DS4_N_LIN_V_HEAD * DS4_N_LIN_HEAD_DIM;
+-    if (!bonsai25_require_shaped(m, "token_embd.weight", DS4_TENSOR_Q2_0, 2,
+-                                 DS4_N_EMBD, DS4_N_VOCAB, hadamard.block_size, error) ||
+-        !bonsai25_require_shaped(m, "output.weight", DS4_TENSOR_Q2_0, 2,
+-                                 DS4_N_EMBD, DS4_N_VOCAB, hadamard.block_size, error) ||
+-        !bonsai25_require_shaped(m, "blk.0.attn_qkv.weight", DS4_TENSOR_Q2_0, 2,
+-                                 DS4_N_EMBD, lin_qkv, hadamard.block_size, error) ||
+-        !bonsai25_require_shaped(m, "blk.0.ffn_down.weight", DS4_TENSOR_Q2_0, 2,
+-                                 DS4_N_FF_DENSE, DS4_N_EMBD, hadamard.block_size, error)) {
++    if (!bonsai25_require_folded(m, "token_embd.weight", 2,
++                                 DS4_N_EMBD, DS4_N_VOCAB, hadamard.block_size,
++                                 &folded_type, error) ||
++        !bonsai25_require_folded(m, "output.weight", 2,
++                                 DS4_N_EMBD, DS4_N_VOCAB, hadamard.block_size,
++                                 &folded_type, error) ||
++        !bonsai25_require_folded(m, "blk.0.attn_qkv.weight", 2,
++                                 DS4_N_EMBD, lin_qkv, hadamard.block_size,
++                                 &folded_type, error) ||
++        !bonsai25_require_folded(m, "blk.0.ffn_down.weight", 2,
++                                 DS4_N_FF_DENSE, DS4_N_EMBD, hadamard.block_size,
++                                 &folded_type, error)) {
+         return false;
+     }
+-    return bonsai25_validate_mtp(m, hadamard.block_size, error);
++    return bonsai25_validate_mtp(m, error);
+ }
+ 
+ /* Distinguish the dense qwen35 family members before any weight binding.
+@@ -60111,7 +60169,10 @@ static bool qwen35_graph_dense_ok(const ds4_tensor *t) {
+ 
+ static bool qwen35_graph_weights_supported(const ds4_weights *w) {
+     if (!qwen35_graph_dense_ok(w->token_embd) || !qwen35_graph_dense_ok(w->output) || !w->output_norm) {
+-        fprintf(stderr, "ds4: qwen35 GPU graph: unsupported embedding or output head type\n");
++        const ds4_tensor *bad = !qwen35_graph_dense_ok(w->token_embd) ? w->token_embd
++                              : !qwen35_graph_dense_ok(w->output) ? w->output : NULL;
++        fprintf(stderr, "ds4: qwen35 GPU graph: unsupported embedding or output head type %u%s\n",
++                bad ? bad->type : 0u, bad ? qwen35_packing_hint(bad->type) : "");
+         return false;
+     }
+     if (w->token_embd->type == DS4_TENSOR_Q6_K) {
+@@ -60125,8 +60186,8 @@ static bool qwen35_graph_weights_supported(const ds4_weights *w) {
+             l->attn_q, l->attn_k, l->attn_v, l->attn_output, l->ffn_gate, l->ffn_up, l->ffn_down };
+         for (int i = 0; i < 12; i++) {
+             if (dense[i] && !qwen35_graph_dense_ok(dense[i])) {
+-                fprintf(stderr, "ds4: qwen35 GPU graph: unsupported dense weight type %u in layer %u\n",
+-                        dense[i]->type, il);
++                fprintf(stderr, "ds4: qwen35 GPU graph: unsupported dense weight type %u in layer %u%s\n",
++                        dense[i]->type, il, qwen35_packing_hint(dense[i]->type));
+                 return false;
+             }
+         }
+diff --git a/tests/bonsai25_test.c b/tests/bonsai25_test.c
+index 32e7385f..b567818c 100644
+--- a/tests/bonsai25_test.c
++++ b/tests/bonsai25_test.c
+@@ -121,4 +121,53 @@ void bonsai25_tiny_graph_matrix(const double *w, size_t rows, size_t cols,
+     free(h);
+     free(r);
+     free(z);
+-}
+\ No newline at end of file
++}
++
++/* ---- PQ2_0: Prism group-128 packing of the same 2-bit codec ----------- */
++
++enum {
++    PQ2_0_BLOCK_ELEMS = 128,
++    PQ2_0_BLOCK_BYTES = 34,
++};
++
++/* IEEE binary16 to double, written here so an expected value never passes
++ * through a production fp16 helper. */
++static double pq2_0_scale(const uint8_t *block) {
++    const uint16_t h = (uint16_t)(block[0] | (block[1] << 8));
++    const int sign = (h >> 15) & 1;
++    const int exponent = (h >> 10) & 0x1f;
++    const int mantissa = h & 0x3ff;
++    double v;
++    if (exponent == 0) {
++        v = ldexp((double)mantissa, -24);
++    } else if (exponent == 31) {
++        v = mantissa ? NAN : INFINITY;
++    } else {
++        v = ldexp((double)(mantissa | 0x400), exponent - 25);
++    }
++    return sign ? -v : v;
++}
++
++bool bonsai25_pq2_0_product_ref(const uint8_t *packed, const double *x, double *y,
++                                size_t rows, size_t k) {
++    if (!packed || !x || !y || rows == 0 || k == 0) return false;
++    if (k % PQ2_0_BLOCK_ELEMS != 0) return false;
++    const size_t blocks = k / PQ2_0_BLOCK_ELEMS;
++    if (blocks > SIZE_MAX / PQ2_0_BLOCK_BYTES) return false;
++    const size_t row_bytes = blocks * PQ2_0_BLOCK_BYTES;
++    if (rows > SIZE_MAX / row_bytes) return false;
++    for (size_t r = 0; r < rows; r++) {
++        const uint8_t *row = packed + r * row_bytes;
++        double acc = 0;
++        for (size_t b = 0; b < blocks; b++) {
++            const uint8_t *block = row + b * PQ2_0_BLOCK_BYTES;
++            const double d = pq2_0_scale(block);
++            for (size_t j = 0; j < PQ2_0_BLOCK_ELEMS; j++) {
++                const unsigned q = (block[2 + j / 4] >> (2 * (j % 4))) & 3u;
++                acc += ((double)q - 1.0) * d * x[b * PQ2_0_BLOCK_ELEMS + j];
++            }
++        }
++        y[r] = acc;
++    }
++    return true;
++}
+diff --git a/tests/bonsai25_test.h b/tests/bonsai25_test.h
+index 275850ce..80602b3c 100644
+--- a/tests/bonsai25_test.h
++++ b/tests/bonsai25_test.h
+@@ -38,4 +38,18 @@ void bonsai25_tiny_graph_matrix(const double *w, size_t rows, size_t cols,
+                                 const uint8_t *signs, const double *x,
+                                 size_t tokens, bool inverse, double *out);
+ 
+-#endif
+\ No newline at end of file
++/* PQ2_0: the Prism group-128 packing of the same 2-bit codec as Q2_0.  One
++ * block is a little-endian fp16 scale followed by 32 bytes of four 2-bit
++ * codes; value k is (code - 1) * scale, so code 1 is zero and codes 0/2/3
++ * are -d/+d/+2d.  A row is k/128 blocks.
++ *
++ * `bonsai25_pq2_0_product_ref` decodes `rows` packed rows and multiplies each
++ * by the k-wide `x`, writing y[row] = sum_k decode(packed[row], k) * x[k].
++ * It returns false and writes nothing when the geometry cannot be represented
++ * (a null buffer, no rows or columns, k not a multiple of 128, or a
++ * rows-by-row-bytes product that overflows size_t).  Expected values in the
++ * PQ2_0 tests come from here, never from a production decoder. */
++bool bonsai25_pq2_0_product_ref(const uint8_t *packed, const double *x, double *y,
++                                size_t rows, size_t k);
++
++#endif
+diff --git a/tests/test_bonsai25_host.c b/tests/test_bonsai25_host.c
+index 02151178..977dcc08 100644
+--- a/tests/test_bonsai25_host.c
++++ b/tests/test_bonsai25_host.c
+@@ -178,6 +178,429 @@ static void check_tiny_graphs(void) {
+     check_tiny_graph(1024, 2);
+ }
+ 
++/* ---- PQ2_0 decoding and products -------------------------------------- */
++
++enum {
++    PQ2_0_BLOCK_ELEMS = 128,
++    PQ2_0_BLOCK_BYTES = 34,
++};
++
++/* Two recorded rows from the pinned PQ2_0 artifact
++ * (Ternary-Bonsai-2.5-27B-PQ2_0-mtp.gguf, sha256 ededc9fc...aa6c23):
++ * blk.0.ffn_down.weight row 0, first four blocks (k = 512), and
++ * blk.0.attn_qkv.weight row 0, first block (k = 128).  The packed bytes are
++ * the GGUF tensor data; the weights are the PrismML reference runtime's
++ * dequantization (PrismML-Eng/llama.cpp 41c86f7, ggml/src/ggml-quants.c
++ * dequantize_row_pq2_0), not this repository's decoder.  Both rows are
++ * ternary, so they pin the zero and sign levels of the codec. */
++static const uint8_t recorded_pq2_0_ffn_down[136] = {
++    0xda,0x21,0x15,0x14,0x69,0x56,0x4a,0x5a,0x06,0x01,0x18,0x86,0x26,0x02,0x48,0xa0,
++    0x10,0x15,0x8a,0x05,0x22,0x40,0xa1,0x5a,0x51,0xa4,0x8a,0x98,0x05,0x05,0x49,0x41,
++    0x28,0x02,0x8d,0x22,0x45,0x48,0xa5,0x2a,0x64,0x26,0x50,0x18,0x25,0x82,0x01,0x09,
++    0x88,0xaa,0x05,0x09,0x60,0xa6,0x10,0xa5,0x24,0x45,0x95,0x16,0x68,0x29,0x08,0x9a,
++    0x20,0x41,0x45,0x01,0x9d,0x21,0x82,0x61,0xa4,0x06,0x12,0x84,0x58,0x42,0x01,0x28,
++    0xa9,0x5a,0x94,0x05,0x14,0x56,0x15,0x09,0x14,0x22,0x56,0xa0,0x24,0x48,0xa0,0x69,
++    0x82,0x40,0x16,0x69,0x22,0x69,0xa6,0x21,0x55,0x46,0x40,0x55,0x06,0xa1,0x64,0x08,
++    0x29,0x58,0xa9,0x06,0x66,0x96,0x66,0x82,0x22,0x8a,0x60,0x61,0x40,0x24,0x86,0x00,
++    0x61,0x22,0x84,0x08,0x91,0x59,0x04,0x48,
++};
++static const double recorded_pq2_0_ffn_down_w[512] = {
++    0x0p+0,0x0p+0,0x0p+0,-0x1.768p-7,
++    -0x1.768p-7,0x0p+0,0x0p+0,-0x1.768p-7,
++    0x0p+0,0x1.768p-7,0x1.768p-7,0x0p+0,
++    0x1.768p-7,0x0p+0,0x0p+0,0x0p+0,
++    0x1.768p-7,0x1.768p-7,-0x1.768p-7,0x0p+0,
++    0x1.768p-7,0x1.768p-7,0x0p+0,0x0p+0,
++    0x1.768p-7,0x0p+0,-0x1.768p-7,-0x1.768p-7,
++    0x0p+0,-0x1.768p-7,-0x1.768p-7,-0x1.768p-7,
++    -0x1.768p-7,0x1.768p-7,0x0p+0,-0x1.768p-7,
++    0x1.768p-7,0x0p+0,-0x1.768p-7,0x1.768p-7,
++    0x1.768p-7,0x0p+0,0x1.768p-7,-0x1.768p-7,
++    0x1.768p-7,-0x1.768p-7,-0x1.768p-7,-0x1.768p-7,
++    -0x1.768p-7,0x1.768p-7,-0x1.768p-7,0x0p+0,
++    -0x1.768p-7,-0x1.768p-7,0x1.768p-7,0x1.768p-7,
++    -0x1.768p-7,-0x1.768p-7,0x0p+0,-0x1.768p-7,
++    0x0p+0,0x0p+0,0x0p+0,-0x1.768p-7,
++    0x1.768p-7,0x1.768p-7,-0x1.768p-7,0x1.768p-7,
++    0x0p+0,0x0p+0,-0x1.768p-7,-0x1.768p-7,
++    0x1.768p-7,-0x1.768p-7,0x1.768p-7,-0x1.768p-7,
++    -0x1.768p-7,-0x1.768p-7,-0x1.768p-7,0x0p+0,
++    0x0p+0,-0x1.768p-7,0x1.768p-7,0x1.768p-7,
++    0x1.768p-7,0x1.768p-7,0x0p+0,0x0p+0,
++    0x0p+0,-0x1.768p-7,0x0p+0,0x0p+0,
++    -0x1.768p-7,0x0p+0,0x1.768p-7,0x1.768p-7,
++    0x1.768p-7,0x1.768p-7,-0x1.768p-7,0x1.768p-7,
++    -0x1.768p-7,0x1.768p-7,0x0p+0,0x1.768p-7,
++    0x0p+0,0x0p+0,-0x1.768p-7,-0x1.768p-7,
++    0x0p+0,0x0p+0,-0x1.768p-7,-0x1.768p-7,
++    0x0p+0,0x1.768p-7,-0x1.768p-7,0x0p+0,
++    0x0p+0,-0x1.768p-7,-0x1.768p-7,0x0p+0,
++    -0x1.768p-7,0x1.768p-7,0x1.768p-7,-0x1.768p-7,
++    0x1.768p-7,-0x1.768p-7,-0x1.768p-7,-0x1.768p-7,
++    0x0p+0,0x0p+0,-0x1.a34p-7,0x0p+0,
++    -0x1.a34p-7,0x1.a34p-7,-0x1.a34p-7,0x0p+0,
++    0x0p+0,0x0p+0,0x1.a34p-7,0x1.a34p-7,
++    0x1.a34p-7,0x1.a34p-7,0x1.a34p-7,-0x1.a34p-7,
++    -0x1.a34p-7,0x0p+0,0x1.a34p-7,0x0p+0,
++    0x1.a34p-7,0x0p+0,0x1.a34p-7,-0x1.a34p-7,
++    -0x1.a34p-7,-0x1.a34p-7,0x0p+0,0x0p+0,
++    -0x1.a34p-7,0x1.a34p-7,0x0p+0,-0x1.a34p-7,
++    0x0p+0,0x0p+0,0x1.a34p-7,-0x1.a34p-7,
++    0x1.a34p-7,-0x1.a34p-7,-0x1.a34p-7,0x1.a34p-7,
++    0x0p+0,-0x1.a34p-7,-0x1.a34p-7,-0x1.a34p-7,
++    0x0p+0,0x1.a34p-7,-0x1.a34p-7,-0x1.a34p-7,
++    -0x1.a34p-7,0x1.a34p-7,-0x1.a34p-7,0x1.a34p-7,
++    0x1.a34p-7,0x1.a34p-7,0x1.a34p-7,0x1.a34p-7,
++    0x0p+0,0x0p+0,-0x1.a34p-7,-0x1.a34p-7,
++    0x0p+0,0x1.a34p-7,-0x1.a34p-7,-0x1.a34p-7,
++    -0x1.a34p-7,-0x1.a34p-7,0x1.a34p-7,0x0p+0,
++    0x1.a34p-7,0x0p+0,0x1.a34p-7,0x1.a34p-7,
++    -0x1.a34p-7,-0x1.a34p-7,0x0p+0,-0x1.a34p-7,
++    0x0p+0,0x0p+0,0x1.a34p-7,0x1.a34p-7,
++    -0x1.a34p-7,0x0p+0,0x1.a34p-7,-0x1.a34p-7,
++    0x0p+0,0x0p+0,-0x1.a34p-7,0x0p+0,
++    0x0p+0,0x0p+0,0x0p+0,0x1.a34p-7,
++    0x1.a34p-7,0x0p+0,0x0p+0,-0x1.a34p-7,
++    -0x1.a34p-7,0x1.a34p-7,0x1.a34p-7,0x0p+0,
++    0x0p+0,0x1.a34p-7,0x1.a34p-7,-0x1.a34p-7,
++    -0x1.a34p-7,0x1.a34p-7,-0x1.a34p-7,-0x1.a34p-7,
++    0x1.a34p-7,0x1.a34p-7,0x0p+0,0x1.a34p-7,
++    -0x1.a34p-7,-0x1.a34p-7,0x1.a34p-7,-0x1.a34p-7,
++    0x0p+0,-0x1.a34p-7,-0x1.a34p-7,0x0p+0,
++    0x0p+0,0x0p+0,-0x1.a34p-7,0x0p+0,
++    0x0p+0,-0x1.a34p-7,-0x1.a34p-7,-0x1.a34p-7,
++    0x1.674p-7,-0x1.674p-7,-0x1.674p-7,0x1.674p-7,
++    0x0p+0,-0x1.674p-7,0x1.674p-7,0x0p+0,
++    -0x1.674p-7,0x0p+0,0x1.674p-7,0x1.674p-7,
++    0x1.674p-7,0x0p+0,-0x1.674p-7,-0x1.674p-7,
++    0x1.674p-7,-0x1.674p-7,0x0p+0,-0x1.674p-7,
++    -0x1.674p-7,0x0p+0,-0x1.674p-7,0x1.674p-7,
++    -0x1.674p-7,0x1.674p-7,0x0p+0,0x0p+0,
++    0x1.674p-7,-0x1.674p-7,-0x1.674p-7,0x0p+0,
++    0x0p+0,-0x1.674p-7,-0x1.674p-7,-0x1.674p-7,
++    -0x1.674p-7,0x1.674p-7,0x1.674p-7,-0x1.674p-7,
++    0x0p+0,0x1.674p-7,0x1.674p-7,0x1.674p-7,
++    0x1.674p-7,0x1.674p-7,0x0p+0,0x0p+0,
++    -0x1.674p-7,0x0p+0,0x0p+0,0x1.674p-7,
++    0x0p+0,0x0p+0,-0x1.674p-7,-0x1.674p-7,
++    -0x1.674p-7,0x0p+0,0x0p+0,-0x1.674p-7,
++    0x1.674p-7,0x0p+0,0x0p+0,0x0p+0,
++    0x0p+0,0x0p+0,0x0p+0,-0x1.674p-7,
++    0x0p+0,0x1.674p-7,-0x1.674p-7,-0x1.674p-7,
++    -0x1.674p-7,0x0p+0,0x0p+0,-0x1.674p-7,
++    0x1.674p-7,-0x1.674p-7,0x1.674p-7,-0x1.674p-7,
++    0x1.674p-7,0x0p+0,0x0p+0,0x0p+0,
++    -0x1.674p-7,-0x1.674p-7,0x1.674p-7,0x1.674p-7,
++    -0x1.674p-7,0x0p+0,0x1.674p-7,-0x1.674p-7,
++    -0x1.674p-7,0x1.674p-7,-0x1.674p-7,0x0p+0,
++    -0x1.674p-7,-0x1.674p-7,0x1.674p-7,0x1.674p-7,
++    0x0p+0,0x1.674p-7,0x1.674p-7,0x0p+0,
++    0x1.674p-7,-0x1.674p-7,-0x1.674p-7,0x1.674p-7,
++    -0x1.674p-7,-0x1.674p-7,-0x1.674p-7,0x0p+0,
++    0x1.674p-7,0x0p+0,0x0p+0,-0x1.674p-7,
++    0x0p+0,0x1.674p-7,0x1.674p-7,0x0p+0,
++    0x1.674p-7,-0x1.674p-7,0x1.674p-7,-0x1.674p-7,
++    0x0p+0,0x1.674p-7,0x1.674p-7,0x0p+0,
++    0x0p+0,0x0p+0,0x0p+0,0x0p+0,
++    0x1.698p-7,0x0p+0,-0x1.698p-7,0x0p+0,
++    -0x1.698p-7,-0x1.698p-7,-0x1.698p-7,0x0p+0,
++    0x0p+0,0x0p+0,0x0p+0,0x0p+0,
++    0x1.698p-7,0x0p+0,-0x1.698p-7,-0x1.698p-7,
++    0x0p+0,-0x1.698p-7,0x1.698p-7,0x1.698p-7,
++    -0x1.698p-7,0x0p+0,0x1.698p-7,0x0p+0,
++    -0x1.698p-7,0x1.698p-7,-0x1.698p-7,-0x1.698p-7,
++    0x0p+0,0x1.698p-7,0x1.698p-7,-0x1.698p-7,
++    -0x1.698p-7,0x1.698p-7,0x0p+0,0x0p+0,
++    0x0p+0,0x1.698p-7,0x1.698p-7,0x1.698p-7,
++    0x1.698p-7,0x0p+0,-0x1.698p-7,-0x1.698p-7,
++    0x1.698p-7,0x0p+0,0x1.698p-7,0x0p+0,
++    0x1.698p-7,0x0p+0,0x0p+0,0x1.698p-7,
++    0x1.698p-7,0x0p+0,0x1.698p-7,0x0p+0,
++    0x1.698p-7,-0x1.698p-7,-0x1.698p-7,0x1.698p-7,
++    0x1.698p-7,-0x1.698p-7,0x1.698p-7,-0x1.698p-7,
++    0x1.698p-7,0x1.698p-7,-0x1.698p-7,0x1.698p-7,
++    -0x1.698p-7,-0x1.698p-7,0x1.698p-7,0x0p+0,
++    0x0p+0,-0x1.698p-7,0x1.698p-7,0x0p+0,
++    -0x1.698p-7,-0x1.698p-7,-0x1.698p-7,0x0p+0,
++    -0x1.698p-7,0x0p+0,0x1.698p-7,-0x1.698p-7,
++    0x1.698p-7,0x0p+0,-0x1.698p-7,0x1.698p-7,
++    -0x1.698p-7,-0x1.698p-7,-0x1.698p-7,-0x1.698p-7,
++    0x0p+0,-0x1.698p-7,0x1.698p-7,0x0p+0,
++    0x1.698p-7,-0x1.698p-7,0x1.698p-7,-0x1.698p-7,
++    -0x1.698p-7,0x0p+0,-0x1.698p-7,0x1.698p-7,
++    -0x1.698p-7,0x1.698p-7,-0x1.698p-7,-0x1.698p-7,
++    0x0p+0,-0x1.698p-7,0x0p+0,0x1.698p-7,
++    0x0p+0,0x1.698p-7,0x0p+0,0x0p+0,
++    -0x1.698p-7,0x0p+0,-0x1.698p-7,-0x1.698p-7,
++    -0x1.698p-7,0x1.698p-7,-0x1.698p-7,0x0p+0,
++};
++
++static const uint8_t recorded_pq2_0_qkv[34] = {
++    0x74,0x24,0x00,0x54,0x89,0xa9,0x88,0x65,0x22,0x8a,0x88,0x84,0x41,0x41,0x01,0x89,
++    0x16,0x85,0x96,0xa5,0xa6,0x41,0x22,0xaa,0x98,0xa4,0x56,0x40,0x19,0x2a,0x92,0x96,
++    0x54,0x61,
++};
++static const double recorded_pq2_0_qkv_w[128] = {
++    -0x1.1dp-6,-0x1.1dp-6,-0x1.1dp-6,-0x1.1dp-6,
++    -0x1.1dp-6,0x0p+0,0x0p+0,0x0p+0,
++    0x0p+0,0x1.1dp-6,-0x1.1dp-6,0x1.1dp-6,
++    0x0p+0,0x1.1dp-6,0x1.1dp-6,0x1.1dp-6,
++    -0x1.1dp-6,0x1.1dp-6,-0x1.1dp-6,0x1.1dp-6,
++    0x0p+0,0x0p+0,0x1.1dp-6,0x0p+0,
++    0x1.1dp-6,-0x1.1dp-6,0x1.1dp-6,-0x1.1dp-6,
++    0x1.1dp-6,0x1.1dp-6,-0x1.1dp-6,0x1.1dp-6,
++    -0x1.1dp-6,0x1.1dp-6,-0x1.1dp-6,0x1.1dp-6,
++    -0x1.1dp-6,0x0p+0,-0x1.1dp-6,0x1.1dp-6,
++    0x0p+0,-0x1.1dp-6,-0x1.1dp-6,0x0p+0,
++    0x0p+0,-0x1.1dp-6,-0x1.1dp-6,0x0p+0,
++    0x0p+0,-0x1.1dp-6,-0x1.1dp-6,-0x1.1dp-6,
++    0x0p+0,0x1.1dp-6,-0x1.1dp-6,0x1.1dp-6,
++    0x1.1dp-6,0x0p+0,0x0p+0,-0x1.1dp-6,
++    0x0p+0,0x0p+0,-0x1.1dp-6,0x1.1dp-6,
++    0x1.1dp-6,0x0p+0,0x0p+0,0x1.1dp-6,
++    0x0p+0,0x0p+0,0x1.1dp-6,0x1.1dp-6,
++    0x1.1dp-6,0x0p+0,0x1.1dp-6,0x1.1dp-6,
++    0x0p+0,-0x1.1dp-6,-0x1.1dp-6,0x0p+0,
++    0x1.1dp-6,-0x1.1dp-6,0x1.1dp-6,-0x1.1dp-6,
++    0x1.1dp-6,0x1.1dp-6,0x1.1dp-6,0x1.1dp-6,
++    -0x1.1dp-6,0x1.1dp-6,0x0p+0,0x1.1dp-6,
++    -0x1.1dp-6,0x0p+0,0x1.1dp-6,0x1.1dp-6,
++    0x1.1dp-6,0x0p+0,0x0p+0,0x0p+0,
++    -0x1.1dp-6,-0x1.1dp-6,-0x1.1dp-6,0x0p+0,
++    0x0p+0,0x1.1dp-6,0x0p+0,-0x1.1dp-6,
++    0x1.1dp-6,0x1.1dp-6,0x1.1dp-6,-0x1.1dp-6,
++    0x1.1dp-6,-0x1.1dp-6,0x0p+0,0x1.1dp-6,
++    0x1.1dp-6,0x0p+0,0x0p+0,0x1.1dp-6,
++    -0x1.1dp-6,0x0p+0,0x0p+0,0x0p+0,
++    0x0p+0,-0x1.1dp-6,0x1.1dp-6,0x0p+0,
++};
++
++/* fp16 bits to double, written out so the expected values never depend on a
++ * production half decoder. */
++static double f16_bits_to_double(uint16_t h) {
++    const int sign = (h >> 15) & 1;
++    const int exponent = (h >> 10) & 0x1f;
++    const int mantissa = h & 0x3ff;
++    double v;
++    if (exponent == 0) {
++        v = ldexp((double)mantissa, -24);
++    } else if (exponent == 31) {
++        v = mantissa ? NAN : INFINITY;
++    } else {
++        v = ldexp((double)(mantissa | 0x400), exponent - 25);
++    }
++    return sign ? -v : v;
++}
++
++/* Serialize PQ2_0 blocks from explicit per-block fp16 scales and 2-bit
++ * codes.  The recorded-byte check below proves this layout is the reference
++ * runtime's format, so the larger row/K fixtures are not self-consistent
++ * fiction. */
++static void pack_pq2_0(uint8_t *packed, const uint16_t *scale_bits, const uint8_t *codes,
++                       size_t blocks) {
++    for (size_t b = 0; b < blocks; b++) {
++        uint8_t *block = packed + b * PQ2_0_BLOCK_BYTES;
++        block[0] = (uint8_t)(scale_bits[b] & 0xffu);
++        block[1] = (uint8_t)(scale_bits[b] >> 8);
++        memset(block + 2, 0, PQ2_0_BLOCK_BYTES - 2);
++        for (size_t j = 0; j < PQ2_0_BLOCK_ELEMS; j++) {
++            const uint8_t q = codes[b * PQ2_0_BLOCK_ELEMS + j] & 3u;
++            block[2 + j / 4] |= (uint8_t)(q << (2 * (j % 4)));
++        }
++    }
++}
++
++static uint8_t pq2_0_code(const uint8_t *packed, size_t block, size_t j) {
++    return (uint8_t)((packed[block * PQ2_0_BLOCK_BYTES + 2 + j / 4] >> (2 * (j % 4))) & 3u);
++}
++
++/* y = W x from explicitly known weights, sharing no loop with the decoder
++ * under test. */
++static void product_from_weights(const double *w, const double *x, double *y,
++                                 size_t rows, size_t k) {
++    for (size_t r = 0; r < rows; r++) {
++        double acc = 0;
++        for (size_t c = 0; c < k; c++) acc += w[r * k + c] * x[c];
++        y[r] = acc;
++    }
++}
++
++static double relative_delta(double got, double want) {
++    const double scale = fabs(want) > 1.0 ? fabs(want) : 1.0;
++    return fabs(got - want) / scale;
++}
++
++/* The reference product must reproduce the PrismML reference runtime's
++ * dequantized weights on both recorded rows. */
++static void check_pq2_0_recorded(void) {
++    double x[512];
++    double y[1];
++    for (size_t c = 0; c < 512; c++) {
++        x[c] = (double)((int)((c * 29u + 7u) % 23u) - 11) / 7.0;
++    }
++    expect(bonsai25_pq2_0_product_ref(recorded_pq2_0_ffn_down, x, y, 1, 512),
++           "the recorded ffn_down row is a valid PQ2_0 row");
++    double want = 0;
++    for (size_t c = 0; c < 512; c++) want += recorded_pq2_0_ffn_down_w[c] * x[c];
++    expect(relative_delta(y[0], want) < 1e-12,
++           "the recorded ffn_down product matches the reference-runtime weights");
++
++    expect(bonsai25_pq2_0_product_ref(recorded_pq2_0_qkv, x, y, 1, 128),
++           "the recorded attn_qkv row is a valid PQ2_0 row");
++    want = 0;
++    for (size_t c = 0; c < 128; c++) want += recorded_pq2_0_qkv_w[c] * x[c];
++    expect(relative_delta(y[0], want) < 1e-12,
++           "the recorded attn_qkv product matches the reference-runtime weights");
++
++    /* The two recorded scales differ, so a fixed-scale decoder cannot pass. */
++    expect(f16_bits_to_double((uint16_t)(recorded_pq2_0_ffn_down[0] |
++                                         (recorded_pq2_0_ffn_down[1] << 8))) !=
++               f16_bits_to_double((uint16_t)(recorded_pq2_0_qkv[0] |
++                                             (recorded_pq2_0_qkv[1] << 8))),
++           "the recorded rows carry two different scales");
++}
++
++static void check_pq2_0_serializer(void) {
++    uint8_t packed[4 * PQ2_0_BLOCK_BYTES];
++    uint8_t codes[4 * PQ2_0_BLOCK_ELEMS];
++    for (size_t b = 0; b < 4; b++) {
++        for (size_t j = 0; j < PQ2_0_BLOCK_ELEMS; j++) {
++            codes[b * PQ2_0_BLOCK_ELEMS + j] = pq2_0_code(recorded_pq2_0_ffn_down, b, j);
++        }
++    }
++    uint16_t scale_bits[4];
++    for (size_t b = 0; b < 4; b++) {
++        const uint8_t *block = recorded_pq2_0_ffn_down + b * PQ2_0_BLOCK_BYTES;
++        scale_bits[b] = (uint16_t)(block[0] | (block[1] << 8));
++    }
++    pack_pq2_0(packed, scale_bits, codes, 4);
++    expect(memcmp(packed, recorded_pq2_0_ffn_down, sizeof(packed)) == 0,
++           "the test serializer reproduces the recorded packed bytes");
++}
++
++/* Rows 1, 2, 4, 8, 31, 32, 33 and the smallest and largest inventoried K
++ * dimensions.  Codes cover all four levels and a zero-scale row pins the
++ * zero boundary. */
++static void check_pq2_0_matrix(size_t rows, size_t k) {
++    const size_t blocks = k / PQ2_0_BLOCK_ELEMS;
++    const size_t row_bytes = blocks * PQ2_0_BLOCK_BYTES;
++    uint8_t *packed = malloc(rows * row_bytes);
++    uint8_t *codes = malloc(k);
++    uint16_t *scales = malloc(blocks * sizeof(uint16_t));
++    double *w = malloc(rows * k * sizeof(double));
++    double *x = malloc(k * sizeof(double));
++    double *y = malloc(rows * sizeof(double));
++    double *want = malloc(rows * sizeof(double));
++    if (!packed || !codes || !scales || !w || !x || !y || !want) fail("out of memory");
++    for (size_t c = 0; c < k; c++) {
++        x[c] = (double)((int)((c * 31u + 5u) % 17u) - 8) / 5.0;
++    }
++    for (size_t r = 0; r < rows; r++) {
++        const uint16_t scale_bits = (r % 5 == 4) ? 0u : 0x21da; /* 0x21da is the recorded scale */
++        const double d = f16_bits_to_double(scale_bits);
++        for (size_t c = 0; c < k; c++) {
++            codes[c] = (uint8_t)((r * 7u + c * 3u + c / 5u) & 3u);
++            w[r * k + c] = ((double)codes[c] - 1.0) * d;
++        }
++        for (size_t b = 0; b < blocks; b++) scales[b] = scale_bits;
++        pack_pq2_0(packed + r * row_bytes, scales, codes, blocks);
++    }
++    expect(bonsai25_pq2_0_product_ref(packed, x, y, rows, k),
++           "a synthetic PQ2_0 matrix is a valid row set");
++    product_from_weights(w, x, want, rows, k);
++    double worst = 0;
++    for (size_t r = 0; r < rows; r++) {
++        const double delta = relative_delta(y[r], want[r]);
++        if (delta > worst) worst = delta;
++    }
++    if (!(worst < 1e-12)) {
++        fprintf(stderr, "bonsai25 host test: PQ2_0 rows %zu k %zu worst %g\n", rows, k, worst);
++        exit(1);
++    }
++    free(packed);
++    free(codes);
++    free(scales);
++    free(w);
++    free(x);
++    free(y);
++    free(want);
++}
++
++static void check_pq2_0_matrix_shapes(void) {
++    static const size_t rows[] = {1, 2, 4, 8, 31, 32, 33};
++    static const size_t ks[] = {5120, 17408};
++    for (size_t i = 0; i < sizeof(rows) / sizeof(rows[0]); i++) {
++        for (size_t j = 0; j < sizeof(ks) / sizeof(ks[0]); j++) {
++            check_pq2_0_matrix(rows[i], ks[j]);
++        }
++    }
++}
++
++static void check_pq2_0_invalid(void) {
++    uint8_t packed[2 * PQ2_0_BLOCK_BYTES];
++    double x[PQ2_0_BLOCK_ELEMS * 2];
++    double y[2];
++    memset(packed, 0, sizeof(packed));
++    memset(x, 0, sizeof(x));
++    expect(!bonsai25_pq2_0_product_ref(NULL, x, y, 1, 128), "a null packed row is refused");
++    expect(!bonsai25_pq2_0_product_ref(packed, NULL, y, 1, 128), "a null input is refused");
++    expect(!bonsai25_pq2_0_product_ref(packed, x, NULL, 1, 128), "a null output is refused");
++    expect(!bonsai25_pq2_0_product_ref(packed, x, y, 0, 128), "zero rows are refused");
++    expect(!bonsai25_pq2_0_product_ref(packed, x, y, 1, 0), "zero columns are refused");
++    expect(!bonsai25_pq2_0_product_ref(packed, x, y, 1, 64),
++           "a group-64 geometry is not a PQ2_0 row");
++    expect(!bonsai25_pq2_0_product_ref(packed, x, y, 1, 100),
++           "a row that is not group-128 aligned is refused");
++    expect(!bonsai25_pq2_0_product_ref(packed, x, y, SIZE_MAX / PQ2_0_BLOCK_BYTES + 1u, 128),
++           "an overflowing rows-by-row-bytes product is refused");
++}
++
++/* Fault injections: two deliberately wrong decoders must disagree with the
++ * reference on the recorded row, so a reference that ignored the group
++ * geometry or the code offset could not pass the tests above. */
++static double mutant_product(const uint8_t *packed, const double *x, size_t k,
++                             bool wrong_group, bool wrong_sign) {
++    double acc = 0;
++    if (wrong_group) {
++        /* Read the row as group-64 Q2_0 blocks: 18 bytes, codes (q - 1) * d. */
++        for (size_t c = 0; c < k; c++) {
++            const uint8_t *block = packed + (c / 64) * 18;
++            const double d = f16_bits_to_double((uint16_t)(block[0] | (block[1] << 8)));
++            const size_t j = c % 64;
++            const unsigned q = (block[2 + j / 4] >> (2 * (j % 4))) & 3u;
++            acc += ((double)q - 1.0) * d * x[c];
++        }
++    } else {
++        for (size_t c = 0; c < k; c++) {
++            const uint8_t *block = packed + (c / PQ2_0_BLOCK_ELEMS) * PQ2_0_BLOCK_BYTES;
++            const double d = f16_bits_to_double((uint16_t)(block[0] | (block[1] << 8)));
++            const size_t j = c % PQ2_0_BLOCK_ELEMS;
++            const unsigned q = (block[2 + j / 4] >> (2 * (j % 4))) & 3u;
++            const double level = wrong_sign ? (double)q : ((double)q - 1.0);
++            acc += level * d * x[c];
++        }
++    }
++    return acc;
++}
++
++static void check_pq2_0_faults(void) {
++    uint8_t padded[8 * PQ2_0_BLOCK_BYTES];
++    double x[PQ2_0_BLOCK_ELEMS];
++    double y[1];
++    memset(padded, 0, sizeof(padded));
++    memcpy(padded, recorded_pq2_0_qkv, sizeof(recorded_pq2_0_qkv));
++    for (size_t c = 0; c < PQ2_0_BLOCK_ELEMS; c++) {
++        x[c] = (double)((int)((c * 13u + 3u) % 19u) - 9) / 4.0;
++    }
++    expect(bonsai25_pq2_0_product_ref(padded, x, y, 1, PQ2_0_BLOCK_ELEMS),
++           "the fault-injection row is a valid PQ2_0 row");
++    const double reference = y[0];
++    expect(fabs(reference - mutant_product(padded, x, PQ2_0_BLOCK_ELEMS, true, false)) > 1e-6,
++           "the wrong group mapping changes the product");
++    expect(fabs(reference - mutant_product(padded, x, PQ2_0_BLOCK_ELEMS, false, true)) > 1e-6,
++           "the wrong sign mapping changes the product");
++}
++
+ /* ---- Q2_0 tensor and layout validation -------------------------------- */
+ 
+ static ds4_tensor q2_tensor(uint64_t d0, uint64_t d1) {
+@@ -254,8 +677,6 @@ static void check_q2_0_layout(void) {
+     ds4_tensor bad = q2_tensor(1024, 2);
+     bad.type = DS4_TENSOR_F32;
+     expect_layout_error(&bad, 1024, "wrong type", "a non-Q2_0 type is refused");
+-    bad.type = DS4_TENSOR_PQ2_0;
+-    expect_layout_error(&bad, 1024, "PQ2_0", "the Metal packing is refused");
+     bad.type = DS4_TENSOR_PTQ1_0;
+     expect_layout_error(&bad, 1024, "PTQ1_0", "the CUDA packing is refused");
+ 
+@@ -280,6 +701,75 @@ static void check_q2_0_layout(void) {
+     expect_layout_error(&shape, 1024, "byte size", "a short buffer is refused");
+ }
+ 
++static ds4_tensor pq2_tensor(uint64_t d0, uint64_t d1) {
++    ds4_tensor t;
++    memset(&t, 0, sizeof(t));
++    t.ndim = 2;
++    t.dim[0] = d0;
++    t.dim[1] = d1;
++    t.type = DS4_TENSOR_PQ2_0;
++    t.elements = d0 * d1;
++    if (!tensor_nbytes(t.type, t.elements, &t.bytes)) t.bytes = 0;
++    return t;
++}
++
++/* PQ2_0 is the same 2-bit codec at group 128 (34 bytes per block).  The
++ * layout contract is otherwise the Q2_0 one: the same transform alignment,
++ * the same overflow and allocation limits, and a refusal that publishes
++ * nothing. */
++static void check_pq2_0_layout(void) {
++    bonsai25_q2_0_sizes layout;
++    const char *error = NULL;
++
++    ds4_tensor ok = pq2_tensor(1024, 2);
++    expect(bonsai25_q2_0_layout(&ok, 1024, &layout, &error), "a block-aligned PQ2_0 row is accepted");
++    expect(error == NULL, "an accepted PQ2_0 layout reports no error");
++    expect(layout.blocks_per_row == 8, "1024 columns are 8 PQ2_0 blocks");
++    expect(layout.row_bytes == 8u * 34u, "a PQ2_0 row is 34 bytes per 128 values");
++    expect(layout.bytes == 2u * 8u * 34u, "the layout reports the exact PQ2_0 tensor bytes");
++
++    ds4_tensor ffn = pq2_tensor(17408, 5120);
++    expect(bonsai25_q2_0_layout(&ffn, 1024, &layout, &error),
++           "the inventoried PQ2_0 ffn_down shape is accepted");
++    expect(layout.bytes == (17408u / 128u) * 34u * 5120u,
++           "the inventoried PQ2_0 byte size is exact");
++
++    /* Q2_0 keeps its own group-64 geometry in the same validator. */
++    ds4_tensor q2 = q2_tensor(1024, 2);
++    expect(bonsai25_q2_0_layout(&q2, 1024, &layout, &error), "Q2_0 remains accepted");
++    expect(layout.row_bytes == 16u * 18u, "Q2_0 keeps its 18 bytes per 64 values");
++
++    ds4_tensor bad = pq2_tensor(1024, 2);
++    bad.type = DS4_TENSOR_PTQ1_0;
++    expect_layout_error(&bad, 1024, "PTQ1_0", "the CUDA packing is still refused");
++    bad.type = DS4_TENSOR_F32;
++    expect_layout_error(&bad, 1024, "wrong type", "a non-PQ2_0 type is refused");
++
++    ds4_tensor shape = pq2_tensor(1024, 2);
++    shape.ndim = 1;
++    expect_layout_error(&shape, 1024, "shape", "a rank-1 PQ2_0 tensor is refused");
++    shape = pq2_tensor(1000, 2);
++    expect_layout_error(&shape, 1024, "shape", "a row that is not transform-block aligned is refused");
++    shape = pq2_tensor(1088, 2);
++    expect_layout_error(&shape, 1024, "shape",
++                        "a group-128 row that is not transform-block aligned is refused");
++    shape = pq2_tensor(1024, 0);
++    expect_layout_error(&shape, 1024, "shape", "an empty PQ2_0 row set is refused");
++    shape = pq2_tensor(1024, 2);
++    expect_layout_error(&shape, 0, "shape", "block size 0 is refused");
++    expect_layout_error(&shape, 3, "shape", "block size 3 is refused");
++
++    shape = pq2_tensor(1024, UINT64_MAX / 2u);
++    expect_layout_error(&shape, 1024, "overflow", "a PQ2_0 element-count overflow is refused");
++    shape = pq2_tensor(1024, 8000000u);
++    expect_layout_error(&shape, 1024, "allocation limit",
++                        "a PQ2_0 tensor above the byte limit is refused");
++
++    shape = pq2_tensor(1024, 2);
++    shape.bytes = 0;
++    expect_layout_error(&shape, 1024, "byte size", "a short PQ2_0 buffer is refused");
++}
++
+ /* ---- GGUF fixtures ---------------------------------------------------- */
+ 
+ enum {
+@@ -422,8 +912,10 @@ typedef struct {
+     bool mtp;
+     bool reasoning_effort;
+     uint32_t context_length;
++    uint32_t dense_type;
+     uint32_t output_type;
+     uint32_t block_size;
++    bool mixed_dense;
+     bool omit_block_size;
+     bool token_embed_forward;
+     bool empty_sign_widths;
+@@ -453,6 +945,7 @@ static model_spec bonsai_spec(void) {
+     s.mtp = true;
+     s.reasoning_effort = true;
+     s.context_length = 262144u;
++    s.dense_type = DS4_TENSOR_Q2_0;
+     s.output_type = DS4_TENSOR_Q2_0;
+     s.block_size = 1024u;
+     return s;
+@@ -568,11 +1061,12 @@ static void build_model(fixture *f, const model_spec *s) {
+     const uint32_t lin_qkv = 2u * 16u * 128u + 48u * 128u;
+ 
+     if (s->prism) {
+-        add_tensor(f, "token_embd.weight", DS4_TENSOR_Q2_0, embd, vocab);
++        add_tensor(f, "token_embd.weight", s->dense_type, embd, vocab);
+         add_tensor(f, "output.weight", s->output_type,
+                    s->wrong_output_shape ? 128u : embd, vocab);
+-        add_tensor(f, "blk.0.attn_qkv.weight", DS4_TENSOR_Q2_0, embd, lin_qkv);
+-        add_tensor(f, "blk.0.ffn_down.weight", DS4_TENSOR_Q2_0, 17408u, embd);
++        add_tensor(f, "blk.0.attn_qkv.weight",
++                   s->mixed_dense ? DS4_TENSOR_Q2_0 : s->dense_type, embd, lin_qkv);
++        add_tensor(f, "blk.0.ffn_down.weight", s->dense_type, 17408u, embd);
+         if (s->mtp) add_mtp_tensors(f, s);
+     } else {
+         /* A Qwen3.5 qwen35 checkpoint with no prism metadata, with or
+@@ -790,7 +1284,8 @@ static void check_fingerprint(void) {
+ 
+     s = bonsai_spec();
+     s.output_type = DS4_TENSOR_PQ2_0;
+-    check_variant(&s, DS4_VARIANT_FLASH, "PQ2_0", "the Metal packing is refused in Stage 0");
++    check_variant(&s, DS4_VARIANT_FLASH, "mix",
++                  "a pack that mixes Q2_0 and PQ2_0 folded weights is refused");
+ 
+     s = bonsai_spec();
+     s.output_type = DS4_TENSOR_PTQ1_0;
+@@ -801,9 +1296,43 @@ static void check_fingerprint(void) {
+     check_variant(&s, DS4_VARIANT_FLASH, "MTP", "an MTP block with a missing tensor is refused");
+ }
+ 
+-/* The Q2_0 loader-reported context limit must be the GGUF value, never a
+- * lower clamp. Tasks 3 and 4 extend this to the default packings by calling
+- * the same helper with their inventory's context_length. */
++/* A full PQ2_0 pack is the same Bonsai variant with the group-128 folded
++ * weights.  The loader accepts it here; this host build has no device graph,
++ * so the "no PQ2_0 dispatch" refusal is covered by the live negative run. */
++static void check_pq2_0_fingerprint(void) {
++    model_spec s = bonsai_spec();
++    s.dense_type = DS4_TENSOR_PQ2_0;
++    s.output_type = DS4_TENSOR_PQ2_0;
++    check_variant(&s, DS4_VARIANT_BONSAI25, NULL, "a PQ2_0 Bonsai pack is detected");
++
++    s = bonsai_spec();
++    s.dense_type = DS4_TENSOR_PQ2_0;
++    s.output_type = DS4_TENSOR_PQ2_0;
++    s.mixed_dense = true;
++    check_variant(&s, DS4_VARIANT_FLASH, "mix",
++                  "a PQ2_0 pack with one Q2_0 folded weight is refused");
++
++    s = bonsai_spec();
++    s.dense_type = DS4_TENSOR_PQ2_0;
++    s.output_type = DS4_TENSOR_PQ2_0;
++    s.mtp = false;
++    check_variant(&s, DS4_VARIANT_BONSAI25, NULL,
++                  "a PQ2_0 Bonsai pack without an MTP block is detected");
++
++    /* The loader accepts PQ2_0 rows only for the Bonsai variant. */
++    g_ds4_shape.variant = DS4_VARIANT_BONSAI25;
++    expect(tensor_type_is_qwen35_dense(DS4_TENSOR_PQ2_0),
++           "a Bonsai pack accepts PQ2_0 dense rows");
++    expect(tensor_type_is_qwen35_dense(DS4_TENSOR_Q2_0), "Q2_0 dense rows remain accepted");
++    g_ds4_shape.variant = DS4_VARIANT_QWEN35;
++    expect(!tensor_type_is_qwen35_dense(DS4_TENSOR_PQ2_0),
++           "a Qwen pack refuses PQ2_0 dense rows");
++    g_ds4_shape.variant = DS4_VARIANT_BONSAI25;
++}
++
++/* The loader-reported context limit must be the GGUF value, never a lower
++ * clamp.  Every packing calls the same helper with its inventory's
++ * context_length. */
+ static void check_context_limit(const model_spec *s, uint32_t expected, const char *what) {
+     fixture f;
+     build_model(&f, s);
+@@ -818,6 +1347,15 @@ static void check_context_limits(void) {
+     check_context_limit(&s, 262144u, "the Q2_0 context limit is the GGUF 262144");
+     s.context_length = 32768u;
+     check_context_limit(&s, 32768u, "a smaller GGUF context is reported unchanged");
++
++    /* reference.json models.metal.context.context_length is 262144; the
++     * PQ2_0 loader must report it unchanged, never a lower clamp. */
++    s = bonsai_spec();
++    s.dense_type = DS4_TENSOR_PQ2_0;
++    s.output_type = DS4_TENSOR_PQ2_0;
++    check_context_limit(&s, 262144u, "the PQ2_0 context limit is the GGUF 262144");
++    s.context_length = 32768u;
++    check_context_limit(&s, 32768u, "a smaller PQ2_0 GGUF context is reported unchanged");
+ }
+ 
+ static void check_reasoning_effort_required(void) {
+@@ -948,20 +1486,50 @@ static void check_real_q2_0_metadata(void) {
+     printf("bonsai25 host test: real Q2_0 metadata/fingerprint/template check passed\n");
+ }
+ 
++/* The real PQ2_0 artifact check mirrors the Q2_0 one: real loader, config
++ * validator, fingerprint and chat template, no weights and no inference.  The
++ * artifact is 7.5 GiB, so it is opt-in through DS4_BONSAI25_PQ2_0_GGUF. */
++static void check_real_pq2_0_metadata(void) {
++    const char *path = getenv("DS4_BONSAI25_PQ2_0_GGUF");
++    if (!path || !path[0]) {
++        printf("bonsai25 host test: no DS4_BONSAI25_PQ2_0_GGUF, skipping the real-PQ2_0 metadata check\n");
++        return;
++    }
++    ds4_model model;
++    model_open(&model, path, false, false);
++    config_validate_qwen35_model(&model);
++    expect(ds4_engine_model_variant(NULL) == DS4_VARIANT_BONSAI25,
++           "the real PQ2_0 pack is detected as Bonsai");
++    expect(g_qwen4_native_ctx == 262144u, "the real PQ2_0 context limit matches the inventory");
++    expect(ds4_engine_has_reasoning_effort(NULL), "the real PQ2_0 template exposes reasoning_effort");
++    expect(ds4_qwen4_reasoning_effort_text(DS4_THINK_MEDIUM) == NULL,
++           "the real PQ2_0 template's medium form adds no text");
++    model_close(&model);
++    printf("bonsai25 host test: real PQ2_0 metadata/fingerprint/template check passed\n");
++}
++
+ int main(void) {
+     check_fwht();
+     check_signs();
+     check_tiny_graphs();
+     check_parity_tolerance();
++    check_pq2_0_recorded();
++    check_pq2_0_serializer();
++    check_pq2_0_matrix_shapes();
++    check_pq2_0_invalid();
++    check_pq2_0_faults();
+     check_q2_0_layout();
++    check_pq2_0_layout();
+     check_fixture_table();
+     check_digest_only_is_ambiguous();
+     check_fingerprint();
++    check_pq2_0_fingerprint();
+     check_context_limits();
+     check_reasoning_effort_required();
+     check_sampling_defaults();
+     check_reasoning_effort();
+     check_real_q2_0_metadata();
++    check_real_pq2_0_metadata();
+     printf("all Bonsai 2.5 host tests passed\n");
+     return 0;
+ }
+\ No newline at end of file
+diff --git a/tests/test_bonsai25_live.c b/tests/test_bonsai25_live.c
+index 800d1ddf..9039310a 100644
+--- a/tests/test_bonsai25_live.c
++++ b/tests/test_bonsai25_live.c
+@@ -20,8 +20,12 @@
+  * the generated prefix is still compared token by token, but the line and the
+  * summary carry "truncated":true and the run cannot pass, because full parity
+  * needs the whole recorded continuation.  It does not run Metal or any later
+- * packing: the packing it can open is whatever the model file says, and it
+- * refuses anything but Q2_0. */
++ * packing: the packing it can open is whatever the model file says, and a
++ * build without that packing's dispatch refuses it before any launch.
++ *
++ * BONSAI25_MTP_MODE must be off or unset.  The built-in MTP head is inert in
++ * this build; a run that asked for auto/on would not be testing what it says,
++ * so it is refused rather than silently ignored. */
+ #define _POSIX_C_SOURCE 200809L
+ #include "../ds4.h"
+ #include "../ds4_gpu.h"
+@@ -403,6 +407,10 @@ int main(int argc, char **argv) {
+         else if (!strcmp(argv[i], "--prompt") && i + 1 < argc) only = argv[++i];
+         else die("unknown option", argv[i]);
+     }
++    const char *mtp_mode = getenv("BONSAI25_MTP_MODE");
++    if (mtp_mode && mtp_mode[0] && strcmp(mtp_mode, "off") != 0) {
++        die("BONSAI25_MTP_MODE must be off: the built-in MTP head is inert in this build", mtp_mode);
++    }
+     const char *model_path = getenv("BONSAI25_MODEL");
+     if (!model_path || !model_path[0]) die("BONSAI25_MODEL is not set", NULL);
+     const char *reference_path = getenv("BONSAI25_REFERENCE");
