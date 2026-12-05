@@ -1,7 +1,7 @@
-From f0e28b6464979af29bb5ec88c39f4be11c4ac0ba Mon Sep 17 00:00:00 2001
+From 332d73a6b52e352391f10c6cb90626eabe3a1c11 Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Roch=C3=A9=20Compaan?= <roche@upfrontsoftware.co.za>
 Date: Thu, 12 Nov 2026 13:24:07 +0200
-Subject: [PATCH 14/28] cuda: keep the model resident on a single device
+Subject: [PATCH 14/29] cuda: keep the model resident on a single device
 
 The single-device CUDA path registered the model map no-copy and installed
 nothing else, so every kernel read the weights from host memory over PCIe: one
