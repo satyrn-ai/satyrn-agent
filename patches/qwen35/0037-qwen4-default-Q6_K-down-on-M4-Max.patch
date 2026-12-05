@@ -1,7 +1,7 @@
 From 36c64575b0206689d77cc1a08a22889fb2141a59 Mon Sep 17 00:00:00 2001
 From: Koudai Aono <koxudaxi@gmail.com>
 Date: Sat, 5 Dec 2026 07:48:38 +0900
-Subject: [PATCH 37/51] qwen4: default Q6_K down on M4 Max
+Subject: [PATCH 37/52] qwen4: default Q6_K down on M4 Max
 
 Enable the bitwise-preserving Q6_K down kernel by default only on M4 Max after paired decode wins at both contexts. Add a device accessor with non-Apple fallback and retain explicit off/on overrides.
 

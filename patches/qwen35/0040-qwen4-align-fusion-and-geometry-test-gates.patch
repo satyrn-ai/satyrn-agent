@@ -1,7 +1,7 @@
 From 478a3682ed0f8f0753f0639fa0ebdc145cc2a92a Mon Sep 17 00:00:00 2001
 From: Koudai Aono <koxudaxi@gmail.com>
 Date: Sat, 5 Dec 2026 08:58:01 +0900
-Subject: [PATCH 40/51] qwen4: align fusion and geometry test gates
+Subject: [PATCH 40/52] qwen4: align fusion and geometry test gates
 
 Make F16 combine-norm tests follow the device/default predicate, exercise Q6_K down under blanket geometry overrides, and share the M4 Max accessor at both dispatch sites.
 
