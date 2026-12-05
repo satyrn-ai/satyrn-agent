@@ -1,7 +1,7 @@
 From 4c406d9e64b85a6d586489faf9e120515a0297d5 Mon Sep 17 00:00:00 2001
 From: Koudai Aono <koxudaxi@gmail.com>
 Date: Fri, 4 Dec 2026 21:41:46 +0900
-Subject: [PATCH 25/48] qwen4: gate stock graph test on Apple
+Subject: [PATCH 25/49] qwen4: gate stock graph test on Apple
 
 Run stock BF16/Q6_K graph admission assertions only where the Metal implementations exist, allowing non-Apple host test builds to skip them cleanly.
 Upstream: not offered, fork only

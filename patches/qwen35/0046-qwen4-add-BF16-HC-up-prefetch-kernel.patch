@@ -1,7 +1,7 @@
 From 51dbf7a72b8ddd8f0b7565e1a95a0d8033a2d928 Mon Sep 17 00:00:00 2001
 From: Koudai Aono <koxudaxi@gmail.com>
 Date: Sat, 5 Dec 2026 17:53:54 +0900
-Subject: [PATCH 46/48] qwen4: add BF16 HC up prefetch kernel
+Subject: [PATCH 46/49] qwen4: add BF16 HC up prefetch kernel
 
 Add a non-pair BF16 HC gate-mix kernel with a 2 KiB x/sigmoid threadgroup cache, eight-term register prefetch, and pinned non-FMA replay. Cover T=1/2/3, NSG=4/8/16, independent and generic-bitwise outputs.
 
