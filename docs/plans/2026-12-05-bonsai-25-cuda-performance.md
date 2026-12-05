@@ -51,13 +51,13 @@
 - Consumes: existing `quantize_row_q8_1_cuda`, `quantize_mmq_q8_1_cuda`, `mul_mat_vec_q_switch_type`, and `mul_mat_q_case` framework interfaces.
 - Produces: `GGML_TYPE_PTQ1_0 = 143`; `int ds4_mmq_ptq1_0_dense_vec(const void *, const float *, float *, int M, int N, int K, cudaStream_t)` returning 0 on success; `int ds4_mmq_ptq1_0_dense(...)` with the same shape and return contract; independent host reference `bool bonsai25_ptq1_0_q8_product_ref(const unsigned char *, const float *, double *, uint32_t rows, uint32_t cols)`.
 
-- [ ] **Step 1: Write the failing independent Q8_1 oracle and caller tests**
+- [x] **Step 1: Write the failing independent Q8_1 oracle and caller tests**
 
 Implement the host reference with 32-value activation blocks, `d = amax / 127`, nearest signed-byte quantization, exact integer `sum(q)`, and the unbiased-trit identity `sum((trit - 1) * q) = sum(trit * q) - sum(q)`. Do not call production codec helpers.
 
 In `test_bonsai25_cuda.c`, use this reference for the real public PTQ entry point. Keep the existing scalar oracle available for fallback tests. Add an exact-zero activation case and retain random coverage for `N = 1, 2, 4, 8, 31, 32, 33`, all 128 trit positions, and the real Bonsai widths. For graph-product checks, read the already validated transformed activation and independently compute the Q8 product from it.
 
-- [ ] **Step 2: Run the focused test and verify RED**
+- [x] **Step 2: Run the focused test and verify RED**
 
 Run:
 
@@ -67,19 +67,19 @@ tools/ds4-cuda.sh make -C .ds4/tree CUDA_ARCH=sm_86 test-bonsai25-cuda
 
 Expected: compilation succeeds and PTQ product assertions FAIL because the current FP32 scalar path does not implement the independent Q8_1 contract. Record the first numerical mismatch; do not proceed on a compile error.
 
-- [ ] **Step 3: Implement shared PTQ1_0 metadata and packed codec**
+- [x] **Step 3: Implement shared PTQ1_0 metadata and packed codec**
 
 Add type 143 with 128 values and 28 bytes per block. Implement packed multiplication/byte-permutation trit extraction shared by narrow and wide kernels, including the two four-trit tail bytes. Use unsigned-digit/signed-activation DP4A and exact per-32-block bias correction. Preserve PrismML attribution in the vendored codec comments.
 
-- [ ] **Step 4: Implement MMVQ and route narrow products**
+- [x] **Step 4: Implement MMVQ and route narrow products**
 
 Add the PTQ1_0 vector dot and MMVQ switch cases, explicit dense wrapper, and public declaration. In `ds4_gpu_bonsai25_ptq1_0_mm_tensor`, retain all existing validation before weight-cache mutation, then dispatch `1 <= T <= 8` to `ds4_mmq_ptq1_0_dense_vec`; use the existing scalar kernel only as a guarded fallback.
 
-- [ ] **Step 5: Implement MMQ and route wide products**
+- [x] **Step 5: Implement MMQ and route wide products**
 
 Add PTQ1_0 MMQ traits, tile loading, vector arithmetic, explicit instantiation, and dense wrapper. Dispatch `T > 8` to `ds4_mmq_ptq1_0_dense` for supported shapes. Do not silently fall back after a CUDA launch error.
 
-- [ ] **Step 6: Run focused and sibling native tests**
+- [x] **Step 6: Run focused and sibling native tests**
 
 Run:
 
@@ -91,7 +91,7 @@ tools/ds4-cuda.sh make -C .ds4/tree CUDA_ARCH=sm_86 test-bonsai25-host
 
 Expected: all PASS, including zero activations, all trit positions, narrow/wide boundaries, existing refusal checks, and Qwen regressions.
 
-- [ ] **Step 7: Commit and export the native change**
+- [x] **Step 7: Commit and export the native change**
 
 ```bash
 git -C .ds4/tree add tests/bonsai25_test.h tests/bonsai25_test.c tests/test_bonsai25_cuda.c cuda/mmq ds4_bonsai25_cuda.cuh
@@ -115,25 +115,25 @@ Expected: export is clean, reconstruction succeeds, and only intended patch/docs
 - Consumes: the Task 1 public tensor entry point and dense wrappers.
 - Produces: a repeatable before/after benchmark table with median/range and a documented accept/continue decision against #56.
 
-- [ ] **Step 1: Run the pinned live correctness gate**
+- [x] **Step 1: Run the pinned live correctness gate**
 
 Run the existing `tests/test_bonsai25_live` binary with `/tmp/PTQ-copy.gguf`, `tests/e2e/bonsai25/reference.json`, MTP off, and three built-in drafts. Save JSONL under the plan workspace.
 
 Expected: all five prompts pass with zero token mismatches in both modes. If this fails, add a focused reproducing native test, watch it fail, fix the kernel, and rerun Task 1 before benchmarking.
 
-- [ ] **Step 2: Measure one warmup and five passes per final configuration**
+- [x] **Step 2: Measure one warmup and five passes per final configuration**
 
 For MTP off and three drafts, run one warmup plus five fresh full-model executions. Aggregate total prompt tokens / total prefill time and total generated tokens / total decode time for each pass; report median and range. Use the same RTX 3090, context 4096, greedy seed 1, and 24 generated tokens per prompt as #56.
 
 Expected: machine-readable JSONL and an aggregate table with no cache hits, failed prompts, or truncated generations.
 
-- [ ] **Step 3: Apply the performance gate**
+- [x] **Step 3: Apply the performance gate**
 
 Compare medians with the proposed minima of 244.54 prefill tok/s and 88.36 decode tok/s at three drafts, and with the Task 1 baseline. If below target, inspect activation layout, launch geometry, FWHT, and synchronization in that order; make only correctness-covered optimizations and repeat Steps 1-2. Do not relax the target silently.
 
 Expected: either the target is met, or the remaining gap and evidence requiring explicit author acceptance are recorded.
 
-- [ ] **Step 4: Update the validation report and commit**
+- [x] **Step 4: Update the validation report and commit**
 
 Record exact commands, head commits, GPU, compiler, model SHA-256, warmups, median/range, parity, and limitations in `docs/reports/bonsai-2-5-27b-validation.md`.
 
@@ -154,7 +154,7 @@ Expected: the report distinguishes functional parity from performance acceptance
 - Consumes: all Task 1 and Task 2 deliverables.
 - Produces: final verification evidence and review dispositions for the complete branch.
 
-- [ ] **Step 1: Run the complete portable gates**
+- [x] **Step 1: Run the complete portable gates**
 
 ```bash
 devenv shell uv run --frozen prek run --all-files --show-diff-on-failure
@@ -164,7 +164,7 @@ devenv shell uv run --frozen pytest tests/e2e/model_free --cov=satyrn_agent --co
 
 Expected: static gate PASS, 50 shell tests PASS, 493 model-free tests PASS with 100% coverage.
 
-- [ ] **Step 2: Run native and reconstruction gates**
+- [x] **Step 2: Run native and reconstruction gates**
 
 Run Bonsai host/CUDA/MTP suites, Qwen host/oracle suites, abnormal tests, wheel build, and clean CPU/CUDA `sm_86` reconstruction builds as recorded in the validation report.
 
