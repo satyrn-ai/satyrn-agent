@@ -5,7 +5,11 @@
 Adopt the measured GDN front thread count only if its small end-to-end effect is
 consistent in production. This is a host-geometry change, not a new kernel.
 
-**Status:** Accepted and promoted on M4 Max as patch 0054. Numerical and dispatch gates passed; seven-pair ABBA passed at both contexts. Fresh llama.cpp comparison won 6/7 pairs at 2048. Full evidence is in `$E/performance/gdn-front-threads/VALIDATION.md`.
+**Status:** Accepted and promoted on M4 Max as patch 0054. Numerical and dispatch gates passed; seven-pair ABBA passed at both contexts. The final current-HEAD llama.cpp comparison won 7/7 at 2048 with a +4.77% median and 5/7 at 8192, which remains mixed with no superiority claim. Full evidence is in `$E/performance/gdn-front-threads/VALIDATION.md`.
+
+The shared verify entry point uses the same GDN front accessor. Its arithmetic and
+existing exact tests are unchanged; performance claims remain limited to the
+measured decode path.
 
 ## Evidence and approaches
 

@@ -29,7 +29,7 @@
 - An ignored PF environment can produce false GREEN: Task 2 requires actual kernel names, grid, and tpt.
 - Output-head timing can hide a small-grid regression: Task 2 records per-grid deltas and production pair deltas without dropping outliers.
 
-**Status:** Completed as a rejected performance experiment. All numerical tests and full-model logits passed, but PF2 lost at both contexts. The implementation commits were discarded before push; the delivered series remains at 53 patches.
+**Status:** Completed as a rejected performance experiment. All numerical tests and full-model logits passed, but PF2 lost at both contexts. The implementation was discarded before push; no additional patch was delivered.
 
 ---
 

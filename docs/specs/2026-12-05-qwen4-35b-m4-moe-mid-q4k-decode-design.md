@@ -98,8 +98,8 @@ Add `test_moe_mid_q4k_pf()` with stock in_dim=2048, ff_dim=512, stock Q4_K
 shared gate/up plus a Q8_0 fallback arm, T=1/2/3, NSG variants, invalid expert
 IDs, and output guards. Reset output per arm. Require an independent double
 reference and generic-bitwise output at every variant, including both shared
-types and zeroed invalid expert. The full-row and odd-block tails are
-defense-in-depth and are not exercised at the gated stock shape.
+types and zeroed invalid expert. The gated stock shape is uniform:
+`in_dim=2048`, `ff_dim=512`, so the final one-row kernel has no row or block tail.
 
 The first test fails because the predicate does not exist, then passes after the
 candidate implementation. Run the existing `test_moe_grouped` and Q4_K mid

@@ -26,7 +26,7 @@
 - A renamed or relabeled benchmark can miss the actual geometry: Task 1 requires timeline tpt=512x1x1 and the same kernel name.
 - The small expected delta invites post-hoc threshold changes: Task 1 applies the predeclared 0.2%/6-of-7 gate without modification.
 
-**Status:** Implemented and promoted on M4 Max as patch 0054. Final logits are bitwise exact; ABBA passed both contexts; 54 patches reconstruct. Full gates are in the evidence; independent review precedes publication.
+**Status:** Implemented and promoted on M4 Max as patch 0054. Final logits are bitwise exact; ABBA passed both contexts; 55 patches reconstruct after the review-driven flatten in patch 0055. Full gates are in the evidence; independent review precedes publication.
 
 ---
 

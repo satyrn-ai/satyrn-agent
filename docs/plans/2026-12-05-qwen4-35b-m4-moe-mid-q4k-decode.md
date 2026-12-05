@@ -114,7 +114,7 @@ combined `0053-qwen4-enable-Q4_K-mid-and-down-on-M4-Max.patch`; no separate
 
 - [ ] **Step 1: Promote test-first only on success**
 
-Add the no-override predicate assertion against `ds4_gpu_device_is_m4_max()`, watch it fail on M4 Max, then change the default to that predicate and the selected NSG. Preserve explicit 0/1. Export patch 0051 and update the ledger; otherwise leave the default off and create no 0051.
+Add the no-override predicate assertion against `ds4_gpu_device_is_m4_max()`, watch it fail on M4 Max, then change the default to that predicate and the selected NSG. Preserve explicit 0/1. The mid-only result does not earn a standalone default patch. Export the combined `0053-qwen4-enable-Q4_K-mid-and-down-on-M4-Max.patch` only after its down partner also passes; otherwise leave the default off.
 
 - [ ] **Step 2: Run full verification and final benchmarks**
 

@@ -29,7 +29,7 @@
 - Kernel names alone cannot prove removed dispatches: Task 2 validates per-layer record sequences and total down+reduce time.
 - A faster fused profile can lose production from reduced parallelism: Task 2 makes the seven-pair production gate authoritative.
 
-**Status:** Completed as a rejected performance experiment. Independent and current-path bitwise tests plus full-model logits passed. Fused NSG=4 took 2054.17 µs versus 1698.94 µs for separate down+reduce at 2048; NSG=8/16 were also slower. The implementation commits were discarded before push and the delivered series remains at 53 patches.
+**Status:** Completed as a rejected performance experiment. Independent and current-path bitwise tests plus full-model logits passed. Fused NSG=4 took 2054.17 µs versus 1698.94 µs for separate down+reduce at 2048; NSG=8/16 were also slower. The implementation was discarded before push; no additional patch was delivered.
 
 ---
 
