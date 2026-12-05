@@ -1,0 +1,284 @@
+From 51dbf7a72b8ddd8f0b7565e1a95a0d8033a2d928 Mon Sep 17 00:00:00 2001
+From: Koudai Aono <koxudaxi@gmail.com>
+Date: Sat, 5 Dec 2026 17:53:54 +0900
+Subject: [PATCH 46/46] qwen4: add BF16 HC up prefetch kernel
+
+Add a non-pair BF16 HC gate-mix kernel with a 2 KiB x/sigmoid threadgroup cache, eight-term register prefetch, and pinned non-FMA replay. Cover T=1/2/3, NSG=4/8/16, independent and generic-bitwise outputs.
+
+Upstream: not offered, fork only
+
+Retire-when: stock BF16 HC up uses the exact cached prefetch kernel upstream
+
+Carried-commits: none (authored here)
+---
+ ds4_gpu.h                  | 10 ++++
+ ds4_metal.m                | 17 +++++++
+ metal/qwen4.metal          | 63 +++++++++++++++++++++++++
+ tests/test_qwen4_kernels.c | 96 ++++++++++++++++++++++++++++++++++++++
+ 4 files changed, 186 insertions(+)
+
+diff --git a/ds4_gpu.h b/ds4_gpu.h
+index 259acc92..b7a4163d 100644
+--- a/ds4_gpu.h
++++ b/ds4_gpu.h
+@@ -3571,6 +3571,16 @@ int ds4_gpu_qwen4_hc_gate_mix_tensor(
+         ds4_gpu_tensor *mixed, const ds4_gpu_tensor *xn, const ds4_gpu_tensor *lo,
+         const void *model_map, uint64_t model_size, uint64_t up_offset,
+         uint32_t weight_type, uint32_t n_tokens, uint32_t n_embd, uint32_t n_hc, uint32_t n_rank);
++#ifdef __APPLE__
++int ds4_gpu_qwen4_hc_mix_bf16_enabled(uint32_t weight_type, uint32_t n_embd, uint32_t n_rank,
++                                     uint32_t n_hc, uint32_t n_tokens);
++#else
++static inline int ds4_gpu_qwen4_hc_mix_bf16_enabled(uint32_t weight_type, uint32_t n_embd, uint32_t n_rank,
++                                                   uint32_t n_hc, uint32_t n_tokens) {
++    (void)weight_type; (void)n_embd; (void)n_rank; (void)n_hc; (void)n_tokens;
++    return 0;
++}
++#endif
+ int ds4_gpu_qwen4_hc_combine_tensor(
+         ds4_gpu_tensor *R, const ds4_gpu_tensor *out, const ds4_gpu_tensor *inj,
+         uint32_t n_tokens, uint32_t n_embd, uint32_t n_hc);
+diff --git a/ds4_metal.m b/ds4_metal.m
+index 429479c3..f4081af0 100644
+--- a/ds4_metal.m
++++ b/ds4_metal.m
+@@ -48582,6 +48582,7 @@ enum {
+     QWEN4_K_MOE_DOWN_Q6K,
+     QWEN4_K_MULTI_GEMV_BF16,
+     QWEN4_K_MULTI_GEMV_BF16_PF4,
++    QWEN4_K_HC_GATE_MIX_BF16_PF,
+     QWEN4_K_COUNT,
+ };
+ 
+@@ -48701,6 +48702,7 @@ static const char *const qwen4_kernel_names[QWEN4_K_COUNT] = {
+     "kernel_qwen4_moe_down_q6k",
+     "kernel_qwen4_multi_gemv_bf16",
+     "kernel_qwen4_multi_gemv_bf16_pf4",
++    "kernel_qwen4_hc_gate_mix_bf16_pf",
+ };
+ 
+ _Static_assert(sizeof(qwen4_kernel_names) / sizeof(qwen4_kernel_names[0]) == QWEN4_K_COUNT,
+@@ -49004,6 +49006,13 @@ int ds4_gpu_qwen4_hc_norm_tensor(
+                           MTLSizeMake(reuse ? n_hc : n_hc * DS4_QWEN4_HC_CHUNKS, n_tokens, 1), MTLSizeMake(128, 1, 1), 0);
+ }
+ 
++int ds4_gpu_qwen4_hc_mix_bf16_enabled(uint32_t weight_type, uint32_t n_embd, uint32_t n_rank,
++                                     uint32_t n_hc, uint32_t n_tokens) {
++    if (weight_type != 30u || n_embd != 2048u || n_rank != 256u || n_hc != 4u || n_tokens > 3u) return 0;
++    const int override = ds4_gpu_env_bool("DS4_QWEN4_HC_MIX_BF16");
++    return override >= 0 ? override != 0 : 0;
++}
++
+ int ds4_gpu_qwen4_hc_gate_mix_tensor(
+         ds4_gpu_tensor *mixed, const ds4_gpu_tensor *xn, const ds4_gpu_tensor *lo,
+         const void *model_map, uint64_t model_size, uint64_t up_offset,
+@@ -49020,6 +49029,14 @@ int ds4_gpu_qwen4_hc_gate_mix_tensor(
+         return 0;
+     }
+     const bool pair = n_tokens == 2u && getenv("DS4_QWEN4_NO_HC_PAIR") == NULL;
++    if (!pair && ds4_gpu_qwen4_hc_mix_bf16_enabled(weight_type, n_embd, n_rank, n_hc, n_tokens)) {
++        uint32_t nsg = (uint32_t)ds4_gpu_env_u64("DS4_QWEN4_HC_MIX_BF16_NSG", 4u, 4u, 16u);
++        if (nsg != 4u && nsg != 8u && nsg != 16u) nsg = 4u;
++        return qwen4_dispatch(QWEN4_K_HC_GATE_MIX_BF16_PF, &args, sizeof(args), b, 4,
++                              MTLSizeMake((n_embd + nsg - 1u) / nsg, n_tokens, 1),
++                              MTLSizeMake(nsg * 32u, 1, 1),
++                              (NSUInteger)n_rank * 2u * sizeof(float));
++    }
+     /* Register-prefetched F16 rows (same lane order and rounding, pinned
+      * against the plain kernel by tests/test_qwen4_kernels.c); M5 default. */
+     const int prefetch_override = ds4_gpu_env_bool("DS4_QWEN4_HC_MIX_PREFETCH");
+diff --git a/metal/qwen4.metal b/metal/qwen4.metal
+index a990c872..9131d80b 100644
+--- a/metal/qwen4.metal
++++ b/metal/qwen4.metal
+@@ -267,6 +267,69 @@ QWEN4_HC_MIX_INSTANCE(f32, qwen4_w_f32)
+ QWEN4_HC_MIX_INSTANCE(q8, qwen4_w_q8)
+ QWEN4_HC_MIX_INSTANCE(bf16, qwen4_w_bf16)
+ 
++/* BF16 HC up with a 2 KiB (x, sigmoid(x)) cache and eight-term lookahead.
++ * The x*w then *sig replay is pinned non-FMA to match the generic single-row
++ * kernel; caching only silu(x) would change its rounding. */
++kernel void kernel_qwen4_hc_gate_mix_bf16_pf(
++        constant ds4_metal_args_qwen4_hc_gate_mix & args,
++        device const float *xn,
++        device const float *lo,
++        device const char  *w_up,
++        device float       *mixed,
++        threadgroup float2 *activated [[threadgroup(0)]],
++        uint3 tgpig [[threadgroup_position_in_grid]],
++        ushort tid [[thread_index_in_threadgroup]],
++        ushort3 ntg [[threads_per_threadgroup]],
++        ushort sgitg [[simdgroup_index_in_threadgroup]],
++        ushort tiisg [[thread_index_in_simdgroup]]) {
++    const uint hc = args.n_hc;
++    const uint E = args.n_embd;
++    const uint rank = args.n_rank;
++    const uint tok = tgpig.y;
++    for (uint r = tid; r < rank; r += ntg.x) {
++        const float x = lo[(uint64_t)tok * rank + r] / (float)hc;
++        activated[r] = float2(x, qwen4_sigmoid(x));
++    }
++    threadgroup_barrier(mem_flags::mem_threadgroup);
++    const uint nsg = ntg.x / 32;
++    const uint d = tgpig.x * nsg + sgitg;
++    if (d >= E || tok >= args.n_tokens) return;
++    const uint s = tiisg / 8, lane = tiisg % 8;
++    device const ushort *wr = (device const ushort *)w_up + (uint64_t)(s * E + d) * rank;
++    float acc = 0.0f;
++    uint r = lane;
++    for (; r + 56u < rank; r += 64u) {
++        float wv[8], xv[8], sv[8];
++        for (uint i = 0; i < 8u; i++) {
++            wv[i] = as_type<float>((uint)wr[r + 8u * i] << 16);
++            xv[i] = activated[r + 8u * i].x;
++            sv[i] = activated[r + 8u * i].y;
++        }
++        for (uint i = 0; i < 8u; i++) {
++#pragma clang fp reassociate(off)
++#pragma clang fp contract(off)
++            const float t = xv[i] * wv[i];
++            const float u = t * sv[i];
++            acc = acc + u;
++        }
++    }
++    for (; r < rank; r += 8u) {
++#pragma clang fp reassociate(off)
++#pragma clang fp contract(off)
++        const float w = as_type<float>((uint)wr[r] << 16);
++        const float t = activated[r].x * w;
++        const float u = t * activated[r].y;
++        acc = acc + u;
++    }
++    acc += simd_shuffle_xor(acc, 1);
++    acc += simd_shuffle_xor(acc, 2);
++    acc += simd_shuffle_xor(acc, 4);
++    float g = qwen4_sigmoid(acc) * xn[(uint64_t)tok * E * hc + s * E + d];
++    g += simd_shuffle_xor(g, 8);
++    g += simd_shuffle_xor(g, 16);
++    if (tiisg == 0) mixed[(uint64_t)tok * E + d] = g / (float)hc;
++}
++
+ /* F16 gate/mix with eight terms loaded ahead per lane round.  Under the
+  * library's fast math the shipped loop compiles to x = l*(1/hc);
+  * sig = sigmoid(x); acc += (x*w)*sig (the compiler reassociates
+diff --git a/tests/test_qwen4_kernels.c b/tests/test_qwen4_kernels.c
+index bda25b89..5e498c19 100644
+--- a/tests/test_qwen4_kernels.c
++++ b/tests/test_qwen4_kernels.c
+@@ -2719,6 +2719,90 @@ static void test_hc_mix_prefetch(arena_t *a) {
+     unsetenv("DS4_QWEN4_HC_MIX_PREFETCH");
+     printf("HC prefetched mixers (single and paired): exact against the plain kernels on all lane paths\n");
+ }
++#ifdef __APPLE__
++static void test_hc_bf16_pf(arena_t *a, uint32_t T) {
++    const uint64_t arena_used = a->used;
++    const uint32_t rng = g_rng;
++    const uint32_t E = 2048, HC = 4, rank = 256, guard = 16;
++    const uint64_t n = (uint64_t)T * E;
++    double *weights;
++    const uint64_t off = arena_bf16(a, (uint64_t)HC * E * rank, &weights, 0.05f);
++    float *xn = rand_vec((uint64_t)T * HC * E, 1.0f);
++    float *lo = rand_vec((uint64_t)T * rank, 1.0f);
++    double *ref = malloc((n + guard) * sizeof(*ref));
++    float *initial = malloc((n + guard) * sizeof(*initial));
++    float *generic = malloc(n * sizeof(*generic));
++    require_ok(xn && lo && ref && initial && generic, "HC BF16 PF allocation");
++    for (uint32_t t = 0; t < T; t++) {
++        for (uint32_t d = 0; d < E; d++) {
++            double mixed = 0.0;
++            for (uint32_t s = 0; s < HC; s++) {
++                double acc = 0.0;
++                for (uint32_t r = 0; r < rank; r++) {
++                    const double x = lo[t * rank + r] / (double)HC;
++                    const double sig = sigmoid_d(x);
++                    acc += (x * weights[((uint64_t)s * E + d) * rank + r]) * sig;
++                }
++                mixed += sigmoid_d(acc) * xn[((uint64_t)t * HC + s) * E + d];
++            }
++            ref[t * E + d] = mixed / (double)HC;
++        }
++    }
++    for (uint64_t i = 0; i < n + guard; i++) initial[i] = 127.25f;
++    for (uint64_t i = n; i < n + guard; i++) ref[i] = 127.25;
++    ds4_gpu_tensor *gx = upload(xn, (uint64_t)T * HC * E);
++    ds4_gpu_tensor *gl = upload(lo, (uint64_t)T * rank);
++    ds4_gpu_tensor *go = upload(initial, n + guard);
++    if (T == 2u) setenv("DS4_QWEN4_NO_HC_PAIR", "1", 1);
++    else unsetenv("DS4_QWEN4_NO_HC_PAIR");
++    unsetenv("DS4_QWEN4_HC_MIX_BF16");
++    require_ok(!ds4_gpu_qwen4_hc_mix_bf16_enabled(30u, E, rank, HC, T),
++               "HC BF16 PF initial default off");
++    const uint32_t nsgs[] = {4u, 8u, 16u};
++    for (uint32_t ni = 0; ni < 3u; ni++) {
++        char text[8];
++        snprintf(text, sizeof(text), "%u", nsgs[ni]);
++        setenv("DS4_QWEN4_HC_MIX_BF16_NSG", text, 1);
++        for (uint32_t mode = 0; mode < 2u; mode++) {
++            setenv("DS4_QWEN4_HC_MIX_BF16", mode ? "1" : "0", 1);
++            require_ok(ds4_gpu_qwen4_hc_mix_bf16_enabled(30u, E, rank, HC, T) == (int)mode,
++                       "HC BF16 PF shape and enable predicate");
++            require_ok(ds4_gpu_tensor_write(go, 0, initial, (n + guard) * sizeof(*initial)),
++                       "HC BF16 PF output reset");
++            require_ok(ds4_gpu_qwen4_hc_gate_mix_tensor(go, gx, gl, a->base, a->size, off,
++                                                       30u, T, E, HC, rank),
++                       mode ? "HC BF16 PF candidate" : "HC BF16 PF generic");
++            char name[128];
++            snprintf(name, sizeof(name), "HC BF16 PF T=%u NSG=%u mode=%u +guard",
++                     T, nsgs[ni], mode);
++            check_tensor(name, go, ref, n + guard, 2e-5);
++            float *got = download(go, n);
++            if (mode == 0u) memcpy(generic, got, n * sizeof(*generic));
++            else check_exact_f32(name, got, generic, n);
++            free(got);
++        }
++    }
++    setenv("DS4_QWEN4_HC_MIX_BF16", "1", 1);
++    require_ok(!ds4_gpu_qwen4_hc_mix_bf16_enabled(30u, E, rank, HC, 4u), "HC BF16 PF rejects T4");
++    require_ok(!ds4_gpu_qwen4_hc_mix_bf16_enabled(30u, 2560u, rank, HC, 1u), "HC BF16 PF rejects width");
++    require_ok(!ds4_gpu_qwen4_hc_mix_bf16_enabled(30u, E, 320u, HC, 1u), "HC BF16 PF rejects rank");
++    require_ok(!ds4_gpu_qwen4_hc_mix_bf16_enabled(8u, E, rank, HC, 1u), "HC BF16 PF rejects Q8_0");
++    unsetenv("DS4_QWEN4_HC_MIX_BF16");
++    unsetenv("DS4_QWEN4_HC_MIX_BF16_NSG");
++    unsetenv("DS4_QWEN4_NO_HC_PAIR");
++    ds4_gpu_tensor_free(go);
++    ds4_gpu_tensor_free(gl);
++    ds4_gpu_tensor_free(gx);
++    free(generic);
++    free(initial);
++    free(ref);
++    free(lo);
++    free(xn);
++    free(weights);
++    a->used = arena_used;
++    g_rng = rng;
++}
++#endif
+ 
+ 
+ /* The few-row matvec simdgroup count is rows-per-threadgroup only: Q8 and
+@@ -5736,6 +5820,13 @@ int main(void) {
+     }
+ #endif
+ #ifdef __APPLE__
++    if (getenv("DS4_TEST_QWEN4_HC_BF16_PF_ONLY")) {
++        test_hc_bf16_pf(&arena, 1u);
++        test_hc_bf16_pf(&arena, 2u);
++        test_hc_bf16_pf(&arena, 3u);
++        printf("isolated HC BF16 PF tests passed\n");
++        return 0;
++    }
+     if (getenv("DS4_TEST_QWEN4_BF16_GEMV_ONLY")) {
+         test_bf16_gemv_rows(&arena, 1u);
+         test_bf16_gemv_rows(&arena, 2u);
+@@ -5839,6 +5930,11 @@ int main(void) {
+     test_moe_grouped(&arena);
+ #endif
+     test_hc_mix_prefetch(&arena);
++#ifdef __APPLE__
++    test_hc_bf16_pf(&arena, 1u);
++    test_hc_bf16_pf(&arena, 2u);
++    test_hc_bf16_pf(&arena, 3u);
++#endif
+     test_hc(&arena, 2560, 320, 3, 1u);
+     test_hc(&arena, 2560, 320, 2, 1u);
+     test_hc(&arena, 2560, 320, 2, 0u);
