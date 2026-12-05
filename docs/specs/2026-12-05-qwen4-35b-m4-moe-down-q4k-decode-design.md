@@ -42,13 +42,17 @@ The initial default is off and `DS4_QWEN4_Q4K_DOWN=0|1` provides explicit A/B.
 After acceptance, the no-override default is `ds4_gpu_device_is_m4_max()`;
 explicit 0/1 remains device-independent.
 
-The candidate uses the existing generic four-simdgroup/two-row geometry. For
+The candidate uses the existing generic four-simdgroup/two-row geometry and
+pins its own dispatch to that geometry even when `DS4_QWEN4_MOE_MV_SPECIALIZE`
+is set. The test includes that forced override and requires generic-bitwise
+output.
 each row and Q4_K block, use the already validated word decode: uint for
 d/dmin, uint3 scales, uint2 packed nibbles, and float4 activation pairs. The
 canonical `qwen4_q4k_ds_dmin_word` helper produces the same ds/dmin values.
 Ascending elements use `(ds*q-dmin)*y` into one accumulator and the existing
-simd_sum. Shared non-Q4_K slots keep `qwen4_row_dot` and the selected-expert
-short-circuit behavior.
+simd_sum. Every shared slot keeps `qwen4_row_dot`, including a Q4_K test arm.
+The down candidate performs no expert range check, matching the generic down
+kernel. The selected-expert short-circuit applies only to the shared slot.
 
 `ds4_gpu_qwen4_moe_down_tensor()` takes an additive candidate branch before the
 existing generic dispatch. No bindings, geometry, or graph code change.
@@ -56,9 +60,11 @@ existing generic dispatch. No bindings, geometry, or graph code change.
 ## Tests and numerical acceptance
 
 Add an Apple-gated `test_moe_down_q4k_word()` with stock 2048x512, T=1/2/3,
-Q6_K and Q8_0 shared fixtures, output reset, 16 sentinels, independent double
-references, and generic-bitwise comparisons. Assert rejection for T=4, wrong
-widths, and other routed types. The test initially fails because the predicate
+Q6_K, Q8_0, and Q4_K shared fixtures, output reset, 16 sentinels, independent
+double references, and generic-bitwise comparisons. Add a forced
+`DS4_QWEN4_MOE_MV_SPECIALIZE=1` arm to prove the pinned geometry. Initially
+unset `DS4_QWEN4_Q4K_DOWN` and assert the predicate is false. Assert rejection
+for T=4, wrong widths, and other routed types. The test initially fails because the predicate
 is absent, then passes after implementation. Run the existing generic and
 Q6_K-specialized down suites unchanged.
 
