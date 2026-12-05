@@ -1,7 +1,7 @@
 From d91b65e68e75288ee2973a7581c59c535ff21fac Mon Sep 17 00:00:00 2001
 From: Koudai Aono <koxudaxi@gmail.com>
 Date: Wed, 7 Oct 2026 05:05:49 +0900
-Subject: [PATCH 05/33] qwen35: verify mode, several rows in one forward
+Subject: [PATCH 05/36] qwen35: verify mode, several rows in one forward
 
 Multi-row verify on Metal for dense qwen35: the fused GDN front, attention rows with their own key splits, exact and MMA few-row matvecs, commit by recompute, and the session API with the open-verify refusal.
 

@@ -1,0 +1,36 @@
+From fe1be6087467349932cc23eb0a93a3ca774cdaff Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Roch=C3=A9=20Compaan?= <roche@upfrontsoftware.co.za>
+Date: Sun, 6 Dec 2026 01:20:46 +0200
+Subject: [PATCH 34/36] fix(ds4): track Bonsai CUDA header dependencies
+
+Rebuild ds4_cuda.o when the public Bonsai entry points change and rebuild the ROCm MMQ object when the shared planar PTQ1 header changes. This prevents incremental native tests from linking stale dispatch or planar code.
+
+Upstream: not offered, fork only
+Retire-when: Bonsai PTQ1_0 MMVQ/MMQ support is upstream
+Carried-commits: none (authored here)
+---
+ Makefile | 4 ++--
+ 1 file changed, 2 insertions(+), 2 deletions(-)
+
+diff --git a/Makefile b/Makefile
+index 4649f033..b8ca68d2 100644
+--- a/Makefile
++++ b/Makefile
+@@ -1215,7 +1215,7 @@ tests/test_dflash_live: tests/test_dflash_live.o $(CORE_OBJS)
+ 
+ ds4.o ds4_cpu.o ds4_cpu_test_hooks.o ds4_cuda_test_hooks.o ds4_metal.o ds4_cuda.o ds4_rocm.o tests/test_qwen4_cuda.o tests/test_qwen4_kernels.o tests/test_qwen4_ngram_state.o: ds4_qwen4_vision.h
+ 
+-ds4_cuda.o: ds4_cuda.cu ds4_gpu.h ds4_residency.h ds4_gpu_copy.h ds4_gpu_tp.h ds4_gpu_mgpu.h ds4_linux_memory.h ds4_deepseek41_gpu.h ds4_deepseek41_cuda.cuh ds4_glm53_vision_gpu.cuh ds4_deepseek4_vision_gpu.cuh ds4_qwen4_cuda.cuh ds4_qwen35_cuda.cuh ds4_image.h ds4_iq2_tables_cuda.inc cuda/mmq/ds4_mmq.h
++ds4_cuda.o: ds4_cuda.cu ds4_gpu.h ds4_residency.h ds4_gpu_copy.h ds4_gpu_tp.h ds4_gpu_mgpu.h ds4_linux_memory.h ds4_deepseek41_gpu.h ds4_deepseek41_cuda.cuh ds4_glm53_vision_gpu.cuh ds4_deepseek4_vision_gpu.cuh ds4_qwen4_cuda.cuh ds4_qwen35_cuda.cuh ds4_bonsai25_cuda.cuh ds4_image.h ds4_iq2_tables_cuda.inc cuda/mmq/ds4_mmq.h
+ 	$(NVCC) $(NVCCFLAGS) -c -o $@ ds4_cuda.cu
+ 
+ # Vendored mmq pieces (see cuda/mmq/VENDOR.md).  ds4_mmq.cu transitively
+@@ -1248,7 +1248,7 @@ ds4_rocm.o: ds4_rocm.cu ds4_rocm.h ds4_rocm_memory.h ds4_linux_memory.h ds4_gpu.
+ cuda/mmq/ds4_ggml_stubs.rocm.o: cuda/mmq/ds4_ggml_stubs.cu cuda/mmq/ds4_ggml_stubs.h cuda/mmq/common.cuh cuda/mmq/vendors/hip.h ds4_rocm_memory.h ds4_linux_memory.h
+ 	$(HIPCC) $(ROCM_MMQ_FLAGS) -c -o $@ $<
+ 
+-cuda/mmq/ds4_mmq.rocm.o: cuda/mmq/ds4_mmq.cu cuda/mmq/ds4_mmq.h cuda/mmq/mmq.cuh cuda/mmq/common.cuh cuda/mmq/ds4_ggml_stubs.h cuda/mmq/quantize.cuh cuda/mmq/mmid.cuh cuda/mmq/vecdotq.cuh cuda/mmq/mma.cuh cuda/mmq/vendors/hip.h
++cuda/mmq/ds4_mmq.rocm.o: cuda/mmq/ds4_mmq.cu cuda/mmq/ds4_mmq.h cuda/mmq/mmq.cuh cuda/mmq/common.cuh cuda/mmq/ds4_ggml_stubs.h cuda/mmq/quantize.cuh cuda/mmq/mmid.cuh cuda/mmq/vecdotq.cuh cuda/mmq/mmvq_ptq1_0.cuh cuda/mmq/mma.cuh cuda/mmq/vendors/hip.h
+ 	$(HIPCC) $(ROCM_MMQ_FLAGS) -c -o $@ $<
+ 
+ cuda/mmq/quantize.rocm.o: cuda/mmq/quantize.cu cuda/mmq/quantize.cuh cuda/mmq/common.cuh cuda/mmq/ds4_ggml_stubs.h cuda/mmq/mmq.cuh cuda/mmq/vendors/hip.h

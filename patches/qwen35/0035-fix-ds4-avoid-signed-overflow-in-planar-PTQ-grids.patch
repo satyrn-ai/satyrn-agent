@@ -1,0 +1,102 @@
+From 4aeb47f640f95b90d0d0d16a8ba21db5a0f34329 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Roch=C3=A9=20Compaan?= <roche@upfrontsoftware.co.za>
+Date: Sun, 6 Dec 2026 01:21:21 +0200
+Subject: [PATCH 35/36] fix(ds4): avoid signed overflow in planar PTQ grids
+
+Compute planar row-tile ceiling division with unsigned arithmetic for every accepted row count. Exercise a partial tile and INT_MAX through the production geometry helper without allocating extreme tensors.
+
+Upstream: not offered, fork only
+Retire-when: Bonsai PTQ1_0 MMVQ/MMQ support is upstream
+Carried-commits: none (authored here)
+
+Reference: PrismML-Eng/llama.cpp 41c86f7d6d0ab27c5d0529958d7ee7aa3091309f (prism-b12220-41c86f7)
+---
+ cuda/mmq/ds4_mmq.cu        | 4 ++++
+ cuda/mmq/ds4_mmq.h         | 4 ++++
+ cuda/mmq/mmvq_ptq1_0.cuh   | 7 ++++++-
+ ds4_bonsai25_cuda.cuh      | 1 +
+ tests/test_bonsai25_cuda.c | 4 ++++
+ 5 files changed, 19 insertions(+), 1 deletion(-)
+
+diff --git a/cuda/mmq/ds4_mmq.cu b/cuda/mmq/ds4_mmq.cu
+index 2905ecab..2eec4d0e 100644
+--- a/cuda/mmq/ds4_mmq.cu
++++ b/cuda/mmq/ds4_mmq.cu
+@@ -5705,6 +5705,10 @@ extern "C" int ds4_mmq_q8_0_dense_vec(
+         "ds4_mmq_q8_0_dense_vec", W, X, out, M, N, K, stream);
+ }
+ 
++extern "C" uint32_t ds4_mmq_ptq1_0_grid_rows(int nrows_x, int rows_per_cta) {
++    return ds4_ptq1_pt_grid_rows(nrows_x, rows_per_cta);
++}
++
+ extern "C" int ds4_mmq_ptq1_0_dense_vec(
+         const void * W, const float * X, float * out,
+         int M, int N, int K, cudaStream_t stream) {
+diff --git a/cuda/mmq/ds4_mmq.h b/cuda/mmq/ds4_mmq.h
+index 8b4968d5..e5a620d7 100644
+--- a/cuda/mmq/ds4_mmq.h
++++ b/cuda/mmq/ds4_mmq.h
+@@ -883,6 +883,10 @@ int ds4_mmq_q8_0_dense_vec(
+     int           K,
+     cudaStream_t  stream);
+ 
++// Host geometry for the planar PTQ1_0 path. Kept unsigned so accepted row
++// counts near INT_MAX cannot overflow the ceiling division.
++uint32_t ds4_mmq_ptq1_0_grid_rows(int nrows_x, int rows_per_cta);
++
+ int ds4_mmq_ptq1_0_dense_vec(
+     const void  * W_ptq1_0,
+     const float * X_f32,
+diff --git a/cuda/mmq/mmvq_ptq1_0.cuh b/cuda/mmq/mmvq_ptq1_0.cuh
+index bd4edf03..3f009e25 100644
+--- a/cuda/mmq/mmvq_ptq1_0.cuh
++++ b/cuda/mmq/mmvq_ptq1_0.cuh
+@@ -17,6 +17,11 @@ static __host__ __device__ __forceinline__ int ds4_ptq1_pt_nblk(const int ncols_
+            (MATRIX_ROW_PADDING / QK_PTQ1_0);
+ }
+ 
++static __host__ __device__ __forceinline__ uint32_t ds4_ptq1_pt_grid_rows(
++        const int nrows_x, const int rows_per_cta) {
++    return ((uint32_t) nrows_x + (uint32_t) rows_per_cta - 1u) / (uint32_t) rows_per_cta;
++}
++
+ static __device__ __forceinline__ int ds4_ptq1_int4_at(const int4 & v, const int k) {
+     switch (k & 3) {
+         case 0:  return v.x;
+@@ -276,7 +281,7 @@ static void ds4_ptq1_pt_launch(
+     const int rows_per_cta = ds4_ptq1_pt_rows_per_cta(bpr, ncols, ROWS);
+     const uint3 bpr_fd = init_fastdiv_values((uint32_t) bpr);
+     const uint3 rpc_fd = init_fastdiv_values((uint32_t) rows_per_cta);
+-    const dim3 grid((nrows_x + rows_per_cta - 1) / rows_per_cta, 1, 1);
++    const dim3 grid(ds4_ptq1_pt_grid_rows(nrows_x, rows_per_cta), 1, 1);
+     const dim3 block(DS4_PTQ1_PT_THREADS, 1, 1);
+     const size_t smem = ds4_ptq1_pt_smem_bytes(bpr, ncols, ROWS);
+     ds4_ptq1_pt_kernel<ncols, ROWS><<<grid, block, smem, stream>>>(
+diff --git a/ds4_bonsai25_cuda.cuh b/ds4_bonsai25_cuda.cuh
+index dc06fb80..14ed1b90 100644
+--- a/ds4_bonsai25_cuda.cuh
++++ b/ds4_bonsai25_cuda.cuh
+@@ -430,6 +430,7 @@ extern "C" int ds4_gpu_bonsai25_ptq1_0_mm_tensor(ds4_gpu_tensor *out, const ds4_
+ extern "C" int ds4_gpu_bonsai25_test_grid_fits(int kind, uint32_t rows, uint32_t width,
+         uint32_t block, uint32_t tokens, uint32_t out_rows) {
+     using namespace bonsai25_cuda;
++    if (kind == 2) return (int)ds4_mmq_ptq1_0_grid_rows((int)rows, (int)out_rows);
+     return (kind == 0 ? transform_grid_fits(rows, width, block) : mm_grid_fits(tokens, out_rows)) ? 1 : 0;
+ }
+ 
+diff --git a/tests/test_bonsai25_cuda.c b/tests/test_bonsai25_cuda.c
+index b93e435d..dee0aa57 100644
+--- a/tests/test_bonsai25_cuda.c
++++ b/tests/test_bonsai25_cuda.c
+@@ -366,6 +366,10 @@ static void check_launch_geometry(void) {
+                 "the largest Q2_0 token-group count fits the grid");
+     q35_require(ds4_gpu_bonsai25_test_grid_fits(1, 0, 0, 0, 524281, 1) == 0,
+                 "one Q2_0 token group past the grid y limit does not fit");
++    q35_require(ds4_gpu_bonsai25_test_grid_fits(2, 17, 0, 0, 0, 4) == 5,
++                "a partial planar row tile rounds up");
++    q35_require(ds4_gpu_bonsai25_test_grid_fits(2, 0x7fffffffu, 0, 0, 0, 16) == 134217728,
++                "planar row tiles do not overflow at INT_MAX");
+ 
+     /* the entry point refuses the 131072/2 shape before launching it */
+     const uint32_t wide = 131072u, block = 2u;

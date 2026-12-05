@@ -926,8 +926,8 @@ or any Metal gate above.
 
 ### Implementation and identity
 
-The branch starts at `873b10f49cb0d7950eb4e9cdc78263025b1b8ed4` and ends at
-`7ba89b04687f7b0645f70ac8359ecbcb0d510f7c`; the reconstructed native head is
+The initial acceptance range starts at `873b10f49cb0d7950eb4e9cdc78263025b1b8ed4`
+and ends at `7ba89b04687f7b0645f70ac8359ecbcb0d510f7c`; its reconstructed native head is
 `39c211ae83f56548f5fc35b2acc2d3264d7c3d30`. It adds Q8_1/DP4A MMVQ and tiled
 MMQ PTQ1_0 products, then replaces generic narrow decode with a dedicated
 planar-transposed activation layout and kernel. The final block dot uses an
@@ -1005,3 +1005,31 @@ The scope is one GPU architecture, one pinned model and five 24-token prompts.
 It proves the issue's acceptance gate on that corpus, not parity or throughput
 on other CUDA architectures, ROCm, Metal, longer generations, or arbitrary
 prompts. No Qwen DFlash or server-level performance claim is added.
+
+### Adversarial-review hardening
+
+A fresh-context review of the complete implementation returned **With fixes**.
+The review-hardened native head is
+`69a7e7acbb2fc4301360469ebb8bd467a72d1dac`, exported as patches 0029-0036.
+The outer commit containing this section carries the regenerated series.
+
+- Planar row-tile ceiling division now uses unsigned arithmetic. Allocation-free
+  tests cover a partial tile and `INT_MAX`; the test calls the same production
+  geometry helper as the launcher.
+- Every performance patch has `Upstream:`, `Retire-when:` and
+  `Carried-commits:` trailers. Production patches record the exact ported
+  reference, `PrismML-Eng/llama.cpp`
+  `41c86f7d6d0ab27c5d0529958d7ee7aa3091309f` (`prism-b12220-41c86f7`).
+- Exact activation fixtures remain, with added non-dyadic randomized coverage
+  and two pinned half-way cases. Mutation checks proved that exact-division
+  reversions fail the narrow and wide golden tests. The graph oracle now reads
+  and quantizes the actual device-transformed `gxf` rows.
+- CUDA and ROCm object prerequisites include the modified Bonsai and planar
+  headers, preventing stale incremental binaries.
+
+Canonical `ds4-export --force` and clean CPU/CUDA `sm_86` reconstruction builds
+passed. The final optimized and `DS4_CUDA_MMQ=0` native suites both passed.
+Fresh MTP-off and three-draft live runs each passed all five prompts with zero
+token mismatches and no truncation. The benchmark was not repeated because the
+only production change after the measured head is extreme-shape launch
+geometry; quantization and dot-product arithmetic are unchanged.
