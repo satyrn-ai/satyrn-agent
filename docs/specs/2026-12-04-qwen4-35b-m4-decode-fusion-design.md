@@ -80,7 +80,8 @@ Add `ds4_gpu_qwen4_hc_combine_norm_enabled()` and declare it in `ds4_gpu.h`.
 The `DS4_QWEN4_HC_COMBINE_NORM` environment variable provides explicit A/B
 control. A/B on M4 Max produced exact logits but a small median decode
 regression, so the final default remains disabled on Metal and the BF16 path
-is opt-in with `DS4_QWEN4_HC_COMBINE_NORM=1`. The Q8 pair's
+is opt-in on M4 Max with `DS4_QWEN4_HC_COMBINE_NORM=1`. Other devices do not
+select BF16 combine-norm even when that variable is set. The Q8 pair's
 `ds4_gpu_qwen4_decode_fusions_enabled()` remains unchanged, including the
 historical F16 default on M3 Ultra and CUDA. CUDA is not described as
 default-disabled; it keeps its previous F16 dispatch and ignores the new
@@ -101,9 +102,8 @@ name at the end of their respective lists to avoid index/name drift.
   and isolate the regression before updating the PR.
 - Assert the predicate is false with `DS4_QWEN4_HC_COMBINE_NORM=0` and true
   with `=1`, then compare the same binary in those modes and the opt-in build
-  with Qwen3.8 ds4, llama.cpp Qwen4, and the historical F16 default on M3
-  Ultra and CUDA.
-  original ds4, and Q6_K+BF16 prefill-optimized ds4.
+  with Qwen3.8 ds4, llama.cpp Qwen4, original ds4, Q6_K+BF16
+  prefill-optimized ds4, and decode-fused ds4.
 - Run at least three fresh decode processes per context at 2048 and 8192,
   with identical prompt files, 128 decode tokens, and the pinned llama.cpp
   build/flags. Record per-run values, medians, commit, macOS version, and date.

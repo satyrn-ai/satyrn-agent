@@ -1,0 +1,29 @@
+From f54f17050e9c6519247aa4a031084ddc266e9112 Mon Sep 17 00:00:00 2001
+From: Koudai Aono <koxudaxi@gmail.com>
+Date: Sat, 5 Dec 2026 14:43:59 +0900
+Subject: [PATCH 45/45] qwen4: clarify BF16 combine norm device gate
+
+Document that BF16 combine-norm is opt-in only on M4 Max, while historical F16 defaults on M3 Ultra and CUDA remain intact and other devices do not select BF16 when the variable is set.
+
+Upstream: not offered, fork only
+
+Retire-when: combine-norm device gating is documented consistently upstream
+
+Carried-commits: none (authored here)
+---
+ ds4_metal.m | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/ds4_metal.m b/ds4_metal.m
+index 62756da7..429479c3 100644
+--- a/ds4_metal.m
++++ b/ds4_metal.m
+@@ -48914,7 +48914,7 @@ int ds4_gpu_qwen4_hc_combine_norm_enabled(void) {
+ 
+ int ds4_gpu_qwen4_hc_combine_norm_allowed(uint32_t type) {
+     /* Preserve the historical F16 default on M3 Ultra/CUDA. BF16 remains
+-     * opt-in everywhere, including M4 Max. */
++     * opt-in on M4 Max only. */
+     return (type == 1u && ds4_gpu_qwen4_decode_fusions_enabled()) ||
+            (type == 30u && ds4_gpu_device_is_m4_max() && ds4_gpu_qwen4_hc_combine_norm_enabled());
+ }
