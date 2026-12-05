@@ -1134,8 +1134,8 @@ contain no diagnostic trace instrumentation.
 
 ## 23. Task 10 Metal adoption and SDK 26
 
-Status: **Metal functional adoption passes; the pinned Qwen Metal live
-regression remains pending on the Mac Studio.**
+Status: **Metal functional adoption and the pinned Qwen Metal live regression
+both pass on the Mac Studio.**
 
 The Satyrn live matrix ran against the exact PQ2_0 artifact at `ctx=8192` with
 the `metal-demo-default` `1/0.6` policy. All six tests passed in 3457.64 s:
@@ -1171,7 +1171,7 @@ calls over 27 rows, `max_rows=2`, zero token mismatches and deltas
 SDK 15 remains the primary gate with Metal language 3.2 and
 `tensor_matmul=off`.
 
-The exact deferred Qwen command on the Mac Studio is:
+The exact deferred Qwen command on the Mac Studio was:
 
 ```bash
 export SATYRN_TEST_MODEL="$HOME/models/Qwen3.8-27B-Q4_K_M.gguf"
@@ -1181,9 +1181,24 @@ export SATYRN_TEST_DS4_SRC="$PWD/.ds4/tree"
 devenv shell -- uv run --frozen pytest tests/e2e/live -q
 ```
 
-Run from the repository root with the native library rebuilt on that host. This
-suite is **pending, not passed**. Bonsai Metal adoption is recorded separately
-and does not change the design to `Implemented` while this regression is open.
+Run from the repository root with the native library rebuilt on that host on an
+Apple M4 Max with 36 GiB. The pinned hashes matched the recorded targets. The
+first run reported 20 passed, 6 skipped and 2 failed; both failures predate the
+Metal commits.
+
+One test asserted eight Satyrn bindings while the branch has nineteen, and
+`41227e6` corrected the count. The other failed with
+`error: model response ended with max_tokens` on the first prompt after
+`/switch`. Instrumenting that round showed the 256-token stream is a byte-exact
+prefix of the 326-token stream the same prompt produces with a larger cap: the
+restored state is sound and the model spends about 330 reasoning tokens before
+it answers. `b86a4de` keeps the prompt unchanged and raises only that round's
+cap to 512, so hitting the cap still fails the round. A reworded, shorter
+prompt also passed, but it changed what the round asked and was rejected.
+
+The suite then reported 22 passed and 6 skipped in 274.25 s, where the skips
+are the Bonsai matrix that requires `BONSAI25_*`. The `harness_tui` round was
+also repeated three times at the raised cap before the full run.
 
 ## 24. Task 12 Metal requirement audit
 
@@ -1198,10 +1213,11 @@ evidence, rather than inferring support from a successful model open:
 | RF4 decode policy | Host OFF/AUTO/ON, plain-head, invalid cap and p-min cases; live `/mtp`, off/on reactivation and atomic Bonsai+DFlash refusal |
 | RF5 wrong artifact/backend | Full SHA-256 checks on every live input; PTQ1_0 on Metal exits 2 with the explicit CUDA-packing error; no Q2_0 fallback |
 
-The exact pinned Qwen live regression is the only Metal adoption item left
-pending on the Mac Studio. CUDA-only reference gates, raw selected logits and
-the pinned CCCL testing-build execution remain separately blocked as section 19
-records. The design is `In review`, not `Implemented`.
+The pinned Qwen live regression now passes on the Mac Studio. CUDA-only
+reference gates, raw selected logits and the pinned CCCL testing-build
+execution remain separately blocked as section 19 records, and the mandatory
+datacenter/Blackwell CUDA AUTO live gate is still pending matching hardware, so
+the design stays `In review` rather than `Implemented`.
 
 Final commands and their output are listed with the review evidence. The native
 series reconstructs at 30 patches after the folded review fixes. After those
