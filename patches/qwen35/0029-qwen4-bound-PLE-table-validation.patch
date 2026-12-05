@@ -1,7 +1,7 @@
 From 41fc2806927234a46e045cbc06d33c9caeecf21a Mon Sep 17 00:00:00 2001
 From: Koudai Aono <koxudaxi@gmail.com>
 Date: Sat, 5 Dec 2026 01:58:12 +0900
-Subject: [PATCH 29/43] qwen4: bound PLE table validation
+Subject: [PATCH 29/44] qwen4: bound PLE table validation
 
 Check the expected table lengths against the profile head count and cover literal closing-chat text in tool output so it decomposes instead of becoming a control token.
 

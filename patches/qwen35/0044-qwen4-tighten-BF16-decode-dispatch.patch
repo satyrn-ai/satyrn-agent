@@ -1,0 +1,112 @@
+From befa6784ca92de0f6f4e1fe74c3a76f1a941d811 Mon Sep 17 00:00:00 2001
+From: Koudai Aono <koxudaxi@gmail.com>
+Date: Sat, 5 Dec 2026 14:31:36 +0900
+Subject: [PATCH 44/44] qwen4: tighten BF16 decode dispatch
+
+Make BF16 candidate dispatch purely additive, validate PF values against the documented set, document PF4 width requirements, and keep predicate documentation and test labels aligned.
+
+Upstream: not offered, fork only
+
+Retire-when: BF16 candidate dispatch and knob validation are canonical upstream
+
+Carried-commits: none (authored here)
+---
+ ds4_gpu.h                  |  8 ++++----
+ ds4_metal.m                | 20 +++++++++++---------
+ metal/qwen4.metal          |  3 ++-
+ tests/test_qwen4_kernels.c |  4 ++--
+ 4 files changed, 19 insertions(+), 16 deletions(-)
+
+diff --git a/ds4_gpu.h b/ds4_gpu.h
+index 5617a7fb..259acc92 100644
+--- a/ds4_gpu.h
++++ b/ds4_gpu.h
+@@ -3663,6 +3663,10 @@ int ds4_gpu_qwen4_ple_conv_tensor(
+         ds4_gpu_tensor *snap2_history, uint32_t snap2_tok);
+ /* up to four projections of x in one dispatch; weight types 0 f32, 1 f16,
+  * 2 q4_0, 8 q8_0, 30 bf16, 39 mxfp4 */
++int ds4_gpu_qwen4_multi_gemv_tensor(
++        const ds4_gpu_tensor *x, uint32_t n_tokens, uint32_t in_dim, uint32_t n_out,
++        ds4_gpu_tensor *const *outs, const void *model_map, uint64_t model_size,
++        const uint64_t *offsets, const uint32_t *types, const uint32_t *out_rows);
+ #ifdef __APPLE__
+ int ds4_gpu_qwen4_bf16_gemv_enabled(uint32_t n_out, uint32_t type, uint32_t in_dim,
+                                     uint32_t out_rows, uint32_t n_tokens);
+@@ -3673,10 +3677,6 @@ static inline int ds4_gpu_qwen4_bf16_gemv_enabled(uint32_t n_out, uint32_t type,
+     return 0;
+ }
+ #endif
+-int ds4_gpu_qwen4_multi_gemv_tensor(
+-        const ds4_gpu_tensor *x, uint32_t n_tokens, uint32_t in_dim, uint32_t n_out,
+-        ds4_gpu_tensor *const *outs, const void *model_map, uint64_t model_size,
+-        const uint64_t *offsets, const uint32_t *types, const uint32_t *out_rows);
+ /* softmax top-k router; with in_dim != 0 also the shared expert gate logit
+  * (one row of gate_type at gate_offset dotted with x) into shared_gate [T] */
+ int ds4_gpu_qwen4_router_topk_tensor(
+diff --git a/ds4_metal.m b/ds4_metal.m
+index 7298dbbf..62756da7 100644
+--- a/ds4_metal.m
++++ b/ds4_metal.m
+@@ -50929,15 +50929,17 @@ int ds4_gpu_qwen4_multi_gemv_tensor(
+             b[5 + i] = b[5];
+         }
+     }
+-    const bool bf16 = ds4_gpu_qwen4_bf16_gemv_enabled(n_out, types[0], in_dim, out_rows[0], n_tokens);
+-    uint32_t nsg = bf16 ? (uint32_t)ds4_gpu_env_u64("DS4_QWEN4_BF16_GEMV_NSG", 8u, 1u, 8u) : 4u;
+-    if (nsg != 1u && nsg != 2u && nsg != 4u && nsg != 8u) nsg = 8u;
+-    const uint32_t pf = bf16 ? (uint32_t)ds4_gpu_env_u64("DS4_QWEN4_BF16_GEMV_PF", 4u, 1u, 4u) : 1u;
+-    const int kernel = !bf16 ? QWEN4_K_MULTI_GEMV : pf == 4u ? QWEN4_K_MULTI_GEMV_BF16_PF4 : QWEN4_K_MULTI_GEMV_BF16;
+-    const uint32_t grid_rows = bf16 ? (out_rows[0] + nsg - 1u) / nsg : (total + 7u) / 8u;
+-    const uint32_t threads = bf16 ? 32u * nsg : 128u;
+-    return qwen4_dispatch(kernel, &args, sizeof(args), b, 9,
+-                          MTLSizeMake(grid_rows, n_tokens, 1), MTLSizeMake(threads, 1, 1), 0);
++    if (ds4_gpu_qwen4_bf16_gemv_enabled(n_out, types[0], in_dim, out_rows[0], n_tokens)) {
++        uint32_t nsg = (uint32_t)ds4_gpu_env_u64("DS4_QWEN4_BF16_GEMV_NSG", 8u, 1u, 8u);
++        if (nsg != 1u && nsg != 2u && nsg != 4u && nsg != 8u) nsg = 8u;
++        const uint32_t pf = (uint32_t)ds4_gpu_env_u64("DS4_QWEN4_BF16_GEMV_PF", 4u, 1u, 4u) == 1u ? 1u : 4u;
++        const int kernel = pf == 4u ? QWEN4_K_MULTI_GEMV_BF16_PF4 : QWEN4_K_MULTI_GEMV_BF16;
++        return qwen4_dispatch(kernel, &args, sizeof(args), b, 9,
++                              MTLSizeMake((out_rows[0] + nsg - 1u) / nsg, n_tokens, 1),
++                              MTLSizeMake(32u * nsg, 1, 1), 0);
++    }
++    return qwen4_dispatch(QWEN4_K_MULTI_GEMV, &args, sizeof(args), b, 9,
++                          MTLSizeMake((total + 7) / 8, n_tokens, 1), MTLSizeMake(128, 1, 1), 0);
+ }
+ 
+ static ds4_gpu_tensor *g_qwen4_dense_mm_partials;
+diff --git a/metal/qwen4.metal b/metal/qwen4.metal
+index 2f6a5ec6..a990c872 100644
+--- a/metal/qwen4.metal
++++ b/metal/qwen4.metal
+@@ -3498,7 +3498,8 @@ kernel void kernel_qwen4_multi_gemv_bf16(
+ 
+ /* Four iterations of lookahead followed by the original four-term replay.
+  * This helper is deliberately separate from qwen4_row_dot so no existing BF16
+- * caller changes code generation or accumulation behavior. */
++ * caller changes code generation or accumulation behavior. The host gate
++ * requires in_dim == 8192, so all four-iteration groups are full. */
+ static inline float qwen4_row_dot_bf16_pf4(
+         device const char *row, device const float *x, uint32_t in_dim, ushort tiisg) {
+     device const ushort *w = (device const ushort *)row;
+diff --git a/tests/test_qwen4_kernels.c b/tests/test_qwen4_kernels.c
+index 7ee6f1dd..bda25b89 100644
+--- a/tests/test_qwen4_kernels.c
++++ b/tests/test_qwen4_kernels.c
+@@ -2479,7 +2479,7 @@ static void test_bf16_gemv_rows(arena_t *a, uint32_t T) {
+                "BF16 GEMV default follows M4 Max device");
+     for (uint32_t ni = 0; ni < 4u; ni++) {
+         for (uint32_t pi = 0; pi < 2u; pi++) {
+-            char nsg_text[2], pf_text[2];
++            char nsg_text[8], pf_text[8];
+             snprintf(nsg_text, sizeof(nsg_text), "%u", nsgs[ni]);
+             snprintf(pf_text, sizeof(pf_text), "%u", pfs[pi]);
+             setenv("DS4_QWEN4_BF16_GEMV_NSG", nsg_text, 1);
+@@ -2499,7 +2499,7 @@ static void test_bf16_gemv_rows(arena_t *a, uint32_t T) {
+                 check_tensor(name, gout, ref, n + guard, 2e-5);
+                 float *got = download(gout, n);
+                 if (mode == 0u) memcpy(generic, got, n * sizeof(*generic));
+-                else check_exact_f32("BF16 candidate preserves generic bits", got, generic, n);
++                else check_exact_f32(name, got, generic, n);
+                 free(got);
+             }
+         }
