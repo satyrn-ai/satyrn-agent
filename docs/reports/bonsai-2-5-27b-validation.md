@@ -1229,6 +1229,11 @@ the recorded gates, and the owner must decide whether to accept the inherited
 design revision or require the live datacenter/Blackwell run before merge. No
 CUDA value or gate was changed by the Metal commits.
 
+The owner has now rejected the gate deletion. The unmodified datacenter/
+Blackwell `3/0.1` native and Satyrn live runs are restored as mandatory and are
+**pending** on matching hardware. The existing consumer/Ampere `3/0` evidence
+remains valid; no full-support claim is made before both profiles pass.
+
 The same review verified that the current report no longer treats the
 reference-only `consumer-cuda-profile` blocker as a contradiction with native
 CUDA consumer acceptance. The Qwen Metal regression and this CUDA gate decision
