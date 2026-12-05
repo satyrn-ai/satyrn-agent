@@ -279,8 +279,9 @@ The live Bonsai file uses its own fixture and `BONSAI25_*` variables; it never
 falls back to the Qwen `SATYRN_TEST_MODEL` / `SATYRN_TEST_DRAFTER` inputs. See
 [tests/e2e/README.md](tests/e2e/README.md) for the native harness, sanitizer
 profile and supported-state controls. The recorded CUDA and Metal functional
-acceptance gates pass. The full-support claim remains pending the separate
-pinned Qwen Metal regression on the Mac Studio.
+acceptance gates pass, and so does the pinned Qwen Metal live regression on the
+Mac Studio. The full-support claim still waits on the datacenter/Blackwell CUDA
+AUTO live gate, which needs matching hardware.
 
 ## Layout
 
