@@ -34,7 +34,10 @@ gate therefore requires roughly half of the ideal row-parallel gain.
 - Add an opt-in BF16-specific single-projection decode kernel.
 - Preserve the exact `qwen4_row_dot()` call, input offsets, lane map, and
   accumulation order, so candidate and generic outputs are bitwise identical.
-- Double row-level parallelism for the stock HC shape.
+- Double row-level parallelism for the stock HC shape and add exact-pinned
+  register lookahead without reassociating any accumulator.
+- Derive threadgroup geometry from `ntg.x/32`, defaulting to eight simdgroups
+  for a single-wave stock grid, with an environment-only A/B knob.
 - Prove the change with independent and generic-bitwise tests, fixed full-model
   logits, and seven interleaved ABBA benchmark pairs at 2048 and 8192.
 - Promote the default only on M4 Max if every numerical and performance gate
@@ -49,9 +52,12 @@ gate therefore requires roughly half of the ideal row-parallel gain.
 
 ## Approaches
 
-1. **One BF16 row per simdgroup (selected).** Same arithmetic and more row
-   parallelism. This is the only approach that directly addresses the measured
-   serialization without changing reduction grouping.
+1. **One BF16 row per simdgroup plus exact lookahead (selected).** Same
+   arithmetic and more row parallelism. An optional four-iteration register
+   prefetch replays the identical four-term chain to increase in-flight bytes.
+   Geometry and prefetch are measured independently. This is the only approach
+   that addresses both measured serialization and memory-latency exposure
+   without changing reduction grouping.
 2. K-split BF16 matvec. Rejected for this experiment because partial-sum
    regrouping risks the numerical gate.
 3. Dense BF16 MMA. Rejected because it changes arithmetic and targets the
@@ -59,18 +65,31 @@ gate therefore requires roughly half of the ideal row-parallel gain.
 
 ## Kernel and dispatch
 
-Add `kernel_qwen4_bf16_gemv` beside `kernel_qwen4_multi_gemv`, with an appended
-host enum/name entry. It accepts the same argument/buffer layout but uses only
+Add `kernel_qwen4_multi_gemv_bf16` beside `kernel_qwen4_multi_gemv`, with an
+appended host enum/name entry. Its name intentionally contains the existing
+`kernel_qwen4_multi_gemv` substring so the validated timeline mapping
+recognizes it without a catch-all rule. It accepts the same argument/buffer
+layout but uses only
 `w0`, `o0`, and the first input. For each token:
 
-- `row = tgpig.x * 4 + sgitg`;
+- `row = tgpig.x * (ntg.x / 32) + sgitg`;
 - return when `row >= out_rows[0]` or the token is out of range;
 - call `qwen4_row_dot(w0 + row * row_bytes[0], xt, args.types[0], in_dim, tiisg)`;
 - write only `o0[token * out_rows[0] + row]` when `tiisg == 0`.
 
-Use the existing four-simdgroup/128-thread threadgroup and grid
-`(ceil(out_rows/4), n_tokens, 1)`. This is the same total per-lane work and
-reduction sequence as the generic kernel, but one row per simdgroup.
+Use a derived `nsg = ntg.x / 32` with `DS4_QWEN4_BF16_GEMV_NSG` values
+1, 2, 4, or 8 (default 8) and grid `(ceil(out_rows/nsg), n_tokens, 1)`. The
+candidate row is `(tgpig.x * nsg + sgitg)`. This is the same total per-lane work
+and reduction sequence as the generic kernel, but one row per simdgroup.
+
+Provide both the plain row-parallel kernel and a U=4 register-prefetch variant
+selected by `DS4_QWEN4_BF16_GEMV_PF=1|4` (default 4). The prefetch helper is
+separate from `qwen4_row_dot`; it loads four consecutive iterations into
+registers and then replays the identical four BF16-to-float terms in the
+original order into one accumulator, with `#pragma clang fp reassociate(off)
+contract(off)` around that replay. It does not split an accumulator, use a
+vector dot, or change K/lane mapping. A dedicated inline leaves every existing
+BF16 caller untouched. The plain variant remains available for isolation.
 
 `ds4_gpu_qwen4_multi_gemv_tensor()` selects it only when all of these hold:
 
@@ -96,9 +115,10 @@ correct expectations.
 
 Add `test_bf16_gemv_rows()` to `tests/test_qwen4_kernels.c`, Apple-gated. Use an
 independent double-precision BF16 reference, random inputs, and 16 output
-sentinels at the stock shape. Exercise T=1, T=2, and T=3. Reset the entire
-output between arms, require both independent-reference and generic-bitwise
-checks, and verify env=0/1. Assert the shape-aware predicate for the stock
+sentinels at the stock shape. Exercise T=1, T=2, and T=3, all NSG values, and
+both PF values. Reset the entire output between arms, require both
+independent-reference and generic-bitwise checks, and verify env=0/1. Assert
+the shape-aware predicate for the stock
 case and for rejected `out_rows=255`, `in_dim=4096`, `n_out=2`, other weight
 types, and T=4; every rejected case retains generic dispatch. The default
 device assertion is added only with the promotion patch.
@@ -112,9 +132,10 @@ change stops promotion and requires isolation.
 ## Performance acceptance and rollback
 
 - Reprofile 50 decode steps at 2048 and report generic vs candidate encoder
-  time separately from production throughput. Update the evidence-side stage
-  map to recognize `kernel_qwen4_bf16_gemv` in the existing HC positions while
-  retaining the strict unknown-record rejection gate.
+  time separately from production throughput. Compare NSG/PF variants before
+  selecting the final candidate; do not assume U=4 or NSG=8 wins. The
+  `kernel_qwen4_multi_gemv_bf16` name is already covered by the existing
+  positional HC substring rule; preserve strict unknown-record rejection.
 - Run seven interleaved fresh-process ABBA pairs at each context with one
   binary, identical prompts, and 128 generated tokens.
 - Use `gen_steady_tps` as the authoritative column. Promote only if both
