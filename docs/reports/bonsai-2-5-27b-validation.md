@@ -72,6 +72,10 @@ shape/dtype. The Qwen corpus regression remains unchanged.
 
 ## 4. Required run matrix
 
+*Historical initial capture; superseded by §19.* The current matrix has 7
+captured cells, 0 partial, 1 blocked and 4 not-applicable. The Metal and Q2_0
+MTP-off cells are now captured with five runs each.
+
 The contract enumerates all 12 runtime × model × MTP cells. Missing cells are
 blocked, never silently omitted; `reference_acceptance.matrix_complete` is
 `false`.
@@ -178,10 +182,14 @@ headroom:
   (observed 0.035035), max token mismatches 1 (observed 1).
 * `q2_0_vs_default_packing`: max abs 0.120 (observed 0.079780), max relative
   0.066 (observed 0.043648), `max_token_mismatches: null` with
-  `blocked_reason` "PQ2_0 token ids are unavailable and the PQ2_0 capture is
-  CUDA-only auxiliary evidence, not Metal; token tolerance cannot be frozen".
+  `max_token_mismatches: 0` with `blocked_reason: null`. The initial null value
+  was replaced only after the Metal captures established zero mismatches;
+  numeric bounds were not relaxed (§19).
 
 ## 9. Build identity
+
+*The initial `prism_metal` unexecuted identity below is superseded by §19; the
+actual Apple M6 build is executed.*
 
 Two distinct CUDA identities are recorded:
 
@@ -203,7 +211,7 @@ mistaken for the source of the numbers.
 
 CUDA: RTX 3060 12 288 MiB, compute capability 8.6, GPU 0; RTX 3090 also
 present. NixOS 26.05, Linux 6.18.57, driver 595.71.05, CUDA 12.9.86, cuBLAS
-12.9.3.13. Metal: unavailable (no Apple Silicon host).
+12.9.3.13. The initial Metal-unavailable statement is superseded by §19.
 
 ## 11. Exact commands
 
@@ -247,21 +255,19 @@ and therefore could not touch the real driver.
 
 ## 12. Acceptance state
 
-`reference_acceptance.complete: false`, `matrix_complete: false`,
-`model_hashes_match: true`. Blocked gates:
+*The initial gate list is superseded by §19.* `reference_acceptance.complete`
+and `matrix_complete` remain false; `model_hashes_match` is true. The current
+blocked gates are only:
 
-1. `metal-live-reference` — no Apple Silicon/Metal host; Metal is build
-   identity only.
-2. `raw-selected-logits-unavailable` — only selected-token log-probabilities
+1. `raw-selected-logits-unavailable` — only selected-token log-probabilities
    are exposed.
-3. `pq2-mtp-off-token-ids` — the PQ2_0 MTP-off capture returned no token ids.
-4. `pq2-mtp-on-run` — only server-log counters survive.
-5. `stock-q2_0-mtp-off-run`, `prism-q2_0-mtp-off-run`,
-   `prism-ptq1_0-mtp-off-run` — no MTP-off captures.
-6. `prism-cccl-v3.4.3-testing-build` — pinned testing build not executed.
-7. `consumer-cuda-profile` — RTX 4090 preset env and `--spec-draft-n-max 3`
-   not exercised.
-8. `packing-token-equivalence` — PQ2_0 token ids and Metal evidence unavailable.
+2. `prism-ptq1_0-mtp-off-run` — no PrismML PTQ1_0 MTP-off capture.
+3. `prism-cccl-v3.4.3-testing-build` — pinned testing build not executed.
+4. `consumer-cuda-profile` — the reference runtime's RTX 4090 preset env and
+   `--spec-draft-n-max 3` were not exercised. This is a reference-only gate,
+   not the passing native consumer `3/0` adoption run.
+
+The six Metal/token gates closed by the new evidence are listed in §19.
 
 ## 13. Verification
 
@@ -1199,3 +1205,19 @@ records. The design is `In review`, not `Implemented`.
 Final commands and their output are listed with the review evidence. The native
 series reconstructs at 29 patches. Documentation-only changes use the complete
 static gate and direct `git diff --check`; no tests were added to assert prose.
+
+## 25. Review authority and remaining owner decision
+
+Whole-branch review found that inherited commit `f5916bd` removed the mandatory
+datacenter/Blackwell live run for unmodified CUDA AUTO `3/0.1` from the design
+and Task 11 plan, leaving the native consumer `3/0` run plus a configuration
+test. That is a gate change, and no owner approval is recorded. The Metal work
+does not hide or endorse that change: the CUDA adoption claim remains scoped to
+the recorded gates, and the owner must decide whether to accept the inherited
+design revision or require the live datacenter/Blackwell run before merge. No
+CUDA value or gate was changed by the Metal commits.
+
+The same review verified that the current report no longer treats the
+reference-only `consumer-cuda-profile` blocker as a contradiction with native
+CUDA consumer acceptance. The Qwen Metal regression and this CUDA gate decision
+are separate open items.

@@ -390,6 +390,19 @@ def test_reference_rejects_invalid_tolerance(value: float) -> None:
     assert not bonsai.is_reference(document)
 
 
+def test_zero_baseline_logprob_is_rejected_without_division_error() -> None:
+    document = bonsai.load_reference()
+    record = document["packing_comparison"]["comparisons"][0]
+    record["baseline_logprobs"][0] = 0.0
+    record["candidate_logprobs"][0] = 1.0
+
+    observed = bonsai._observed_delta([record])
+    assert not bonsai._tolerance_covers(
+        document["numerical_tolerances"]["q2_0_vs_default_packing"],
+        observed,
+    )
+
+
 def test_reference_rejects_tolerance_below_observed_delta() -> None:
     document = _document()
     tolerances = _mapping(document, "numerical_tolerances")
