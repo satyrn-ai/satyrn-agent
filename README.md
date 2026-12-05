@@ -215,7 +215,7 @@ export SATYRN_TEST_LIB="$PWD/.ds4/lib-cuda/libds4.so"
 export BONSAI25_MODEL=/path/to/Ternary-Bonsai-2.5-27B-PTQ1_0-mtp.gguf
 export BONSAI25_BACKEND=cuda
 export BONSAI25_MTP_P_MIN=0
-uv run --frozen pytest tests/e2e/live/test_bonsai25_mtp.py -q
+tools/ds4-cuda.sh uv run --frozen pytest tests/e2e/live/test_bonsai25_mtp.py -q
 ```
 
 The live Bonsai file uses its own fixture and `BONSAI25_*` variables; it never

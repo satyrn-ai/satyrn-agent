@@ -84,7 +84,7 @@ export BONSAI25_BACKEND=cuda
 export BONSAI25_MODEL=/path/to/Ternary-Bonsai-2.5-27B-PTQ1_0-mtp.gguf
 export SATYRN_TEST_LIB=/path/to/patched/libds4.so
 export BONSAI25_MTP_P_MIN=0
-uv run --frozen pytest tests/e2e/live/test_bonsai25_mtp.py -q
+tools/ds4-cuda.sh uv run --frozen pytest tests/e2e/live/test_bonsai25_mtp.py -q
 ```
 
 The fixture hash-checks the PTQ1_0 artifact against the Bonsai corpus, asserts
