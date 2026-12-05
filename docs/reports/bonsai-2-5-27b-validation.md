@@ -1313,3 +1313,46 @@ tokens, which is the expected terminal reason for that cap, not a failure.
 These are informational throughput numbers on a shared host, not a performance
 gate. The Mac Studio comparison is blocked because the Bonsai artifact is not
 present there yet.
+
+## 27. Bonsai Metal decode coefficients
+
+Status: **passing on the M6; decode improved but still behind llama.cpp.**
+
+The scalar Bonsai decode kernel multiplied each decoded weight into eight
+independent accumulators, re-reading activations per row and per token. Patch
+0033 replaces that with the base-4 coefficient collapse used by the pinned
+PrismML llama.cpp PQ2_0 decode: each 16-activation group becomes one group sum
+plus sixteen coefficients once, and each weight row is then a sign-weighted sum
+of those coefficients. The arithmetic identity is unchanged and activations
+stay fp32; no fp16 rounding is introduced.
+
+`DS4_BONSAI25_COEFF_OFF=1` restores the scalar kernel for A/B comparison.
+Prefill routing from patch 0031 is untouched.
+
+### Measured decode throughput
+
+Same M6 Mac mini, 16 GiB, `ctx=8192`, 128 generated tokens, fresh processes:
+
+| Variant | Run 1 | Run 2 | Mean |
+| --- | ---: | ---: | ---: |
+| Coefficient (new default) | 5.8526 | 5.8244 | 5.839 tok/s |
+| Scalar (`DS4_BONSAI25_COEFF_OFF=1`) | 2.7018 | 2.7030 | 2.702 tok/s |
+| llama.cpp PQ2_0, same host and artifact | — | — | 16.38 tok/s |
+
+The coefficient kernel is about 2.16x the scalar kernel on this host. It does
+not reach llama.cpp's 16.38 tok/s, so no claim of parity or superiority is
+made. A prefill/decode timing run with `max_tokens=8` still shows the tiled
+prefill at about 46.3 tok/s.
+
+### Gates after the change
+
+- `tests/test_bonsai25_metal`: pass, including the pre-existing fault-injection
+  cases and the tiled prefill oracle.
+- `tests/test_bonsai25_mtp_metal`: all checks pass.
+- Pinned live harness: 5/5 prompts pass, zero token mismatches, worst deltas
+  0.003122 absolute and 0.004025 relative.
+- Satyrn Bonsai live acceptance at `ctx=8192`: 6 passed in 117.54 s.
+- `ds4-export.sh` regenerated 33 patches and `ds4-sync.sh` reconstructed an
+  identical tree.
+
+These remain informational throughput numbers, not a performance gate.
