@@ -1,10 +1,11 @@
-"""Host-driven DFlash decode on ds4-py's native worker."""
+"""Host-driven speculative decode and shared counters on ds4-py's native worker."""
 
 from __future__ import annotations
 
 import threading
+from abc import ABC, abstractmethod
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Protocol
+from typing import TYPE_CHECKING, Protocol, override
 
 from ds4py.engine.decode import Verdict
 from ds4py.errors import EngineError
@@ -34,25 +35,41 @@ class DFlashMetrics:
         return self.drafts_accepted / self.drafts_offered
 
 
-class Recorder:
-    def __init__(self) -> None:
-        self._lock = threading.Lock()
-        self._snapshot = DFlashMetrics()
+class CounterRecorder[SnapshotT](ABC):
+    """Thread-safe counter ownership; each decode family builds its own type."""
 
-    def snapshot(self) -> DFlashMetrics:
+    def __init__(self, initial: SnapshotT) -> None:
+        self._lock = threading.Lock()
+        self._snapshot = initial
+
+    def snapshot(self) -> SnapshotT:
         with self._lock:
             return self._snapshot
 
+    @abstractmethod
+    def _next(self, offered: int, accepted: int, *, replacement: bool, discarded: int) -> SnapshotT: ...
+
     def committed(self, offered: int, accepted: int, *, replacement: bool, discarded: int) -> None:
         with self._lock:
-            current = self._snapshot
-            self._snapshot = DFlashMetrics(
-                committed_blocks=current.committed_blocks + 1,
-                drafts_offered=current.drafts_offered + offered,
-                drafts_accepted=current.drafts_accepted + accepted,
-                replacement_anchors=current.replacement_anchors + int(replacement),
-                discarded_tails=current.discarded_tails + discarded,
-            )
+            self._snapshot = self._next(offered, accepted, replacement=replacement, discarded=discarded)
+
+
+class Recorder(CounterRecorder[DFlashMetrics]):
+    """The DFlash family's counter ownership and arithmetic."""
+
+    def __init__(self) -> None:
+        super().__init__(DFlashMetrics())
+
+    @override
+    def _next(self, offered: int, accepted: int, *, replacement: bool, discarded: int) -> DFlashMetrics:
+        current = self._snapshot
+        return DFlashMetrics(
+            committed_blocks=current.committed_blocks + 1,
+            drafts_offered=current.drafts_offered + offered,
+            drafts_accepted=current.drafts_accepted + accepted,
+            replacement_anchors=current.replacement_anchors + int(replacement),
+            discarded_tails=current.discarded_tails + discarded,
+        )
 
 
 @dataclass(slots=True)
@@ -83,7 +100,7 @@ class SpeculativeNative(Protocol):
     def commit(self, session_raw: int, rows: int) -> None: ...
 
 
-class SpeculativeStep:
+class SpeculativeStep(ABC):
     """Shared host-driven draft/verify loop; subclasses bind one native system."""
 
     hooks_every_sample = True
@@ -94,11 +111,9 @@ class SpeculativeStep:
         *,
         draft_tokens: int = 0,
         verify_rows: int = 8,
-        recorder: Recorder | None = None,
     ) -> None:
         self._native = native
         self._maximum = verify_rows - 1 if draft_tokens == 0 else min(draft_tokens, verify_rows - 1)
-        self._metrics = Recorder() if recorder is None else recorder
 
     def run(self, session: SessionHandle, ctx: DecodeContext) -> None:
         pending: _PendingAnchor | None = None
@@ -183,8 +198,8 @@ class SpeculativeStep:
             discarded=len(block.drafts) - block.accepted_drafts if committing else 0,
         )
 
-    def _record(self, offered: int, accepted: int, *, replacement: bool, discarded: int) -> None:
-        self._metrics.committed(offered, accepted, replacement=replacement, discarded=discarded)
+    @abstractmethod
+    def _record(self, offered: int, accepted: int, *, replacement: bool, discarded: int) -> None: ...
 
     def _draft(self, session: SessionHandle, anchor: int) -> list[int]:
         return self._native.draft(session.raw, anchor, self._maximum)
@@ -235,6 +250,21 @@ class SpeculativeStep:
 
 class DFlashStep(SpeculativeStep):
     """The unchanged Qwen DFlash policy over the shared speculative loop."""
+
+    def __init__(
+        self,
+        native: SpeculativeNative,
+        *,
+        draft_tokens: int = 0,
+        verify_rows: int = 8,
+        recorder: Recorder | None = None,
+    ) -> None:
+        super().__init__(native, draft_tokens=draft_tokens, verify_rows=verify_rows)
+        self._metrics = Recorder() if recorder is None else recorder
+
+    @override
+    def _record(self, offered: int, accepted: int, *, replacement: bool, discarded: int) -> None:
+        self._metrics.committed(offered, accepted, replacement=replacement, discarded=discarded)
 
     @property
     def metrics(self) -> DFlashMetrics:

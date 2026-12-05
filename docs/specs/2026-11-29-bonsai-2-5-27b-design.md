@@ -3,7 +3,7 @@
 | | |
 | --- | --- |
 | Date | 2026-11-29 |
-| Status | Proposed, awaiting approval |
+| Status | In review; Metal and CUDA consumer functional and live gates recorded, datacenter/Blackwell CUDA live gate pending matching hardware |
 | Request | Support the Bonsai demo's default Bonsai 2.5 27B configuration in Satyrn Agent on macOS Metal and NVIDIA CUDA |
 | Related evaluation | [satyrn-agent#46](https://github.com/satyrn-ai/satyrn-agent/issues/46), used as a source of hypotheses rather than requirements |
 | Reference model repository | `prism-ml/Ternary-Bonsai-2.5-27B-GGUF` |
@@ -442,10 +442,9 @@ On a recorded NVIDIA machine:
    acceptance matrix as Metal.
 4. Prove multi-token target verification engages on CUDA rather than falling
    back to serial-only or a different implementation.
-5. Run the consumer/Ampere `3/0` profile live on `sm_86`. Keep a separate
-   configuration test proving that unmodified CUDA AUTO resolves the
-   datacenter/Blackwell `3/0.1` default; do not present that default as the
-   consumer profile.
+5. Run both CUDA AUTO profiles live: unmodified datacenter/Blackwell `3/0.1`
+   on matching hardware and consumer/Ampere `3/0` on `sm_86`. A configuration-
+   only default-resolution test is not live evidence for either profile.
 6. Run the existing Qwen CUDA suites and a live Qwen regression prompt set.
 7. Record timings, memory, acceptance, failures, and exact commands.
 

@@ -1,0 +1,703 @@
+From 9dffe16edadf8897caeed77ebabc49014e1eebfe Mon Sep 17 00:00:00 2001
+From: koudai <koudai@Mac-mini-M6.local>
+Date: Sat, 5 Dec 2026 06:03:59 +0900
+Subject: [PATCH 27/30] Add the Bonsai 2.5 Q2_0 Metal graph
+
+Implement the normalized Hadamard/sign transform, including the GDN value-head permutation, and group-64 Q2_0 products on Metal. Wire embedding inversion and all graph projections through the existing qwen35 batch command stream. Validate shapes, buffers and mapped ranges before dispatch. The transform and packing semantics follow PrismML-Eng/llama.cpp at 41c86f7d6d0ab27c5d0529958d7ee7aa3091309f; independent double-precision tests cover forward/inverse rows, batch boundaries, refusals and fault injections.
+
+The shared MTP staging symbol gets an explicit refusal so the inherited CUDA ABI links on Metal while Metal capability remains off.
+
+Upstream: not offered, fork only
+Retire-when: upstream supports the Bonsai 2.5 graph on Metal
+Carried-commits: none (authored here)
+---
+ Makefile                    |  10 ++
+ ds4.c                       |  26 +--
+ ds4_metal.m                 | 114 +++++++++++++
+ metal/bonsai25.metal        | 120 ++++++++++++++
+ tests/test_bonsai25_metal.c | 307 ++++++++++++++++++++++++++++++++++++
+ 5 files changed, 556 insertions(+), 21 deletions(-)
+ create mode 100644 metal/bonsai25.metal
+ create mode 100644 tests/test_bonsai25_metal.c
+
+diff --git a/Makefile b/Makefile
+index 93964ab7..0214ef63 100644
+--- a/Makefile
++++ b/Makefile
+@@ -802,6 +802,16 @@ test-bonsai25-mtp-cuda: tests/test_bonsai25_mtp_cuda
+ 	BONSAI25_MTP_MODEL="$(BONSAI25_MTP_MODEL)" ./tests/test_bonsai25_mtp_cuda $(BONSAI25_PLAIN_MODEL)
+ endif
+ 
++tests/test_bonsai25_metal.o: tests/test_bonsai25_metal.c tests/bonsai25_test.h ds4_gpu.h
++	$(CC) $(QUALITY_CFLAGS) -D_GNU_SOURCE -I. -c -o $@ $<
++
++tests/test_bonsai25_metal: tests/test_bonsai25_metal.o tests/bonsai25_test.o $(CORE_OBJS)
++	$(CC) $(filter-out -ffast-math,$(CFLAGS)) -o $@ $^ $(METAL_LDLIBS)
++
++.PHONY: test-bonsai25-metal
++test-bonsai25-metal: tests/test_bonsai25_metal
++	./tests/test_bonsai25_metal
++
+ tests/test_qwen35_host.o: tests/test_qwen35_host.c ds4.c ds4_gpu.h ds4_residency.h
+ 	$(CC) $(CFLAGS) -D_GNU_SOURCE -I. -c -o $@ $<
+ 
+diff --git a/ds4.c b/ds4.c
+index 162dd80d..fa053766 100644
+--- a/ds4.c
++++ b/ds4.c
+@@ -60689,12 +60689,6 @@ static bool qwen35_graph_alloc(ds4_qwen4_gpu_graph *g, uint32_t ctx_cap, uint32_
+     /* Bonsai 2.5: one upload of the pack's sign table and the scratch the
+      * widest folded input (ffn_down) needs for a full batch of rows. */
+     if (ok && g_bonsai25_sign_width_count) {
+-#if defined(__APPLE__)
+-        /* The transform and Q2_0 operators are the Metal task's; refusing here
+-         * keeps a Q2_0 artifact from reaching a dispatch that does not exist. */
+-        fprintf(stderr, "ds4: the Bonsai 2.5 folded graph is not wired on Metal\n");
+-        ok = false;
+-#else
+         uint64_t widest = 0;
+         for (uint32_t i = 0; i < g_bonsai25_sign_width_count; i++) {
+             widest = widest > g_bonsai25_sign_width[i] ? widest : g_bonsai25_sign_width[i];
+@@ -60704,7 +60698,6 @@ static bool qwen35_graph_alloc(ds4_qwen4_gpu_graph *g, uint32_t ctx_cap, uint32_
+         ok = g->bonsai_signs && g->bonsai_xform &&
+              ds4_gpu_tensor_write(g->bonsai_signs, 0, g_bonsai25_signs,
+                                   g_bonsai25_sign_entries * sizeof(float)) != 0;
+-#endif
+     }
+     g->host_pos3 = xmalloc(T * 4u * sizeof(uint32_t));
+     g->host_row = xmalloc(T * E * sizeof(float));
+@@ -61053,6 +61046,11 @@ static bool qwen4_gemv_rows(ds4_gpu_tensor *out, const ds4_model *m, const ds4_t
+         if (rc) return true;
+     }
+     switch (w->type) {
++    case DS4_TENSOR_Q2_0:
++        rc = in_dim <= UINT32_MAX && out_dim <= UINT32_MAX &&
++             ds4_gpu_bonsai25_q2_0_mm_tensor(out, x, m->map, m->size, w->abs_offset,
++                                            n_tok, (uint32_t)in_dim, (uint32_t)out_dim);
++        break;
+     case DS4_TENSOR_Q8_0: rc = ds4_gpu_qwen4_matmul_q8_0_tensor(out, m->map, m->size, w->abs_offset, in_dim, out_dim, x, n_tok); break;
+     case DS4_TENSOR_F16:  rc = ds4_gpu_matmul_f16_tensor(out, m->map, m->size, w->abs_offset, in_dim, out_dim, x, n_tok); break;
+     case DS4_TENSOR_F32:  rc = ds4_gpu_matmul_f32_tensor(out, m->map, m->size, w->abs_offset, in_dim, out_dim, x, n_tok); break;
+@@ -61087,15 +61085,6 @@ static bool qwen4_gemv(ds4_gpu_tensor *out, const ds4_model *m, const ds4_tensor
+     return qwen4_gemv_rows(out, m, w, x, n_tok, 0u, DS4_QWEN35_VERIFY_OFF);
+ }
+ 
+-#if defined(__APPLE__)
+-/* Metal keeps the Bonsai graph out at allocation (qwen35_graph_alloc), so the
+- * CUDA operators below are only compiled for the CUDA backend. */
+-static bool bonsai25_graph_transform(const ds4_qwen4_gpu_graph *g, const ds4_tensor *w,
+-                                     const ds4_gpu_tensor *x, uint32_t n_tok) {
+-    (void)g; (void)w; (void)x; (void)n_tok;
+-    return false;
+-}
+-#else
+ /* The graph's own projections: a folded Bonsai weight (W_f = W D H) reads the
+  * transformed activations, everything else reads x.  The GDN output
+  * projection also takes the reference's value-head permutation. */
+@@ -61121,7 +61110,6 @@ static bool bonsai25_graph_transform(const ds4_qwen4_gpu_graph *g, const ds4_ten
+     }
+     return true;
+ }
+-#endif
+ 
+ /* A matvec of the graph's forward in progress: under a qwen35 verify, its
+  * mode's kernels; otherwise qwen4_gemv. */
+@@ -61830,7 +61818,6 @@ static bool qwen35_graph_stage_inputs(ds4_qwen4_gpu_graph *g, const ds4_model *m
+      * takes the inverse transform D (H x) before it enters the residual
+      * stream; the rows are already written, so this runs in place.  Bonsai is
+      * a qwen35 pack, so this is the stage-input path it uses. */
+-#if !defined(__APPLE__)
+     if (g->bonsai_signs && w->token_embd->bonsai_transform == 2u) {
+         const int64_t sign_off = bonsai25_sign_offset_of(E);
+         if (sign_off < 0 ||
+@@ -61840,7 +61827,6 @@ static bool qwen35_graph_stage_inputs(ds4_qwen4_gpu_graph *g, const ds4_model *m
+             return false;
+         }
+     }
+-#endif
+     return true;
+ }
+ 
+@@ -62030,14 +62016,12 @@ static bool builtin_mtp_forward_rows(ds4_qwen4_gpu_graph *g, const ds4_model *m,
+         qwen4_ref_row(m, w->token_embd, (uint64_t)tokens[t], mtp->host_e + (uint64_t)t * E);
+     }
+     ok = ds4_gpu_tensor_write(mtp->e, 0, mtp->host_e, (uint64_t)T * E * sizeof(float)) != 0;
+-#if !defined(__APPLE__)
+     if (ok && g->bonsai_signs && w->token_embd->bonsai_transform == 2u) {
+         const int64_t sign_off = bonsai25_sign_offset_of(E);
+         ok = sign_off >= 0 &&
+              ds4_gpu_bonsai25_transform_rows_tensor(mtp->e, mtp->e, g->bonsai_signs, (uint32_t)sign_off,
+                                                     T, E, g_bonsai25_block, 0, 0, 0, 1) != 0;
+     }
+-#endif
+     if (ok) {
+         ok = ds4_gpu_bonsai25_mtp_stage_tensor(mtp->cat, mtp->e, h_rows, m->map, m->size,
+                                                l->nextn_enorm->abs_offset, l->nextn_hnorm->abs_offset,
+diff --git a/ds4_metal.m b/ds4_metal.m
+index b1e80626..31bc438e 100644
+--- a/ds4_metal.m
++++ b/ds4_metal.m
+@@ -4820,6 +4820,7 @@ static NSString *ds4_gpu_full_source(void) {
+         @[@"DS4_METAL_QWEN4_SOURCE",      @"metal/qwen4.metal"],
+         @[@"DS4_METAL_QWEN4_VISION_SOURCE", @"metal/qwen4_vision.metal"],
+         @[@"DS4_METAL_QWEN35_MMA_SOURCE", @"metal/qwen35_mma.metal"],
++        @[@"DS4_METAL_BONSAI25_SOURCE",   @"metal/bonsai25.metal"],
+         @[@"DS4_METAL_DFLASH_SOURCE",     @"metal/dflash.metal"],
+     ];
+ 
+@@ -51381,3 +51382,116 @@ int ds4_gpu_dflash_selector_tensor(
+     return dflash_dispatch("kernel_dflash_selector", &args, sizeof(args), b, 6,
+                            MTLSizeMake(top_k, n_rows - 1u, 1), MTLSizeMake(32u * top_k, 1, 1));
+ }
++
++/* Bonsai 2.5 kernels (metal/bonsai25.metal).  Every public wrapper validates
++ * shape, buffer and model-range arithmetic before creating a command buffer or
++ * resolving a model range.  The dispatcher itself only joins the active batch. */
++static int ds4_gpu_bonsai25_dispatch(const char *name, const void *args, size_t args_len,
++                                     const qwen4_bind *binds, int n_binds, MTLSize grid, MTLSize tg,
++                                     uint32_t threadgroup_bytes) {
++    if (!g_initialized && !ds4_gpu_init()) return 0;
++    @autoreleasepool {
++        id<MTLComputePipelineState> pipeline = ds4_gpu_get_pipeline(name);
++        if (!pipeline) return 0;
++        int owned = 0;
++        id<MTLCommandBuffer> cb = ds4_gpu_command_buffer(&owned);
++        if (!cb) return 0;
++        id<MTLComputeCommandEncoder> enc = ds4_gpu_compute_encoder(cb);
++        [enc setComputePipelineState:pipeline];
++        [enc setBytes:args length:args_len atIndex:0];
++        for (int i = 0; i < n_binds; i++) {
++            [enc setBuffer:binds[i].buf offset:binds[i].off atIndex:(NSUInteger)(i + 1)];
++        }
++        if (threadgroup_bytes) [enc setThreadgroupMemoryLength:threadgroup_bytes atIndex:0];
++        [enc dispatchThreadgroups:grid threadsPerThreadgroup:tg];
++        ds4_gpu_end_compute_encoder(cb, enc);
++        return ds4_gpu_finish_command_buffer(cb, owned, name);
++    }
++}
++
++int ds4_gpu_bonsai25_transform_rows_tensor(ds4_gpu_tensor *out, const ds4_gpu_tensor *x,
++        const ds4_gpu_tensor *signs, uint32_t sign_offset, uint32_t rows, uint32_t width,
++        uint32_t block, uint32_t perm_hd, uint32_t perm_nk, uint32_t perm_rep, int inverse) {
++    if (!out || !x || !signs || !rows || !width || block < 2u || block > 4096u ||
++        (block & (block - 1u)) != 0u || width < block || (width % block) != 0u) {
++        return 0;
++    }
++    const uint64_t floats = (uint64_t)rows * width;
++    if (floats / width != rows || floats > UINT64_MAX / sizeof(float)) return 0;
++    const uint64_t bytes = floats * sizeof(float);
++    const uint64_t sign_end = (uint64_t)sign_offset + width;
++    if (sign_end < width || sign_end > UINT64_MAX / sizeof(float)) return 0;
++    if (perm_hd || perm_nk || perm_rep) {
++        if (!perm_hd || !perm_nk || !perm_rep || (uint64_t)perm_hd * perm_nk * perm_rep != width) return 0;
++        if (ds4_gpu_tensor_buffer(out) == ds4_gpu_tensor_buffer(x) &&
++            ds4_gpu_tensor_offset(out) == ds4_gpu_tensor_offset(x)) {
++            return 0;
++        }
++    }
++    if (ds4_gpu_tensor_bytes(out) < bytes || ds4_gpu_tensor_bytes(x) < bytes ||
++        ds4_gpu_tensor_bytes(signs) < sign_end * sizeof(float)) {
++        return 0;
++    }
++    struct {
++        uint32_t width, block, hd, nk, rep, inverse;
++        float norm;
++        uint32_t pad;
++    } args = { width, block, perm_hd, perm_nk, perm_rep, inverse ? 1u : 0u,
++               1.0f / sqrtf((float)block), 0u };
++    qwen4_bind b[3];
++    if (!qwen4_bind_tensor(&b[0], out, bytes, "Bonsai transform output") ||
++        !qwen4_bind_tensor(&b[1], x, bytes, "Bonsai transform input") ||
++        !qwen4_bind_tensor(&b[2], signs, sign_end * sizeof(float), "Bonsai sign table")) {
++        return 0;
++    }
++    b[2].off += (NSUInteger)sign_offset * sizeof(float);
++    const uint32_t blocks_per_row = width / block;
++    if (rows > UINT32_MAX / blocks_per_row) return 0;
++    const uint32_t threads = block < 1024u ? block : 1024u;
++    return ds4_gpu_bonsai25_dispatch("kernel_bonsai25_transform", &args, sizeof(args), b, 3,
++                                     MTLSizeMake(rows * blocks_per_row, 1, 1), MTLSizeMake(threads, 1, 1),
++                                     block * (uint32_t)sizeof(float));
++}
++
++int ds4_gpu_bonsai25_q2_0_mm_tensor(ds4_gpu_tensor *out, const ds4_gpu_tensor *x,
++        const void *map, uint64_t size, uint64_t off, uint32_t T, uint32_t K, uint32_t M) {
++    if (!out || !x || !map || !T || !K || !M || (K % 64u) != 0u) return 0;
++    const uint64_t x_floats = (uint64_t)T * K, out_floats = (uint64_t)T * M;
++    if (x_floats / K != T || out_floats / M != T ||
++        x_floats > UINT64_MAX / sizeof(float) || out_floats > UINT64_MAX / sizeof(float)) {
++        return 0;
++    }
++    const uint64_t row_bytes = (uint64_t)(K / 64u) * 18u;
++    const uint64_t weight_bytes = row_bytes * M;
++    if (row_bytes == 0 || weight_bytes / row_bytes != M || off > size || weight_bytes > size - off) return 0;
++    if (ds4_gpu_tensor_bytes(x) < x_floats * sizeof(float) ||
++        ds4_gpu_tensor_bytes(out) < out_floats * sizeof(float)) {
++        return 0;
++    }
++    struct {
++        uint32_t tokens, cols, rows, pad;
++        uint64_t row_bytes;
++    } args = { T, K, M, 0u, row_bytes };
++    qwen4_bind b[3];
++    if (!qwen4_bind_tensor(&b[0], out, out_floats * sizeof(float), "Bonsai Q2_0 output") ||
++        !qwen4_bind_tensor(&b[1], x, x_floats * sizeof(float), "Bonsai Q2_0 input") ||
++        !qwen4_bind_weight(&b[2], map, size, off, weight_bytes, "Bonsai Q2_0 weights")) {
++        return 0;
++    }
++    const uint64_t groups = (uint64_t)((M + 3u) / 4u) * ((T + 7u) / 8u);
++    if (groups > UINT32_MAX) return 0;
++    return ds4_gpu_bonsai25_dispatch("kernel_bonsai25_q2_0", &args, sizeof(args), b, 3,
++                                     MTLSizeMake((uint32_t)groups, 1, 1), MTLSizeMake(128, 1, 1), 0u);
++}
++
++int ds4_gpu_bonsai25_mtp_stage_tensor(
++        ds4_gpu_tensor *cat, const ds4_gpu_tensor *e, const ds4_gpu_tensor *h,
++        const void *model_map, uint64_t model_size, uint64_t enorm_offset, uint64_t hnorm_offset,
++        uint32_t rows, uint32_t width, float eps) {
++    /* Metal capability remains off until the Task 7 draft/verify tests require
++     * this operator.  The explicit refusal keeps the shared CUDA ABI linkable
++     * without exposing a partial Metal head as usable. */
++    (void)cat; (void)e; (void)h; (void)model_map; (void)model_size;
++    (void)enorm_offset; (void)hnorm_offset; (void)rows; (void)width; (void)eps;
++    return 0;
++}
+diff --git a/metal/bonsai25.metal b/metal/bonsai25.metal
+new file mode 100644
+index 00000000..02b4a5cd
+--- /dev/null
++++ b/metal/bonsai25.metal
+@@ -0,0 +1,120 @@
++// Bonsai 2.5 transforms and group-64 Q2_0 products.
++// The normalized Hadamard/sign contract follows PrismML-Eng/llama.cpp at
++// 41c86f7d6d0ab27c5d0529958d7ee7aa3091309f, with independent tests in
++// tests/test_bonsai25_metal.c.
++
++struct bonsai25_transform_args {
++    uint width;
++    uint block;
++    uint hd;
++    uint nk;
++    uint rep;
++    uint inverse;
++    float norm;
++    uint pad;
++};
++
++struct bonsai25_q2_0_args {
++    uint tokens;
++    uint cols;
++    uint rows;
++    uint pad;
++    ulong row_bytes;
++};
++
++kernel void kernel_bonsai25_transform(
++        constant bonsai25_transform_args & args [[buffer(0)]],
++        device float * out [[buffer(1)]],
++        device const float * x [[buffer(2)]],
++        device const float * signs [[buffer(3)]],
++        uint group [[threadgroup_position_in_grid]],
++        uint lane [[thread_index_in_threadgroup]],
++        uint lanes [[threads_per_threadgroup]],
++        threadgroup float * shared [[threadgroup(0)]]) {
++    const uint blocks_per_row = args.width / args.block;
++    const uint row = group / blocks_per_row;
++    const uint base = (group % blocks_per_row) * args.block;
++    const ulong row_base = (ulong)row * args.width;
++    for (uint i = lane; i < args.block; i += lanes) {
++        const uint o = base + i;
++        uint src = o;
++        if (args.hd) {
++            const uint d = o % args.hd, q = o / args.hd;
++            src = d + args.hd * ((q % args.rep) * args.nk + q / args.rep);
++        }
++        float v = x[row_base + src];
++        if (!args.inverse) v *= signs[o];
++        shared[i] = v;
++    }
++    threadgroup_barrier(mem_flags::mem_threadgroup);
++    if (!args.inverse) {
++        for (uint len = 1; len < args.block; len <<= 1) {
++            for (uint i = lane; i < args.block; i += lanes) {
++                if ((i & len) == 0) {
++                    const float a = shared[i], b = shared[i + len];
++                    shared[i] = a + b;
++                    shared[i + len] = a - b;
++                }
++            }
++            threadgroup_barrier(mem_flags::mem_threadgroup);
++        }
++    } else {
++        for (uint len = args.block >> 1; len != 0; len >>= 1) {
++            for (uint i = lane; i < args.block; i += lanes) {
++                if ((i & len) == 0) {
++                    const float a = shared[i], b = shared[i + len];
++                    shared[i] = a + b;
++                    shared[i + len] = a - b;
++                }
++            }
++            threadgroup_barrier(mem_flags::mem_threadgroup);
++        }
++    }
++    for (uint i = lane; i < args.block; i += lanes) {
++        float v = shared[i];
++        if (args.inverse) v *= signs[base + i];
++        out[row_base + base + i] = v * args.norm;
++    }
++}
++
++static inline float bonsai25_q2_scale(device const uchar * block) {
++    const ushort bits = (ushort)block[0] | ((ushort)block[1] << 8);
++    return (float)as_type<half>(bits);
++}
++
++// Four output rows per threadgroup, up to eight token columns per dispatch.
++// Each simdgroup owns one output row and each lane walks 32-value half-blocks.
++kernel void kernel_bonsai25_q2_0(
++        constant bonsai25_q2_0_args & args [[buffer(0)]],
++        device float * out [[buffer(1)]],
++        device const float * x [[buffer(2)]],
++        device const uchar * weights [[buffer(3)]],
++        uint group [[threadgroup_position_in_grid]],
++        uint lane [[thread_index_in_simdgroup]],
++        uint simdgroup [[simdgroup_index_in_threadgroup]]) {
++    const uint token_groups = (args.tokens + 7u) / 8u;
++    const uint row = (group / token_groups) * 4u + simdgroup;
++    if (row >= args.rows) return;
++    const uint token0 = (group % token_groups) * 8u;
++    device const uchar * weight_row = weights + (ulong)row * args.row_bytes;
++    const uint halves = args.cols / 32u;
++    float acc[8] = { 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f };
++    for (uint h = lane; h < halves; h += 32u) {
++        device const uchar * block = weight_row + (h >> 1) * 18u;
++        const float d = bonsai25_q2_scale(block);
++        const uint half_offset = (h & 1u) * 32u;
++        for (uint u = 0; u < 32u; u++) {
++            const uint j = half_offset + u;
++            const uint q = (block[2u + (j >> 2)] >> (2u * (j & 3u))) & 3u;
++            const float value = ((float)q - 1.0f) * d;
++            const uint k = h * 32u + u;
++            for (uint t = 0; t < 8u && token0 + t < args.tokens; t++) {
++                acc[t] += value * x[(ulong)(token0 + t) * args.cols + k];
++            }
++        }
++    }
++    for (uint t = 0; t < 8u && token0 + t < args.tokens; t++) {
++        const float sum = simd_sum(acc[t]);
++        if (lane == 0) out[(ulong)(token0 + t) * args.rows + row] = sum;
++    }
++}
+diff --git a/tests/test_bonsai25_metal.c b/tests/test_bonsai25_metal.c
+new file mode 100644
+index 00000000..67bce8b4
+--- /dev/null
++++ b/tests/test_bonsai25_metal.c
+@@ -0,0 +1,307 @@
++#define _DARWIN_C_SOURCE
++#include "bonsai25_test.h"
++#include "../ds4_gpu.h"
++
++#include <math.h>
++#include <stdint.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <sys/mman.h>
++#include <unistd.h>
++
++/* Metal Bonsai operators. Expected values are computed independently in
++ * double precision; removing a sign, reversing a transform, or changing the
++ * Q2_0 group geometry must make these checks fail. */
++
++static uint32_t rng_state = 0x25b05a1u;
++static uint8_t *q2_weight_map;
++static uint64_t q2_weight_map_bytes;
++
++static void require(int condition, const char *message) {
++    if (!condition) {
++        fprintf(stderr, "bonsai metal: %s\n", message);
++        exit(1);
++    }
++}
++
++static void *allocate(uint64_t bytes) {
++    void *p = malloc((size_t)bytes);
++    require(p != NULL, "host allocation");
++    return p;
++}
++
++static float random_float(void) {
++    rng_state ^= rng_state << 13;
++    rng_state ^= rng_state >> 17;
++    rng_state ^= rng_state << 5;
++    return ((int32_t)(rng_state & 0xffffu) - 32768) / 16384.0f;
++}
++
++static ds4_gpu_tensor *upload(const float *src, uint64_t n) {
++    ds4_gpu_tensor *t = ds4_gpu_tensor_alloc(n * sizeof(float));
++    require(t != NULL, "GPU upload allocation");
++    require(ds4_gpu_tensor_write(t, 0, src, n * sizeof(float)) != 0, "GPU upload");
++    return t;
++}
++
++static void check_close(const float *got, const double *want, uint64_t n, double tolerance, const char *what) {
++    double scale = 1.0;
++    double worst = 0.0;
++    for (uint64_t i = 0; i < n; i++) {
++        worst = fmax(worst, fabs((double)got[i] - want[i]));
++        scale = fmax(scale, fabs(want[i]));
++    }
++    if (worst > tolerance * scale) {
++        uint64_t at = 0;
++        for (uint64_t i = 0; i < n; i++) if (fabs((double)got[i] - want[i]) == worst) { at = i; break; }
++        fprintf(stderr, "bonsai metal: %s differs by %g (scale %g) at %llu: got %.9g want %.9g\n",
++                what, worst, scale, (unsigned long long)at, (double)got[at], want[at]);
++        exit(1);
++    }
++}
++
++static void check_transform(uint32_t rows, uint32_t block, int grouped) {
++    const uint32_t width = grouped ? 6144u : block;
++    const uint64_t n = (uint64_t)rows * width;
++    float *x = allocate(n * sizeof(float));
++    float *forward = allocate(n * sizeof(float));
++    float *inverse = allocate(n * sizeof(float));
++    float *sign_floats = allocate((uint64_t)width * sizeof(float));
++    uint8_t *signs = allocate(width);
++    double *row = allocate((uint64_t)width * sizeof(double));
++    double *permuted = grouped ? allocate((uint64_t)width * sizeof(double)) : NULL;
++    for (uint64_t i = 0; i < n; i++) x[i] = random_float();
++    for (uint32_t i = 0; i < width; i++) {
++        signs[i] = (uint8_t)((i * 17u + 3u) & 1u);
++        sign_floats[i] = signs[i] ? 1.0f : -1.0f;
++    }
++    ds4_gpu_tensor *gx = upload(x, n);
++    ds4_gpu_tensor *gf = ds4_gpu_tensor_alloc(n * sizeof(float));
++    ds4_gpu_tensor *gi = ds4_gpu_tensor_alloc(n * sizeof(float));
++    ds4_gpu_tensor *gs = upload(sign_floats, width);
++    require(gf && gi, "transform output allocations");
++    const uint32_t hd = grouped ? 128u : 0u, nk = grouped ? 16u : 0u, rep = grouped ? 3u : 0u;
++    require(ds4_gpu_bonsai25_transform_rows_tensor(gf, gx, gs, 0, rows, width, block, hd, nk, rep, 0),
++            "forward transform dispatch");
++    require(ds4_gpu_bonsai25_transform_rows_tensor(gi, gx, gs, 0, rows, width, block, hd, nk, rep, 1),
++            "inverse transform dispatch");
++    require(ds4_gpu_tensor_read(gf, 0, forward, n * sizeof(float)) != 0, "forward readback");
++    require(ds4_gpu_tensor_read(gi, 0, inverse, n * sizeof(float)) != 0, "inverse readback");
++    for (uint32_t r = 0; r < rows; r++) {
++        double *target = grouped ? permuted : row;
++        for (uint32_t i = 0; i < width; i++) {
++            uint32_t src = i;
++            if (grouped) {
++                const uint32_t d = i % hd, q = i / hd;
++                src = d + hd * ((q % rep) * nk + q / rep);
++            }
++            target[i] = x[(uint64_t)r * width + src];
++        }
++        if (grouped) memcpy(row, permuted, (uint64_t)width * sizeof(double));
++        bonsai25_sign_ref(row, width, signs);
++        for (uint32_t b = 0; b < width / block; b++) bonsai25_fwht_ref(row + (uint64_t)b * block, block, false);
++        check_close(forward + (uint64_t)r * width, row, width, 2e-5, "forward/sign rows");
++        if (grouped) memcpy(row, permuted, (uint64_t)width * sizeof(double));
++        else for (uint32_t i = 0; i < width; i++) row[i] = x[(uint64_t)r * width + i];
++        for (uint32_t b = 0; b < width / block; b++) bonsai25_fwht_ref(row + (uint64_t)b * block, block, true);
++        bonsai25_sign_ref(row, width, signs);
++        char inverse_label[128];
++        snprintf(inverse_label, sizeof(inverse_label), "inverse/sign rows=%u block=%u grouped=%d", rows, block, grouped);
++        check_close(inverse + (uint64_t)r * width, row, width, 2e-5, inverse_label);
++    }
++    ds4_gpu_tensor_free(gs);
++    ds4_gpu_tensor_free(gi);
++    ds4_gpu_tensor_free(gf);
++    ds4_gpu_tensor_free(gx);
++    free(permuted);
++    free(row);
++    free(signs);
++    free(sign_floats);
++    free(inverse);
++    free(forward);
++    free(x);
++}
++
++static void check_transforms(void) {
++    const uint32_t blocks[] = {2, 4, 8, 16, 1024};
++    const uint32_t counts[] = {1, 2, 4};
++    for (size_t b = 0; b < sizeof(blocks) / sizeof(blocks[0]); b++) {
++        for (size_t r = 0; r < sizeof(counts) / sizeof(counts[0]); r++) check_transform(counts[r], blocks[b], 0);
++    }
++    check_transform(2, 1024, 1);
++}
++
++static void check_refusals(void) {
++    const uint32_t rows = 2, width = 64, block = 16;
++    float x[rows * width], signs[width];
++    for (uint32_t i = 0; i < rows * width; i++) x[i] = random_float();
++    for (uint32_t i = 0; i < width; i++) signs[i] = i & 1u ? 1.0f : -1.0f;
++    ds4_gpu_tensor *gx = upload(x, rows * width);
++    ds4_gpu_tensor *go = ds4_gpu_tensor_alloc(sizeof(x));
++    ds4_gpu_tensor *gs = upload(signs, width);
++    ds4_gpu_tensor *small = ds4_gpu_tensor_alloc(16 * sizeof(float));
++    require(go && gs && small, "refusal allocations");
++    require(ds4_gpu_bonsai25_transform_rows_tensor(go, gx, gs, 0, rows, width, block, 0, 0, 0, 0),
++            "valid refusal baseline");
++    require(!ds4_gpu_bonsai25_transform_rows_tensor(NULL, gx, gs, 0, rows, width, block, 0, 0, 0, 0), "null out");
++    require(!ds4_gpu_bonsai25_transform_rows_tensor(go, NULL, gs, 0, rows, width, block, 0, 0, 0, 0), "null input");
++    require(!ds4_gpu_bonsai25_transform_rows_tensor(go, gx, NULL, 0, rows, width, block, 0, 0, 0, 0), "null signs");
++    require(!ds4_gpu_bonsai25_transform_rows_tensor(go, gx, gs, 0, 0, width, block, 0, 0, 0, 0), "zero rows");
++    require(!ds4_gpu_bonsai25_transform_rows_tensor(go, gx, gs, 0, rows, 0, block, 0, 0, 0, 0), "zero width");
++    require(!ds4_gpu_bonsai25_transform_rows_tensor(go, gx, gs, 0, rows, width, 0, 0, 0, 0, 0), "zero block");
++    require(!ds4_gpu_bonsai25_transform_rows_tensor(go, gx, gs, 0, rows, width, 3, 0, 0, 0, 0), "non-power-of-two block");
++    require(!ds4_gpu_bonsai25_transform_rows_tensor(go, gx, gs, 0, rows, width, 128, 0, 0, 0, 0), "block above width");
++    require(!ds4_gpu_bonsai25_transform_rows_tensor(go, gx, gs, 0, 1, 48, 32, 0, 0, 0, 0), "partial block");
++    require(!ds4_gpu_bonsai25_transform_rows_tensor(go, gx, gs, 0, rows, width, block, 8, 8, 2, 0), "wrong permutation");
++    require(!ds4_gpu_bonsai25_transform_rows_tensor(go, gx, gs, 0, rows, width, block, 16, 0, 4, 0), "zero permutation factor");
++    require(!ds4_gpu_bonsai25_transform_rows_tensor(gx, gx, gs, 0, rows, width, block, 16, 4, 1, 0), "in-place permutation");
++    require(!ds4_gpu_bonsai25_transform_rows_tensor(go, gx, gs, 60, rows, width, block, 0, 0, 0, 0), "short signs");
++    require(!ds4_gpu_bonsai25_transform_rows_tensor(small, gx, gs, 0, rows, width, block, 0, 0, 0, 0), "short output");
++    require(!ds4_gpu_bonsai25_transform_rows_tensor(go, small, gs, 0, rows, width, block, 0, 0, 0, 0), "short input");
++    require(!ds4_gpu_bonsai25_transform_rows_tensor(go, gx, gs, 0, UINT32_MAX, UINT32_MAX, 2, 0, 0, 0, 0), "overflowing shape");
++    require(!ds4_gpu_bonsai25_transform_rows_tensor(go, gx, gs, 0, UINT32_MAX, 4096, 1024, 0, 0, 0, 0), "oversized shape");
++    ds4_gpu_tensor_free(small);
++    ds4_gpu_tensor_free(gs);
++    ds4_gpu_tensor_free(go);
++    ds4_gpu_tensor_free(gx);
++}
++
++static uint16_t half_bits(float value) {
++    _Float16 h = (_Float16)value;
++    uint16_t bits;
++    memcpy(&bits, &h, sizeof(bits));
++    return bits;
++}
++
++static float half_value(uint16_t bits) {
++    _Float16 h;
++    memcpy(&h, &bits, sizeof(h));
++    return (float)h;
++}
++
++static void encode_q2(uint8_t *packed, const double *weights, uint32_t rows, uint32_t cols) {
++    const uint32_t blocks = cols / 64u;
++    for (uint32_t r = 0; r < rows; r++) {
++        for (uint32_t b = 0; b < blocks; b++) {
++            uint8_t *dst = packed + ((uint64_t)r * blocks + b) * 18u;
++            const double *src = weights + (uint64_t)r * cols + (uint64_t)b * 64u;
++            float scale = 0.0f;
++            for (uint32_t j = 0; j < 64; j++) scale = fmaxf(scale, fabsf((float)src[j]));
++            const uint16_t bits = half_bits(scale);
++            memcpy(dst, &bits, sizeof(bits));
++            memset(dst + 2, 0, 16);
++            const float d = half_value(bits);
++            for (uint32_t j = 0; j < 64; j++) {
++                int q = d > 0.0f ? (int)lrint((float)src[j] / d) + 1 : 1;
++                q = q < 0 ? 0 : q > 3 ? 3 : q;
++                dst[2u + j / 4u] |= (uint8_t)((unsigned)q << (2u * (j % 4u)));
++            }
++        }
++    }
++}
++
++static double decode_q2(const uint8_t *packed, uint32_t cols, uint32_t row, uint32_t k) {
++    const uint32_t blocks = cols / 64u;
++    const uint8_t *b = packed + (uint64_t)row * blocks * 18u + (k / 64u) * 18u;
++    uint16_t bits;
++    memcpy(&bits, b, sizeof(bits));
++    const uint32_t j = k % 64u;
++    const unsigned q = (b[2u + j / 4u] >> (2u * (j % 4u))) & 3u;
++    return ((int)q - 1) * (double)half_value(bits);
++}
++
++static void check_q2_graph(uint32_t tokens, int fault) {
++    const uint32_t cols = 1024, rows = 4;
++    const uint64_t packed_bytes = (uint64_t)rows * (cols / 64u) * 18u;
++    double *weights = allocate((uint64_t)rows * cols * sizeof(double));
++    double *x = allocate((uint64_t)tokens * cols * sizeof(double));
++    double *want = allocate((uint64_t)tokens * rows * sizeof(double));
++    float *xf = allocate((uint64_t)tokens * cols * sizeof(float));
++    float *got = allocate((uint64_t)tokens * rows * sizeof(float));
++    float *sign_floats = allocate((uint64_t)cols * sizeof(float));
++    uint8_t *signs = allocate(cols);
++    uint8_t *oracle_signs = allocate(cols);
++    if (!q2_weight_map) {
++        const uint64_t page = (uint64_t)getpagesize();
++        q2_weight_map_bytes = (packed_bytes + page - 1u) & ~(page - 1u);
++        q2_weight_map = mmap(NULL, q2_weight_map_bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
++        require(q2_weight_map != MAP_FAILED, "Q2_0 mapped weights");
++        require(ds4_gpu_set_model_map_range(q2_weight_map, q2_weight_map_bytes, 0,
++                                            q2_weight_map_bytes, packed_bytes) != 0,
++                "Q2_0 model map registration");
++    }
++    require(q2_weight_map_bytes >= packed_bytes, "Q2_0 map capacity");
++    uint8_t *packed = q2_weight_map;
++    for (uint64_t i = 0; i < (uint64_t)rows * cols; i++) weights[i] = random_float();
++    for (uint64_t i = 0; i < (uint64_t)tokens * cols; i++) {
++        x[i] = random_float();
++        xf[i] = (float)x[i];
++    }
++    for (uint32_t i = 0; i < cols; i++) {
++        signs[i] = (uint8_t)((i / 7u + i) & 1u);
++        sign_floats[i] = signs[i] ? 1.0f : -1.0f;
++    }
++    memcpy(oracle_signs, signs, cols);
++    if (fault == 1) {
++        signs[cols / 2u] ^= 1u;
++        sign_floats[cols / 2u] = signs[cols / 2u] ? 1.0f : -1.0f;
++    }
++    encode_q2(packed, weights, rows, cols);
++    bonsai25_tiny_graph_ref(weights, rows, cols, oracle_signs, x, tokens, false, want);
++    /* The independent expected graph uses decoded packed weights, not the
++     * pre-quantization values, so quantization itself is not hidden. */
++    for (uint32_t r = 0; r < rows; r++)
++        for (uint32_t k = 0; k < cols; k++) weights[(uint64_t)r * cols + k] = decode_q2(packed, cols, r, k);
++    bonsai25_tiny_graph_ref(weights, rows, cols, oracle_signs, x, tokens, false, want);
++
++    ds4_gpu_tensor *gx = upload(xf, (uint64_t)tokens * cols);
++    ds4_gpu_tensor *gxf = ds4_gpu_tensor_alloc((uint64_t)tokens * cols * sizeof(float));
++    ds4_gpu_tensor *gs = upload(sign_floats, cols);
++    ds4_gpu_tensor *go = ds4_gpu_tensor_alloc((uint64_t)tokens * rows * sizeof(float));
++    require(gxf && go, "Q2_0 graph allocations");
++    require(ds4_gpu_bonsai25_transform_rows_tensor(gxf, gx, gs, 0, tokens, cols, cols, 0, 0, 0, fault == 2),
++            "Q2_0 graph transform");
++    require(ds4_gpu_bonsai25_q2_0_mm_tensor(go, gxf, packed, q2_weight_map_bytes, 0, tokens, cols, rows),
++            "Q2_0 graph product");
++    require(ds4_gpu_tensor_read(go, 0, got, (uint64_t)tokens * rows * sizeof(float)) != 0, "Q2_0 graph readback");
++    if (fault) {
++        double scale = 1.0, worst = 0.0;
++        for (uint64_t i = 0; i < (uint64_t)tokens * rows; i++) {
++            worst = fmax(worst, fabs((double)got[i] - want[i]));
++            scale = fmax(scale, fabs(want[i]));
++        }
++        require(worst > 1e-4 * scale, "fault injection changes the graph result");
++    } else {
++        check_close(got, want, (uint64_t)tokens * rows, 2e-4, "Q2_0 graph");
++    }
++    ds4_gpu_tensor_free(go);
++    ds4_gpu_tensor_free(gs);
++    ds4_gpu_tensor_free(gxf);
++    ds4_gpu_tensor_free(gx);
++    free(oracle_signs);
++    free(signs);
++    free(sign_floats);
++    free(got);
++    free(xf);
++    free(want);
++    free(x);
++    free(weights);
++}
++
++static void check_q2_products(void) {
++    const uint32_t counts[] = {1, 2, 4, 8, 9};
++    for (size_t i = 0; i < sizeof(counts) / sizeof(counts[0]); i++) check_q2_graph(counts[i], 0);
++    check_q2_graph(2, 1);
++    check_q2_graph(2, 2);
++}
++
++int main(void) {
++    check_transforms();
++    check_refusals();
++    check_q2_products();
++    puts("Bonsai 2.5 Metal transforms and Q2_0 graph: pass");
++    ds4_gpu_cleanup();
++    if (q2_weight_map) munmap(q2_weight_map, q2_weight_map_bytes);
++    return 0;
++}

@@ -197,6 +197,63 @@ export SATYRN_TEST_DRAFTER="$HOME/models/dflash-Qwen3.8-27B-Q4_0.gguf"
 See [tests/e2e/README.md](tests/e2e/README.md) for the other required inputs and
 the test command.
 
+## Bonsai 2.5 artifacts
+
+Use revision `28a7093cc25bc151cc2b284c5570f12ce343fdcf` of
+`prism-ml/Ternary-Bonsai-2.5-27B-GGUF`. Download only the artifact for the
+selected backend (Q2_0 is the graph-correctness scaffold, not a product
+fallback):
+
+| Backend / use | File | SHA-256 |
+| --- | --- | --- |
+| correctness scaffold | `Ternary-Bonsai-2.5-27B-Q2_0-mtp.gguf` | `b0f83de8481c3200c529aef5fb495dbfedf2a4a3f017f7a3ea0a69c67be1d306` |
+| Metal product | `Ternary-Bonsai-2.5-27B-PQ2_0-mtp.gguf` | `ededc9fc0a8a6a8dd30914d107b2d2ce7674d789f1d05a1a481f240609aa6c23` |
+| CUDA product | `Ternary-Bonsai-2.5-27B-PTQ1_0-mtp.gguf` | `e0fc5f3d47b9c926d52677d303b19df356a2376614b3e1cb9973865fc04ca431` |
+
+```bash
+export BONSAI_REVISION=28a7093cc25bc151cc2b284c5570f12ce343fdcf
+export BONSAI_FILE=Ternary-Bonsai-2.5-27B-PQ2_0-mtp.gguf
+curl --fail --location --continue-at - \
+  "https://huggingface.co/prism-ml/Ternary-Bonsai-2.5-27B-GGUF/resolve/$BONSAI_REVISION/$BONSAI_FILE" \
+  --output "$HOME/models/$BONSAI_FILE"
+echo 'ededc9fc0a8a6a8dd30914d107b2d2ce7674d789f1d05a1a481f240609aa6c23  '"$HOME/models/$BONSAI_FILE" | shasum -a 256 -c -
+```
+
+Bonsai support is text-only: vision, mmproj, image and PDF inputs are excluded.
+The loader preserves the metadata context limit of 262144, but there is no
+live 262K-context performance or capacity guarantee. Use the recorded practical
+context for the host and check available memory before a live run.
+
+## Bonsai 2.5 on Metal
+
+The Metal demo configuration runs the pinned PQ2_0 MTP artifact
+`Ternary-Bonsai-2.5-27B-PQ2_0-mtp.gguf` at model revision
+`28a7093cc25bc151cc2b284c5570f12ce343fdcf`
+(SHA-256 `ededc9fc0a8a6a8dd30914d107b2d2ce7674d789f1d05a1a481f240609aa6c23`).
+Built-in MTP AUTO resolves one draft token and `p_min=0.6`. The native and
+Satyrn gates cover ordinary MTP-off decoding, deterministic MTP-on decoding,
+two-row verification and the live session controls.
+
+Build the patched library and run the live fixture from the native source
+directory, because Metal loads its shader sources at runtime:
+
+```bash
+export REPO="$PWD"
+devenv shell -- uv run --frozen ds4py build --src "$REPO/.ds4/tree" \
+  --backend metal --out "$REPO/.ds4/live-metal"
+export BONSAI25_BACKEND=metal
+export BONSAI25_MODEL=/path/to/Ternary-Bonsai-2.5-27B-PQ2_0-mtp.gguf
+export BONSAI25_CONTEXT=8192
+export SATYRN_TEST_LIB="$REPO/.ds4/live-metal/libds4.dylib"
+cd "$REPO/.ds4/tree"
+uv run --frozen --project "$REPO" pytest \
+  "$REPO/tests/e2e/live/test_bonsai25_mtp.py" -q
+```
+
+Use the pinned Qwen target and drafter for the separate Qwen Metal regression.
+That regression is not implied by Bonsai acceptance; see the validation report
+for its current hardware assignment.
+
 ## Bonsai 2.5 on CUDA
 
 The CUDA demo configuration runs the pinned PTQ1_0 MTP artifact
@@ -215,15 +272,16 @@ export SATYRN_TEST_LIB="$PWD/.ds4/lib-cuda/libds4.so"
 export BONSAI25_MODEL=/path/to/Ternary-Bonsai-2.5-27B-PTQ1_0-mtp.gguf
 export BONSAI25_BACKEND=cuda
 export BONSAI25_MTP_P_MIN=0
-tools/ds4-cuda.sh uv run --frozen pytest tests/e2e/live/test_bonsai25_mtp.py -q
+uv run --frozen pytest tests/e2e/live/test_bonsai25_mtp.py -q
 ```
 
 The live Bonsai file uses its own fixture and `BONSAI25_*` variables; it never
 falls back to the Qwen `SATYRN_TEST_MODEL` / `SATYRN_TEST_DRAFTER` inputs. See
 [tests/e2e/README.md](tests/e2e/README.md) for the native harness, sanitizer
-profile and supported-state controls. The patches are adopted for the recorded
-CUDA gates, including the pinned Qwen serial regression on the RTX 3090. Metal
-and Qwen DFlash acceptance remain outside this adoption.
+profile and supported-state controls. The recorded CUDA and Metal functional
+acceptance gates pass, and so does the pinned Qwen Metal live regression on the
+Mac Studio. The full-support claim still waits on the datacenter/Blackwell CUDA
+AUTO live gate, which needs matching hardware.
 
 ## Layout
 

@@ -75,6 +75,44 @@ reasons. Tests load it through typed validators and fail with corpus-adjustment
 diagnostics when a required branch is not reached. Do not replace that branch
 with a mock, a coverage exclusion, or a post-round skip.
 
+### Bonsai 2.5 Metal MTP fixture
+
+The Metal product is `Ternary-Bonsai-2.5-27B-PQ2_0-mtp.gguf`, pinned by the
+Bonsai corpus SHA-256. `BONSAI25_CONTEXT` is an optional positive integer and
+defaults to 100000; the recorded Mac mini run uses 8192. Set
+`BONSAI25_BACKEND=metal`, `BONSAI25_MODEL` and `SATYRN_TEST_LIB` to the patched
+Metal library. Run from the matching native source directory so the Metal
+shader files resolve, and use `uv run --project` for the outer Python project:
+
+```bash
+export REPO=/path/to/satyrn-agent
+export BONSAI25_BACKEND=metal
+export BONSAI25_MODEL=/path/to/Ternary-Bonsai-2.5-27B-PQ2_0-mtp.gguf
+export BONSAI25_CONTEXT=8192
+export SATYRN_TEST_LIB="$REPO/.ds4/live-metal/libds4.dylib"
+cd "$REPO/.ds4/tree"
+uv run --frozen --project "$REPO" pytest \
+  "$REPO/tests/e2e/live/test_bonsai25_mtp.py" -q
+```
+
+The dedicated fixture never uses `SATYRN_TEST_MODEL` or `SATYRN_TEST_DRAFTER`.
+It covers ordinary text, xhigh/medium, native tools, multi-turn, sampling and
+think-budget controls, `/mtp`, `/new`, `/switch`, fork, snapshot/payload state
+and atomic refusals. Native numerical and device gates are:
+
+```bash
+cd "$REPO/.ds4/tree"
+make test-bonsai25-host test-bonsai25-metal test-bonsai25-mtp test-bonsai25-mtp-metal test-bonsai25-live
+BONSAI25_MTP_MODEL="$BONSAI25_MODEL" ./tests/test_bonsai25_mtp_metal
+BONSAI25_MODEL="$BONSAI25_MODEL" BONSAI25_MTP_MODE=auto \
+  BONSAI25_REFERENCE="$REPO/tests/e2e/bonsai25/reference.json" \
+  ./tests/test_bonsai25_live
+```
+
+Run the binaries from the native directory when not using `make -C`. The live
+harness uses the resolved Metal default `1/0.6`, requires accepted drafts and
+two-row verification, and rejects the PTQ1_0 CUDA artifact on Metal.
+
 ### Bonsai 2.5 CUDA MTP fixture
 
 `test_bonsai25_mtp.py` is the dedicated CUDA live fixture. It requires:

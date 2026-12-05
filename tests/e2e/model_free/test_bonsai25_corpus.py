@@ -84,26 +84,28 @@ def test_checked_in_reference_accounts_for_the_full_run_matrix() -> None:
         matrix["blocked_cells"],
         matrix["not_applicable_cells"],
     ) == (
-        3,
+        7,
         0,
-        5,
+        1,
         4,
     )
     statuses = {(cell["runtime"], cell["model"], cell["mtp"]): cell["status"] for cell in cells}
     assert statuses[("stock", "q2_0", "on")] == "captured"
     assert statuses[("prism", "q2_0", "on")] == "captured"
     assert statuses[("prism", "cuda", "on")] == "captured"
-    assert statuses[("prism", "metal", "off")] == "blocked"
-    assert statuses[("prism", "metal", "on")] == "blocked"
+    assert statuses[("stock", "q2_0", "off")] == "captured"
+    assert statuses[("prism", "q2_0", "off")] == "captured"
+    assert statuses[("prism", "metal", "off")] == "captured"
+    assert statuses[("prism", "metal", "on")] == "captured"
     assert statuses[("stock", "metal", "off")] == "not-applicable"
-    assert {cell["status"] for cell in cells if cell["backend"] == "metal"} == {"blocked"}
+    assert {cell["status"] for cell in cells if cell["backend"] == "metal"} == {"captured"}
 
 
 def test_checked_in_reference_stores_recomputable_comparisons() -> None:
     document = bonsai.load_reference()
     comparisons = document["packing_comparison"]["comparisons"]
 
-    assert len(comparisons) == 10
+    assert len(comparisons) == 15
     for prompt_id in _PROMPTS:
         records = [record for record in comparisons if record["prompt"] == prompt_id]
         assert {record["packing"] for record in records} == {"PQ2_0", "PTQ1_0"}
@@ -118,7 +120,13 @@ def test_checked_in_reference_stores_recomputable_comparisons() -> None:
                 assert record["candidate_token_ids"] == []
                 assert record["baseline_text"] == record["candidate_text"]
     assert len(document["runtime_comparison"]["comparisons"]) == 5
-    assert {record["capture_backend"] for record in comparisons} == {"cuda"}
+    assert {record["capture_backend"] for record in comparisons} == {"cuda", "metal"}
+    metal_pq2 = [
+        record for record in comparisons if record["packing"] == "PQ2_0" and record["capture_backend"] == "metal"
+    ]
+    assert len(metal_pq2) == len(_PROMPTS)
+    assert all(record["token_comparison"] == "token_ids" for record in metal_pq2)
+    assert all(record["token_mismatches"] == 0 for record in metal_pq2)
     assert {record["capture_backend"] for record in document["runtime_comparison"]["comparisons"]} == {"cpu"}
 
 
@@ -159,18 +167,19 @@ def test_matrix_completion_counts_not_applicable_cells() -> None:
             cell["prompts_captured"] = []
             cell["missing_prompts"] = list(_PROMPTS)
             cell["blocked_reason"] = "not applicable"
-    matrix["captured_cells"] = 3
+    matrix["captured_cells"] = 7
     matrix["partial_cells"] = 0
     matrix["blocked_cells"] = 0
-    matrix["not_applicable_cells"] = 9
+    matrix["not_applicable_cells"] = 5
     matrix["complete"] = True
     assert bonsai.is_run_matrix(matrix)
 
-    cells[0]["status"] = "blocked"
-    cells[0]["blocked_reason"] = "capture unavailable"
-    matrix["captured_cells"] = 3
+    converted = next(cell for cell in cells if cell["status"] == "not-applicable")
+    converted["status"] = "blocked"
+    converted["blocked_reason"] = "capture unavailable"
+    matrix["captured_cells"] = 7
     matrix["blocked_cells"] = 1
-    matrix["not_applicable_cells"] = 8
+    matrix["not_applicable_cells"] = 4
     matrix["complete"] = True
     assert not bonsai.is_run_matrix(matrix)
 
@@ -200,7 +209,7 @@ def test_reference_rejects_cuda_pq2_0_capture_reclassified_as_cpu() -> None:
     assert not bonsai.is_reference(document)
 
 
-def test_reference_accepts_pq2_0_capture_backed_by_a_cpu_run() -> None:
+def test_reference_rejects_pq2_0_capture_backed_by_a_cpu_run() -> None:
     document = _document()
     prompt = _prompt(document)
     cpu_run = _run(prompt)
@@ -220,73 +229,45 @@ def test_reference_accepts_pq2_0_capture_backed_by_a_cpu_run() -> None:
     record = next(record for record in comparisons if (record["prompt"], record["packing"]) == ("ordinary", "PQ2_0"))
     record["capture_backend"] = "cpu"
 
-    assert bonsai.is_reference(document)
+    assert not bonsai.is_reference(document)
 
 
-def test_reference_accepts_coherent_executed_metal_comparison() -> None:
+def test_reference_rejects_metal_pq2_comparison_without_token_ids() -> None:
     document = _document()
-    builds = _mapping(document, "build_identity")
-    metal_build = _mapping(builds, "prism_metal")
-    metal_build["executed"] = True
-    builds["prism_metal"] = metal_build
-    document["build_identity"] = builds
-
-    environment = _mapping(document, "backend_environment")
-    metal_environment = _mapping(environment, "metal")
-    metal_environment["executed"] = True
-    metal_environment["hardware"] = "Apple M3 Ultra"
-    metal_environment["os"] = "macOS 15"
-    metal_environment["driver"] = "Metal 3"
-    metal_environment["toolkit"] = "Xcode 16"
-    environment["metal"] = metal_environment
-    document["backend_environment"] = environment
-
-    prompt = _prompt(document)
-    metal_run = _run(prompt)
-    metal_run["id"] = "prism-metal-off-ordinary"
-    metal_run["model"] = "metal"
-    metal_run["packing"] = "PQ2_0"
-    metal_run["mtp"] = "off"
-    metal_run["device"] = "metal"
-    metal_run["mtp_drafts_offered"] = 0
-    metal_run["mtp_drafts_accepted"] = 0
-    prompt_runs = cast("list[object]", prompt["runs"])
-    prompt_runs.append(metal_run)
-    prompt["runs"] = prompt_runs
-
-    matrix = _mapping(document, "run_matrix")
-    cells = cast("list[dict[str, object]]", matrix["cells"])
-    metal_cell = next(
-        cell for cell in cells if (cell["runtime"], cell["model"], cell["mtp"]) == ("prism", "metal", "off")
-    )
-    metal_cell["status"] = "captured"
-    metal_cell["run_ids"] = ["prism-metal-off-ordinary"]
-    metal_cell["prompts_captured"] = ["ordinary"]
-    metal_cell["missing_prompts"] = []
-    metal_cell["blocked_reason"] = None
-    matrix["captured_cells"] = 4
-    matrix["blocked_cells"] = 4
-    document["run_matrix"] = matrix
-
     packing = _mapping(document, "packing_comparison")
     comparisons = cast("list[dict[str, object]]", packing["comparisons"])
-    record = next(record for record in comparisons if (record["prompt"], record["packing"]) == ("ordinary", "PQ2_0"))
-    record["capture_backend"] = "metal"
+    record = next(
+        record
+        for record in comparisons
+        if (record["prompt"], record["packing"], record["capture_backend"]) == ("ordinary", "PQ2_0", "metal")
+    )
+    record["candidate_token_ids"] = []
+    record["token_comparison"] = "text"
 
-    assert bonsai.is_reference(document)
+    assert not bonsai.is_reference(document)
 
 
-def test_checked_in_reference_keeps_blocked_gates_explicit() -> None:
+def test_checked_in_reference_closes_metal_gates_and_keeps_other_blockers() -> None:
     document = bonsai.load_reference()
     gates = " ".join(document["reference_acceptance"]["blocked_gates"])
 
     assert "raw-selected-logits-unavailable" in gates
-    assert "metal-live-reference" in gates
-    assert "pq2-mtp-off-token-ids" in gates
-    assert "pq2-mtp-on-run" in gates
-    assert "packing-token-equivalence" in gates
-    assert document["numerical_tolerances"]["q2_0_vs_default_packing"]["max_token_mismatches"] is None
-    assert document["packing_comparison"]["equivalent"] is False
+    assert "prism-ptq1_0-mtp-off-run" in gates
+    assert "prism-cccl-v3.4.3-testing-build" in gates
+    assert "consumer-cuda-profile" in gates
+    for closed in (
+        "metal-live-reference",
+        "pq2-mtp-off-token-ids",
+        "pq2-mtp-on-run",
+        "stock-q2_0-mtp-off-run",
+        "prism-q2_0-mtp-off-run",
+        "packing-token-equivalence",
+    ):
+        assert closed not in gates
+    assert document["numerical_tolerances"]["q2_0_vs_default_packing"]["max_token_mismatches"] == 0
+    assert document["packing_comparison"]["equivalent"] is True
+    assert document["build_identity"]["prism_metal"]["executed"] is True
+    assert document["backend_environment"]["metal"]["executed"] is True
     assert all(run["selected_logits"] is None for prompt in document["prompts"] for run in prompt["runs"])
 
 
@@ -407,6 +388,26 @@ def test_reference_rejects_invalid_tolerance(value: float) -> None:
     document["numerical_tolerances"] = tolerances
 
     assert not bonsai.is_reference(document)
+
+
+def test_zero_baseline_logprob_is_rejected_without_division_error() -> None:
+    document = bonsai.load_reference()
+    record = document["packing_comparison"]["comparisons"][0]
+    record["baseline_logprobs"][0] = 0.0
+    record["candidate_logprobs"][0] = 1.0
+
+    observed = bonsai._observed_delta([record])
+    assert not bonsai._tolerance_covers(
+        document["numerical_tolerances"]["q2_0_vs_default_packing"],
+        observed,
+    )
+    record["candidate_logprobs"][0] = 0.0
+    observed = bonsai._observed_delta([record])
+    assert observed[1] == 0.0
+    assert bonsai._tolerance_covers(
+        document["numerical_tolerances"]["q2_0_vs_default_packing"],
+        observed,
+    )
 
 
 def test_reference_rejects_tolerance_below_observed_delta() -> None:

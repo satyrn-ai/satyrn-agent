@@ -6,7 +6,7 @@ import threading
 from pathlib import Path
 
 import pytest
-from ds4py.engine.decode import PlainStep
+from ds4py.engine.decode import DecodeStep, PlainStep
 from ds4py.tui import TUI
 from ds4py.tui_commands import CommandError
 from prompt_toolkit.input import create_pipe_input
@@ -657,13 +657,46 @@ def test_failed_mtp_installation_restores_the_previous_native_policy(
         tui = make_tui(harness)
         controller = harness.wrappers[0].controller
         previous_configures = list(native.mtp_configures)
-        native.responses["mode"] = [{"op": "mode", "error": "MTP install failed"}]
+        native.responses["configure_mtp"] = [{"op": "configure_mtp", "error": "MTP install failed"}]
         try:
             with pytest.raises(DFlashError, match="MTP install failed"):
                 asyncio.run(tui.commands.execute("/mtp on"))
-            assert native.mtp_configures[-2:] == [(2, 1, 0.6), (0, 0, 0.0)]
-            assert native.mtp_configures[: len(previous_configures)] == previous_configures
+            # Native configuration fails before mutation, so no compensating
+            # OFF call is needed or allowed to mask the error.
+            assert native.mtp_configures == [*previous_configures, (2, 1, 0.6)]
+            assert controller.state.mtp_requested is MTPMode.OFF
+            assert isinstance(controller.state.step, PlainStep)
+        finally:
+            tui.close()
+
+
+def test_failed_mtp_step_install_restores_the_previous_native_policy(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    native = native_for_mtp("answer")
+    with open_harness(tmp_path, native, ["--mtp", "auto"], monkeypatch, interactive=True) as harness:
+        tui = make_tui(harness)
+        controller = harness.wrappers[0].controller
+        previous_policy = controller.state.mtp_policy
+        session = harness.runtime.model.session
+        original = session.set_decode_step
+        calls = 0
+
+        def fail_install(step: DecodeStep) -> None:
+            nonlocal calls
+            calls += 1
+            if calls == 2:
+                raise RuntimeError("step install failed")
+            original(step)
+
+        monkeypatch.setattr(session, "set_decode_step", fail_install)
+        try:
+            with pytest.raises(RuntimeError, match="step install failed"):
+                asyncio.run(tui.commands.execute("/mtp on"))
+            assert native.mtp_configures[-2:] == [(2, 1, 0.6), (2, 1, 0.6)]
             assert controller.state.mtp_requested is MTPMode.ON
+            assert controller.state.mtp_policy == previous_policy
             assert isinstance(controller.state.step, PlainStep)
         finally:
             tui.close()
