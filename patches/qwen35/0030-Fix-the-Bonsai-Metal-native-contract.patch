@@ -1,7 +1,7 @@
-From 5eb4f66246d6b16f081602c19ffad30ca042f558 Mon Sep 17 00:00:00 2001
+From a37f1af24bc0a37def76fc817d4a6832ab836820 Mon Sep 17 00:00:00 2001
 From: koudai <koudai@Mac-mini-M6.local>
 Date: Sat, 5 Dec 2026 10:28:04 +0900
-Subject: [PATCH 30/32] Fix the Bonsai Metal native contract
+Subject: [PATCH 30/33] Fix the Bonsai Metal native contract
 
 Document the implemented CUDA and Metal MTP defaults in the public header and make the shared device-test header backend-neutral. Remove a redundant tiny-graph oracle call. Keep the draft cache at block+1 on the commit path so multi-row catch-up accepts both drafted and no-draft blocks. The final tree combines the two review fixes without the broken intermediate state.
 

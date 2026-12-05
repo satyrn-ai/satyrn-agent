@@ -1,7 +1,7 @@
-From 93174bad6101f0c6351ca448e297eca7dd3f87e2 Mon Sep 17 00:00:00 2001
+From 57e0982b54f62d0466a3a423f5afcdf5794261b9 Mon Sep 17 00:00:00 2001
 From: koudai <koudai@Mac-mini-M6.local>
 Date: Sat, 5 Dec 2026 06:34:11 +0900
-Subject: [PATCH 28/32] Add Bonsai 2.5 PQ2_0 Metal weight products
+Subject: [PATCH 28/33] Add Bonsai 2.5 PQ2_0 Metal weight products
 
 Implement group-128 PQ2_0 decoding for latent rows and all Metal prompt/decode product widths through the shared two-bit kernel. Preserve the existing Q2_0 dispatch and independent host oracle coverage. Recorded PQ2_0 bytes, zero/sign levels, K=5120/17408, rows through 33 and pre-launch refusal cases are covered.
 

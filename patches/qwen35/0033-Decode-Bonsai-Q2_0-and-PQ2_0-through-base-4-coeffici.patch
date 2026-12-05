@@ -1,0 +1,106 @@
+From fbdc3def69d8e4dac59cbf069d9ccebc737d203e Mon Sep 17 00:00:00 2001
+From: koudai <koudai@Mac-mini-M6.local>
+Date: Sun, 6 Dec 2026 00:42:54 +0900
+Subject: [PATCH 33/33] Decode Bonsai Q2_0 and PQ2_0 through base-4
+ coefficients
+
+---
+ ds4_metal.m          |  5 +++-
+ metal/bonsai25.metal | 68 ++++++++++++++++++++++++++++++++++++++++++++
+ 2 files changed, 72 insertions(+), 1 deletion(-)
+
+diff --git a/ds4_metal.m b/ds4_metal.m
+index 4d22ebe7..16ce76f9 100644
+--- a/ds4_metal.m
++++ b/ds4_metal.m
+@@ -51482,7 +51482,10 @@ static int ds4_gpu_bonsai25_q2x_0_mm_tensor(ds4_gpu_tensor *out, const ds4_gpu_t
+     }
+     const uint64_t groups = (uint64_t)((M + 3u) / 4u) * ((T + 7u) / 8u);
+     if (groups > UINT32_MAX) return 0;
+-    return ds4_gpu_bonsai25_dispatch("kernel_bonsai25_q2_0", &args, sizeof(args), b, 3,
++    /* The coefficient kernel is the default for decode-sized batches; the
++     * original scalar kernel stays available for A/B comparison. */
++    const char *name = getenv("DS4_BONSAI25_COEFF_OFF") ? "kernel_bonsai25_q2_0" : "kernel_bonsai25_q2_0_coeff";
++    return ds4_gpu_bonsai25_dispatch(name, &args, sizeof(args), b, 3,
+                                      MTLSizeMake((uint32_t)groups, 1, 1), MTLSizeMake(128, 1, 1), 0u);
+ }
+ 
+diff --git a/metal/bonsai25.metal b/metal/bonsai25.metal
+index c6a516e9..f3d84b9b 100644
+--- a/metal/bonsai25.metal
++++ b/metal/bonsai25.metal
+@@ -209,6 +209,74 @@ kernel void kernel_bonsai25_q2_0(
+     }
+ }
+ 
++/* Coefficient-based decode and short-verify product. Each 16-activation group
++ * collapses once into base-4 coefficients and a group sum, so every weight row
++ * is evaluated as a sign-weighted sum of those coefficients instead of a
++ * per-element weight multiply. This mirrors the PQ2_0 decode in the pinned
++ * PrismML llama.cpp at 41c86f7d6d0ab27c5d0529958d7ee7aa3091309f. Activations
++ * stay fp32 and the ternary codes are unchanged. */
++static inline float bonsai25_q2_coeff_dot(device const uchar * block, float sumy,
++                                          thread const float * c, uint32_t il) {
++    device const uchar * qs = block + 2u + (il >> 2);
++    float acc = 0.0f;
++    for (uint32_t j = 0; j < 4u; j++) {
++        const float b = (float)qs[j];
++        const float u = b * (1.0f / 256.0f);
++        acc += floor(4.0f * u) * c[4u * j + 0];
++        acc += floor(16.0f * u) * c[4u * j + 1];
++        acc += floor(64.0f * u) * c[4u * j + 2];
++        acc += b * c[4u * j + 3];
++    }
++    return bonsai25_q2_scale(block) * (acc - sumy);
++}
++
++kernel void kernel_bonsai25_q2_0_coeff(
++        constant bonsai25_q2_0_args & args [[buffer(0)]],
++        device float * out [[buffer(1)]],
++        device const float * x [[buffer(2)]],
++        device const uchar * weights [[buffer(3)]],
++        uint group [[threadgroup_position_in_grid]],
++        uint lane [[thread_index_in_simdgroup]],
++        uint simdgroup [[simdgroup_index_in_threadgroup]]) {
++    const uint token_groups = (args.tokens + 7u) / 8u;
++    const uint row = (group / token_groups) * 4u + simdgroup;
++    if (row >= args.rows) return;
++    const uint token0 = (group % token_groups) * 8u;
++    device const uchar * weight_row = weights + (ulong)row * args.row_bytes;
++    const uint groups16 = args.cols / 16u;
++    float sumf[8] = { 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f };
++    for (uint g = lane; g < groups16; g += 32u) {
++        const uint k0 = g * 16u;
++        device const uchar * block = weight_row + (k0 / args.block_cols) * args.block_bytes;
++        const uint il = k0 % args.block_cols;
++        float yl[8][16];
++        float sumy[8];
++        for (uint t = 0; t < 8u; t++) {
++            sumy[t] = 0.0f;
++            if (token0 + t >= args.tokens) continue;
++            device const float * yb = x + (ulong)(token0 + t) * args.cols + k0;
++            for (uint j = 0; j < 4u; j++) {
++                const float y0 = yb[4u * j + 0];
++                const float y1 = yb[4u * j + 1];
++                const float y2 = yb[4u * j + 2];
++                const float y3 = yb[4u * j + 3];
++                sumy[t] += (y0 + y1) + (y2 + y3);
++                yl[t][4u * j + 0] = y3 - 4.0f * y2;
++                yl[t][4u * j + 1] = y2 - 4.0f * y1;
++                yl[t][4u * j + 2] = y1 - 4.0f * y0;
++                yl[t][4u * j + 3] = y0;
++            }
++        }
++        for (uint t = 0; t < 8u && token0 + t < args.tokens; t++) {
++            sumf[t] += bonsai25_q2_coeff_dot(block, sumy[t], yl[t], il);
++        }
++    }
++    for (uint t = 0; t < 8u && token0 + t < args.tokens; t++) {
++        const float sum = simd_sum(sumf[t]);
++        if (lane == 0) out[(ulong)(token0 + t) * args.rows + row] = sum;
++    }
++}
++
+ struct bonsai25_mtp_stage_args {
+     uint rows;
+     uint width;
