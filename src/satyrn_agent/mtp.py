@@ -132,13 +132,20 @@ def resolve_think_mode(
         return int(think)
     if think == ThinkMode.NONE:
         raise ConfigurationError("reasoning effort requires thinking")
-    if think != ThinkMode.HIGH:
+    compatible = (
+        (ThinkMode.HIGH, ThinkMode.MAX) if effort is ReasoningEffort.XHIGH else (ThinkMode.HIGH, ThinkMode.MEDIUM)
+    )
+    if think not in compatible:
         raise ConfigurationError(f"reasoning effort conflicts with think mode {think}")
     if supports_effort is None:
         raise ConfigurationError("reasoning effort bindings are missing: ds4_engine_has_reasoning_effort")
     if not supports_effort:
         raise ConfigurationError("the loaded model does not support reasoning effort")
-    return int(ThinkMode.HIGH if effort is ReasoningEffort.XHIGH else ThinkMode.MEDIUM)
+    # HIGH is the default argument: MEDIUM effort still selects MEDIUM.  An
+    # explicit matching MAX/MEDIUM remains intact for native normalization.
+    if effort is ReasoningEffort.MEDIUM and think == ThinkMode.HIGH:
+        return int(ThinkMode.MEDIUM)
+    return int(think)
 
 
 def validate_bonsai_sampling(

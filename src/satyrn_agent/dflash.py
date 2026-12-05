@@ -98,7 +98,9 @@ class SpeculativeStep:
     ) -> None:
         self._native = native
         self._maximum = verify_rows - 1 if draft_tokens == 0 else min(draft_tokens, verify_rows - 1)
-        self._metrics = Recorder() if recorder is None else recorder
+        # Subclasses with a different metric type allocate it themselves.  Keep
+        # the default lazy so MTP does not carry an unread DFlash recorder.
+        self._metrics = recorder
 
     def run(self, session: SessionHandle, ctx: DecodeContext) -> None:
         pending: _PendingAnchor | None = None
@@ -183,8 +185,13 @@ class SpeculativeStep:
             discarded=len(block.drafts) - block.accepted_drafts if committing else 0,
         )
 
+    def _recorder(self) -> Recorder:
+        if self._metrics is None:
+            raise EngineError("DFlash metrics recorder is not installed")
+        return self._metrics
+
     def _record(self, offered: int, accepted: int, *, replacement: bool, discarded: int) -> None:
-        self._metrics.committed(offered, accepted, replacement=replacement, discarded=discarded)
+        self._recorder().committed(offered, accepted, replacement=replacement, discarded=discarded)
 
     def _draft(self, session: SessionHandle, anchor: int) -> list[int]:
         return self._native.draft(session.raw, anchor, self._maximum)
@@ -236,6 +243,18 @@ class SpeculativeStep:
 class DFlashStep(SpeculativeStep):
     """The unchanged Qwen DFlash policy over the shared speculative loop."""
 
+    def __init__(
+        self,
+        native: SpeculativeNative,
+        *,
+        draft_tokens: int = 0,
+        verify_rows: int = 8,
+        recorder: Recorder | None = None,
+    ) -> None:
+        super().__init__(native, draft_tokens=draft_tokens, verify_rows=verify_rows, recorder=recorder)
+        if self._metrics is None:
+            self._metrics = Recorder()
+
     @property
     def metrics(self) -> DFlashMetrics:
-        return self._metrics.snapshot()
+        return self._recorder().snapshot()

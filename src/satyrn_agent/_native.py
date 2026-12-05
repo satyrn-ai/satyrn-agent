@@ -12,28 +12,12 @@ if TYPE_CHECKING:
 
 from ds4py.errors import MissingBinding
 
+from .bindings import DFLASH_BINDINGS, MTP_BINDINGS
 from .errors import DFlashError, MTPError
 
 _ERROR_BYTES = 256
-_DFLASH_NAMES = (
-    "ds4_engine_has_dflash",
-    "ds4_engine_verify_rows",
-    "ds4_session_set_verify_mode",
-    "ds4_session_dflash_draft",
-    "ds4_session_verify",
-    "ds4_session_verify_select",
-    "ds4_session_verify_commit",
-)
-_MTP_NAMES = (
-    "ds4_engine_has_builtin_mtp",
-    "ds4_engine_builtin_mtp_verify_rows",
-    "ds4_session_builtin_mtp_configure",
-    "ds4_session_builtin_mtp_draft",
-    "ds4_session_builtin_mtp_verify",
-    "ds4_session_builtin_mtp_verify_select",
-    "ds4_session_builtin_mtp_verify_commit",
-    "ds4_session_builtin_mtp_metrics",
-)
+_DFLASH_NAMES = tuple(binding.name for binding in DFLASH_BINDINGS)
+_MTP_NAMES = tuple(binding.name for binding in MTP_BINDINGS)
 
 
 class BindingSource(Protocol):
@@ -79,7 +63,7 @@ class MTPNative(Protocol):
     def mtp_metrics(self, session_raw: int) -> NativeMTPMetrics: ...
 
 
-class DFlashPolicyNative(DFlashNative, Protocol):
+class DFlashPolicyNative(DFlashNative, MTPNative, Protocol):
     @property
     def verify_mode_available(self) -> bool: ...
 
@@ -93,12 +77,6 @@ class DFlashPolicyNative(DFlashNative, Protocol):
     def has_reasoning_effort(self, engine_raw: int) -> bool | None: ...
     def has_builtin_mtp(self, engine_raw: int) -> bool: ...
     def mtp_verify_rows(self, engine_raw: int) -> int: ...
-    def mtp_configure(self, session_raw: int, mode: int, draft_tokens: int, p_min: float) -> None: ...
-    def mtp_draft(self, session_raw: int, anchor: int, maximum: int) -> list[int]: ...
-    def mtp_verify(self, session_raw: int, anchor: int, drafts: Sequence[int]) -> None: ...
-    def mtp_select(self, session_raw: int, row: int) -> None: ...
-    def mtp_commit(self, session_raw: int, rows: int) -> None: ...
-    def mtp_metrics(self, session_raw: int) -> NativeMTPMetrics: ...
 
 
 class CtypesDFlashNative:
@@ -112,6 +90,58 @@ class CtypesDFlashNative:
         if name not in self._functions:
             self._functions[name] = self._native.bind(name)
         return self._functions[name]
+
+    def _draft_operation(
+        self,
+        operation: str,
+        session_raw: int,
+        anchor: int,
+        maximum: int,
+        error_type: type[DFlashError],
+    ) -> list[int]:
+        output = (C.c_int * max(maximum, 1))()
+        error = C.create_string_buffer(_ERROR_BYTES)
+        count = int(self._bind(operation)(session_raw, anchor, maximum, output, error, len(error)))
+        if count == -1:
+            _raise_native(operation, error, error_type)
+        if not 0 <= count <= maximum:
+            raise error_type(operation, f"invalid draft count {count} for maximum {maximum}")
+        return [int(token) for token in output[:count]]
+
+    def _verify_operation(
+        self,
+        operation: str,
+        session_raw: int,
+        anchor: int,
+        drafts: Sequence[int],
+        error_type: type[DFlashError],
+    ) -> None:
+        values = tuple(drafts)
+        draft_buffer = (C.c_int * max(len(values), 1))(*values)
+        error = C.create_string_buffer(_ERROR_BYTES)
+        status = self._bind(operation)(session_raw, anchor, draft_buffer, len(values), error, len(error))
+        _check_status(operation, status, error, error_type)
+
+    def _select_operation(
+        self,
+        operation: str,
+        session_raw: int,
+        row: int,
+        error_type: type[DFlashError],
+    ) -> None:
+        status = self._bind(operation)(session_raw, row)
+        _check_status(operation, status, error_type=error_type)
+
+    def _commit_operation(
+        self,
+        operation: str,
+        session_raw: int,
+        rows: int,
+        error_type: type[DFlashError],
+    ) -> None:
+        error = C.create_string_buffer(_ERROR_BYTES)
+        status = self._bind(operation)(session_raw, rows, error, len(error))
+        _check_status(operation, status, error, error_type)
 
     @property
     def verify_mode_available(self) -> bool:
@@ -187,49 +217,19 @@ class CtypesDFlashNative:
             error,
             len(error),
         )
-        _check_status("ds4_session_builtin_mtp_configure", status, error)
+        _check_status("ds4_session_builtin_mtp_configure", status, error, MTPError)
 
     def mtp_draft(self, session_raw: int, anchor: int, maximum: int) -> list[int]:
-        output = (C.c_int * max(maximum, 1))()
-        error = C.create_string_buffer(_ERROR_BYTES)
-        count = int(
-            self._bind("ds4_session_builtin_mtp_draft")(
-                session_raw,
-                anchor,
-                maximum,
-                output,
-                error,
-                len(error),
-            )
-        )
-        if count == -1:
-            _raise_native("ds4_session_builtin_mtp_draft", error, MTPError)
-        if not 0 <= count <= maximum:
-            raise MTPError("ds4_session_builtin_mtp_draft", f"invalid draft count {count} for maximum {maximum}")
-        return [int(token) for token in output[:count]]
+        return self._draft_operation("ds4_session_builtin_mtp_draft", session_raw, anchor, maximum, MTPError)
 
     def mtp_verify(self, session_raw: int, anchor: int, drafts: Sequence[int]) -> None:
-        values = tuple(drafts)
-        draft_buffer = (C.c_int * max(len(values), 1))(*values)
-        error = C.create_string_buffer(_ERROR_BYTES)
-        status = self._bind("ds4_session_builtin_mtp_verify")(
-            session_raw,
-            anchor,
-            draft_buffer,
-            len(values),
-            error,
-            len(error),
-        )
-        _check_status("ds4_session_builtin_mtp_verify", status, error)
+        self._verify_operation("ds4_session_builtin_mtp_verify", session_raw, anchor, drafts, MTPError)
 
     def mtp_select(self, session_raw: int, row: int) -> None:
-        status = self._bind("ds4_session_builtin_mtp_verify_select")(session_raw, row)
-        _check_status("ds4_session_builtin_mtp_verify_select", status)
+        self._select_operation("ds4_session_builtin_mtp_verify_select", session_raw, row, MTPError)
 
     def mtp_commit(self, session_raw: int, rows: int) -> None:
-        error = C.create_string_buffer(_ERROR_BYTES)
-        status = self._bind("ds4_session_builtin_mtp_verify_commit")(session_raw, rows, error, len(error))
-        _check_status("ds4_session_builtin_mtp_verify_commit", status, error)
+        self._commit_operation("ds4_session_builtin_mtp_verify_commit", session_raw, rows, MTPError)
 
     def mtp_metrics(self, session_raw: int) -> NativeMTPMetrics:
         committed = C.c_uint64()
@@ -243,7 +243,7 @@ class CtypesDFlashNative:
             C.byref(accepted),
             C.byref(discarded),
         )
-        _check_status("ds4_session_builtin_mtp_metrics", status)
+        _check_status("ds4_session_builtin_mtp_metrics", status, error_type=MTPError)
         return NativeMTPMetrics(
             int(committed.value),
             int(offered.value),
@@ -265,46 +265,16 @@ class CtypesDFlashNative:
         _check_status("ds4_session_set_verify_mode", status)
 
     def draft(self, session_raw: int, anchor: int, maximum: int) -> list[int]:
-        output = (C.c_int * max(maximum, 1))()
-        error = C.create_string_buffer(_ERROR_BYTES)
-        count = int(
-            self._bind("ds4_session_dflash_draft")(
-                session_raw,
-                anchor,
-                maximum,
-                output,
-                error,
-                len(error),
-            )
-        )
-        if count == -1:
-            _raise_native("ds4_session_dflash_draft", error)
-        if not 0 <= count <= maximum:
-            raise DFlashError("ds4_session_dflash_draft", f"invalid draft count {count} for maximum {maximum}")
-        return [int(token) for token in output[:count]]
+        return self._draft_operation("ds4_session_dflash_draft", session_raw, anchor, maximum, DFlashError)
 
     def verify(self, session_raw: int, anchor: int, drafts: Sequence[int]) -> None:
-        values = tuple(drafts)
-        draft_buffer = (C.c_int * max(len(values), 1))(*values)
-        error = C.create_string_buffer(_ERROR_BYTES)
-        status = self._bind("ds4_session_verify")(
-            session_raw,
-            anchor,
-            draft_buffer,
-            len(values),
-            error,
-            len(error),
-        )
-        _check_status("ds4_session_verify", status, error)
+        self._verify_operation("ds4_session_verify", session_raw, anchor, drafts, DFlashError)
 
     def select(self, session_raw: int, row: int) -> None:
-        status = self._bind("ds4_session_verify_select")(session_raw, row)
-        _check_status("ds4_session_verify_select", status)
+        self._select_operation("ds4_session_verify_select", session_raw, row, DFlashError)
 
     def commit(self, session_raw: int, rows: int) -> None:
-        error = C.create_string_buffer(_ERROR_BYTES)
-        status = self._bind("ds4_session_verify_commit")(session_raw, rows, error, len(error))
-        _check_status("ds4_session_verify_commit", status, error)
+        self._commit_operation("ds4_session_verify_commit", session_raw, rows, DFlashError)
 
     def sampling_defaults(self, engine_raw: int) -> NativeSampling | None:
         try:
@@ -338,8 +308,13 @@ def _raise_native(
     raise error_type(operation, _message(error))
 
 
-def _check_status(operation: str, status: int, error: C.Array[C.c_char] | None = None) -> None:
+def _check_status(
+    operation: str,
+    status: int,
+    error: C.Array[C.c_char] | None = None,
+    error_type: type[DFlashError] = DFlashError,
+) -> None:
     if status == 0:
         return
     message = _message(error) if error is not None else f"native status {status}"
-    raise DFlashError(operation, message)
+    raise error_type(operation, message)
