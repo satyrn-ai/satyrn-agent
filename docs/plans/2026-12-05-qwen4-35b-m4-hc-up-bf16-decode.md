@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** Reduce ordinary decode time with an exact BF16 HC up/gate-mix kernel using a 1 KiB threadgroup activation cache and depth-8 register prefetch, promoting the measured NSG on M4 Max only after bitwise and ABBA gates pass.
+**Goal:** Reduce ordinary decode time with an exact BF16 HC up/gate-mix kernel using a 2 KiB threadgroup x/sigmoid cache and depth-8 register prefetch, promoting the measured NSG on M4 Max only after bitwise and ABBA gates pass.
 
 **Architecture:** Add one candidate kernel behind a shape-aware opt-in predicate and `!pair`. The existing generic/pair dispatch remains the rollback path. T=1/3 and non-pair T=2 use the candidate layout; the existing pair kernel is never replaced or edited.
 
@@ -28,7 +28,7 @@
 - Activation cache: identical `qwen4_silu(lo/hc)` expression, fp32 storage, and broadcast reads.
 - Barrier ordering: fill before the token/d guard, then barrier, then guard/return.
 - Arithmetic: ascending r, one accumulator, xor 1/2/4/8/16, and final `/hc` unchanged.
-- Host/threadgroup memory: 256 floats and the selected NSG/grid are always supplied.
+- Host/threadgroup memory: 256 float2 entries (2 KiB) and the selected NSG/grid are always supplied.
 - Benchmark claims: fresh current llama.cpp results, not the older slower baseline.
 
 ---
@@ -86,7 +86,7 @@ Scratch subject: `qwen4: add BF16 HC up prefetch kernel`, with required trailers
 
 - [ ] **Step 1: Screen NSG variants**
 
-Capture ten decode steps for generic and NSG=4/8/16 at 2048. Add `kernel_qwen4_hc_gate_mix_bf16_pf` to the existing positional stage map with the same HC-mix stages as the generic kernel, preserving unknown rejection. Compare per-token candidate encoder time and record all values/medians in `variant-summary.json`.
+Capture ten decode steps for generic and NSG=4/8/16 at 2048. The candidate name is covered by the existing generic substring, so the stage map needs no change; preserve unknown rejection. Compare per-token candidate encoder time and record all values/medians in `variant-summary.json`.
 
 - [ ] **Step 2: Verify full-model logits**
 

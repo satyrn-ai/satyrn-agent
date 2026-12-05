@@ -1,7 +1,7 @@
 From 40448344afa2928bb9438a5a45bb73b770463c5e Mon Sep 17 00:00:00 2001
 From: Koudai Aono <koxudaxi@gmail.com>
 Date: Sat, 5 Dec 2026 08:48:54 +0900
-Subject: [PATCH 39/47] qwen4: keep CUDA combine norm F16 only
+Subject: [PATCH 39/48] qwen4: keep CUDA combine norm F16 only
 
 Remove references to Metal-private device and BF16 predicate symbols from the CUDA combine-norm admission helper. Preserve historical CUDA F16 dispatch and reject BF16 as before.
 
