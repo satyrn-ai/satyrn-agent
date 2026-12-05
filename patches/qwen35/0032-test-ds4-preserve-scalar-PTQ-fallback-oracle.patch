@@ -1,0 +1,89 @@
+From 39c211ae83f56548f5fc35b2acc2d3264d7c3d30 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Roch=C3=A9=20Compaan?= <roche@upfrontsoftware.co.za>
+Date: Sun, 6 Dec 2026 00:28:29 +0200
+Subject: [PATCH 32/32] test(ds4): preserve scalar PTQ fallback oracle
+
+---
+ tests/test_bonsai25_cuda.c | 41 ++++++++++++++++++++++++++++++--------
+ 1 file changed, 33 insertions(+), 8 deletions(-)
+
+diff --git a/tests/test_bonsai25_cuda.c b/tests/test_bonsai25_cuda.c
+index c96ecb28..864720f0 100644
+--- a/tests/test_bonsai25_cuda.c
++++ b/tests/test_bonsai25_cuda.c
+@@ -56,6 +56,20 @@ static void fill_q8_1_exact(float *x, uint64_t n) {
+     }
+ }
+ 
++static bool ptq1_0_q8_oracle_enabled(void) {
++    const char *mmq = getenv("DS4_CUDA_MMQ");
++    return !mmq || mmq[0] != '0';
++}
++
++static bool ptq1_0_product_ref_f32(const unsigned char *packed, const float *x,
++                                   double *out, uint32_t rows, uint32_t cols) {
++    double *xd = q35_alloc((uint64_t)cols * sizeof(double));
++    for (uint32_t j = 0; j < cols; j++) xd[j] = x[j];
++    const bool ok = bonsai25_ptq1_0_product_ref(packed, xd, out, rows, cols);
++    free(xd);
++    return ok;
++}
++
+ static void fill_signs(uint8_t *s, uint64_t n) {
+     for (uint64_t i = 0; i < n; i++) s[i] = (uint8_t)(q35_random() & 1u);
+ }
+@@ -627,6 +641,9 @@ static void check_ptq1_0_rows(uint32_t tokens, uint32_t cols, uint32_t out_rows)
+             ok = bonsai25_ptq1_0_product_ref(packed, scalar_x, ref + (uint64_t)t * out_rows,
+                                              out_rows, cols);
+             free(scalar_x);
++        } else if (!ptq1_0_q8_oracle_enabled()) {
++            ok = ptq1_0_product_ref_f32(packed, x + (uint64_t)t * cols,
++                                        ref + (uint64_t)t * out_rows, out_rows, cols);
+         } else if (tokens > 8u) {
+             ok = bonsai25_ptq1_0_q8_mmq_product_ref(packed, x + (uint64_t)t * cols,
+                                                     ref + (uint64_t)t * out_rows, out_rows, cols);
+@@ -695,9 +712,12 @@ static void check_ptq1_0_positions(void) {
+     q35_require(ds4_gpu_tensor_read(go, 0, got, (uint64_t)tokens * rows * sizeof(float)) != 0,
+                 "read PTQ1_0 position rows");
+     for (uint32_t t = 0; t < tokens; t++) {
+-        q35_require(bonsai25_ptq1_0_q8_mmq_product_ref(packed, x + (uint64_t)t * cols,
+-                                                       ref + (uint64_t)t * rows, rows, cols),
+-                    "PTQ1_0 position reference");
++        const bool ok = ptq1_0_q8_oracle_enabled() ?
++            bonsai25_ptq1_0_q8_mmq_product_ref(packed, x + (uint64_t)t * cols,
++                                               ref + (uint64_t)t * rows, rows, cols) :
++            ptq1_0_product_ref_f32(packed, x + (uint64_t)t * cols,
++                                   ref + (uint64_t)t * rows, rows, cols);
++        q35_require(ok, "PTQ1_0 position reference");
+     }
+     for (uint32_t t = 0; t < tokens; t++) {
+         for (uint32_t r = 0; r < rows; r++) {
+@@ -771,8 +791,10 @@ static void check_ptq1_0_levels(void) {
+     q35_require(go && ds4_gpu_bonsai25_ptq1_0_mm_tensor(go, gx, arena.base, arena.size, off, 1, cols, rows),
+                 "PTQ1_0 level dispatch");
+     q35_require(ds4_gpu_tensor_read(go, 0, got, rows * sizeof(float)) != 0, "read PTQ1_0 levels");
+-    q35_require(bonsai25_ptq1_0_q8_product_ref(packed, x, ref, rows, cols),
+-                "the PTQ1_0 Q8 level reference accepts the rows");
++    const bool ref_ok = ptq1_0_q8_oracle_enabled() ?
++        bonsai25_ptq1_0_q8_product_ref(packed, x, ref, rows, cols) :
++        ptq1_0_product_ref_f32(packed, x, ref, rows, cols);
++    q35_require(ref_ok, "the PTQ1_0 level reference accepts the rows");
+     q35_check_tensor("the PTQ1_0 levels match the reference", go, ref, rows, 1e-5);
+     (void)got;
+     if (fabs((double)got[1] + (double)got[2]) > 1e-4) {
+@@ -949,9 +971,12 @@ static void check_ptq1_0_graph_rows(uint32_t tokens, uint32_t cols, uint32_t out
+         memcpy(row_ref, x_ref + (uint64_t)t * cols, (uint64_t)cols * sizeof(double));
+         bonsai25_transform_row_ref(row_ref, cols, signs, inverse != 0);
+         for (uint32_t j = 0; j < cols; j++) row_q8[j] = (float)row_ref[j];
+-        q35_require(bonsai25_ptq1_0_q8_product_ref(packed, row_q8,
+-                                                   ref + (uint64_t)t * out_rows, out_rows, cols),
+-                    "the PTQ1_0 graph Q8 reference accepts the rows");
++        const bool ok = ptq1_0_q8_oracle_enabled() ?
++            bonsai25_ptq1_0_q8_product_ref(packed, row_q8,
++                                           ref + (uint64_t)t * out_rows, out_rows, cols) :
++            bonsai25_ptq1_0_product_ref(packed, row_ref,
++                                        ref + (uint64_t)t * out_rows, out_rows, cols);
++        q35_require(ok, "the PTQ1_0 graph reference accepts the rows");
+     }
+     double scale = 1.0;
+     const double worst = max_abs_diff_f32(got, ref, (uint64_t)tokens * out_rows, &scale);
