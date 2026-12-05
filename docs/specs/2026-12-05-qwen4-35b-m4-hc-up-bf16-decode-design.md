@@ -19,9 +19,15 @@ only 256 distinct values exist: an 8192-fold redundancy. The activation chain
 also sits between weight loads and accumulation, limiting memory-level
 parallelism.
 
+The generic single-row loop does not simply round a cached `silu(x)` value:
+its compiler order is `x = l/hc`, `sig = sigmoid(x)`, then a non-FMA
+`(x * weight) * sig` accumulation. Caching only `silu(x)` would make that
+rounding unrepresentable. The cache therefore stores both x and sigmoid(x).
+
 DeepSeek advised one additive variant combining:
 
-- a 256-float (1 KiB) threadgroup activation cache;
+- a 256-element `float2` (2 KiB) threadgroup cache containing each input x
+  and sigmoid(x), preserving the generic single-row rounding;
 - depth-8 register prefetch of BF16 weights and cached activations;
 - NSG values 4, 8, and 16, selected by measurement;
 - the existing lane order and xor reduction tree;
@@ -35,8 +41,11 @@ weight stream per dispatch is irreducible.
 - Add an opt-in BF16 gate-mix kernel using the activation cache and PF8.
 - Preserve identical activation expressions, lane mapping, accumulation order,
   xor reductions, sigmoid calls, and final `/hc` operation.
-- Cover ordinary decode and the non-pair T=1/2/3 path only. T>3 and the
-  existing `kernel_qwen4_hc_gate_mix_pair` path remain unchanged.
+- Cover T=1/2/3 only, with `!pair` required for candidate selection. T>3
+  remains unchanged. At T=2, the candidate never replaces the pair kernel. A
+  T=2 candidate test uses `DS4_QWEN4_NO_HC_PAIR=1` to compare against the
+  existing single-row kernel; the pair kernel and its host configuration remain
+  unchanged.
 - Measure NSG=4/8/16, then compare the selected variant with the generic path
   in seven interleaved ABBA pairs at 2048 and 8192.
 - Promote the default only on M4 Max after bitwise logits and performance gates.
@@ -57,7 +66,7 @@ weight stream per dispatch is irreducible.
    existing pair kernel's activation-cache pattern and the F16 prefetch pattern
    while leaving all shared helpers unchanged.
 2. Separate per-token pre-activation dispatch. Rejected because it adds 81
-   dispatches/token for work the 1 KiB cache already removes.
+   dispatches/token for work the 2 KiB cache already removes.
 3. Threadgroup weight staging. Deferred indefinitely as a high-risk rewrite
    with padding/bank-conflict and numerical complexity; not needed for the
    first experiment.
@@ -80,21 +89,26 @@ explicit 0/1 remains device-independent.
 
 The kernel performs, per token and threadgroup:
 
-1. Fill `threadgroup float activated[256]` with
-   `qwen4_silu(lo[token*256+r] / (float)hc)` for r in `[0,256)` using all
-   threadgroup threads.
+1. Fill `threadgroup float2 activated[256]` with
+   `x = lo[token*256+r] / (float)hc` and `sig = qwen4_sigmoid(x)` for r in
+   `[0,256)` using all threadgroup threads. The grid has exactly n_tokens
+   rows, so the token guard remains after this fill/barrier without an
+   out-of-bounds read; it must not move before the fill.
 2. Execute `threadgroup_barrier(mem_flags::mem_threadgroup)`.
 3. Only after the barrier, return for out-of-range token/d.
 4. Preserve `s = tiisg/8`, `lane = tiisg%8`, and ascending `r = lane + 8*i`.
 5. For each full eight-term round, load eight BF16 weights and eight cached
-   activations into registers, then replay `acc += wv[i] * av[i]` in ascending
-   order with the generic default contraction. If generic-bitwise tests expose
-   a contraction difference, isolate it before proceeding; no variant ships
-   without exact output.
+   `(x, sigmoid(x))` pairs into registers, then compute `t = x*wv[i]`,
+   `u = t*sig`, and `acc = acc + u` in ascending order with
+   `#pragma clang fp reassociate(off) contract(off)` around the replay. This
+   matches the generic single-row's documented non-FMA order; a cached
+   post-silu value is explicitly forbidden.
 6. Preserve xor 1/2/4 on `acc`, sigmoid times `xn`, xor 8/16, and the final
    `/ (float)hc`.
 
-Pass `n_rank * sizeof(float)` as threadgroup memory for this non-pair candidate.
+Use a dynamic `threadgroup float2 *activated [[threadgroup(0)]]`, not a
+static array. Pass `n_rank * sizeof(float2)` (2 KiB) as threadgroup memory for
+this non-pair candidate.
 The host retains the existing generic dispatch whenever the candidate is not
 selected. The new helper does not modify `qwen4_silu`, `qwen4_sigmoid`, or the
 existing F16/pair kernels.
@@ -103,9 +117,10 @@ existing F16/pair kernels.
 
 Add an Apple-gated BF16 candidate test beside `test_hc_mix_prefetch`. Reuse the
 existing fp64 HC oracle and generic-bitwise pattern. Exercise stock 2048/256,
-T=1/2/3, NSG=4/8/16, output reset, guards, and enable/device assertions. Reject
-T=4, other widths/types, and pair dispatch. Save arena/RNG state and free all
-shadow buffers.
+T=1/3 and T=2 with `DS4_QWEN4_NO_HC_PAIR=1`, NSG=4/8/16, output reset, guards,
+and enable/device assertions. Reject T=4 and other widths/types. The pair
+dispatch is not selected by the candidate and needs no pair-vs-single bitwise
+assertion. Save arena/RNG state and free all shadow buffers.
 
 The test initially fails because the predicate does not exist, then passes the
 independent and generic-bitwise checks at every variant. Capture fixed
