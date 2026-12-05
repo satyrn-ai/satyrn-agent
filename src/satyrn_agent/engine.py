@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Self, cast
+from typing import TYPE_CHECKING, Self
 
 import ds4py
 from ds4py import EngineError, ThinkMode
@@ -148,7 +148,9 @@ class SatyrnEngine:
         """Read the optional native MTP counters separately from host metrics."""
         if self._closed or not isinstance(self.decode_step, MTPStep):
             return None
-        session = cast("Session", self._session)
+        session = self._session
+        if session is None:
+            raise EngineError("native MTP metrics require an initialized session")
         return session.on_worker(lambda handles: self._native.mtp_metrics(handles.session)).result()
 
     def close(self) -> None:

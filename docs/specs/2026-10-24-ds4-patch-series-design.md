@@ -128,10 +128,26 @@ the final RTX 3090 run also passed all five qwen35 native suites and the full
 serial Qwen behavioral prompt set against the approved target identity. Metal
 and Qwen DFlash acceptance remain outside this CUDA adoption.
 
-`ds4-check --model qwen35` applies all twenty-six patches onto a pristine
-clone of the pin. The reconstruction is byte-identical to the editable tree for
-every touched file, `0025` and `0026` included; only the `[PATCH n/26]`
-subject denominator differs from the twenty-five-patch export.
+At the CUDA adoption point, `ds4-check --model qwen35` applied all twenty-six
+patches onto a pristine clone of the pin. The reconstruction was byte-identical
+to the editable tree for every touched file, `0025` and `0026` included. The
+series has since grown to 30 patches; see §2.3.
+
+### 2.3 Bonsai 2.5 on Metal
+
+`patches/qwen35/0027`-`0030` add the Q2_0 graph, PQ2_0 products, built-in
+MTP and their folded review fixes on Metal. They are **adopted for the recorded Metal gates** on the Apple M6
+in the validation report: both SDK 15 and SDK 26 reconstruct and run, the exact
+PQ2_0 artifact passes MTP-off/on parity, two-row and wider verification, and the
+Satyrn live matrix passes. PTQ1_0 on Metal is explicitly refused.
+
+This adoption does not complete the full-support gate. The pinned Qwen Metal
+live regression is assigned to the Mac Studio and remains pending, so the
+Bonsai design status must not become `Implemented` yet. Patch `0030` combines
+the native contract correction and the accepted-draft cache-position fix; it
+carries the standard trailers. The generated series now contains 30 qwen35
+patches; export refreshes generated `From` and
+`[PATCH n/N]` headers without hand-editing or renumbering earlier work.
 
 ## 3. Goals, non-goals, anti-goals
 

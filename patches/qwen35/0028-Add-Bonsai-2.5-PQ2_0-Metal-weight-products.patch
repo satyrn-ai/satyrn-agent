@@ -1,0 +1,362 @@
+From 7bc2577c48de090d3259d6ab46f1a093edc774a8 Mon Sep 17 00:00:00 2001
+From: koudai <koudai@Mac-mini-M6.local>
+Date: Sat, 5 Dec 2026 06:34:11 +0900
+Subject: [PATCH 28/30] Add Bonsai 2.5 PQ2_0 Metal weight products
+
+Implement group-128 PQ2_0 decoding for latent rows and all Metal prompt/decode product widths through the shared two-bit kernel. Preserve the existing Q2_0 dispatch and independent host oracle coverage. Recorded PQ2_0 bytes, zero/sign levels, K=5120/17408, rows through 33 and pre-launch refusal cases are covered.
+
+The live harness now consumes the frozen zero token-mismatch tolerance for both default packings. The pinned PQ2_0 artifact passes all five Metal prompts with MTP off, while PTQ1_0 is refused explicitly on Metal.
+
+PQ2_0 format reference: PrismML-Eng/llama.cpp 41c86f7d6d0ab27c5d0529958d7ee7aa3091309f.
+
+Upstream: not offered, fork only
+Retire-when: upstream supports Bonsai 2.5 PQ2_0 on Metal
+Carried-commits: none (authored here)
+---
+ ds4.c                       |  23 +++++++-
+ ds4_gpu.h                   |   7 +++
+ ds4_metal.m                 |  22 ++++++--
+ metal/bonsai25.metal        |  10 ++--
+ tests/test_bonsai25_live.c  |  27 +++++-----
+ tests/test_bonsai25_metal.c | 101 +++++++++++++++++++++++++++++++++++-
+ 6 files changed, 164 insertions(+), 26 deletions(-)
+
+diff --git a/ds4.c b/ds4.c
+index fa053766..1d79dfce 100644
+--- a/ds4.c
++++ b/ds4.c
+@@ -60230,7 +60230,9 @@ static bool qwen35_graph_dense_ok(const ds4_tensor *t) {
+     return qwen4_graph_dense_ok(t) ||
+            (t && (t->type == DS4_TENSOR_Q4_K || t->type == DS4_TENSOR_Q6_K) && (t->dim[0] % 256u) == 0) ||
+            (t && t->type == DS4_TENSOR_Q2_0 && ds4_model_is_bonsai25() &&
+-            (t->dim[0] % BONSAI25_Q2_0_BLOCK_ELEMS) == 0)
++            (t->dim[0] % BONSAI25_Q2_0_BLOCK_ELEMS) == 0) ||
++           (t && t->type == DS4_TENSOR_PQ2_0 && ds4_model_is_bonsai25() &&
++            (t->dim[0] % BONSAI25_PQ2_0_BLOCK_ELEMS) == 0)
+ #if !defined(__APPLE__)
+            /* The ternary product packing is CUDA-only; a Metal build refuses
+             * it here with the packing/backend hint instead of a bare type. */
+@@ -61051,6 +61053,11 @@ static bool qwen4_gemv_rows(ds4_gpu_tensor *out, const ds4_model *m, const ds4_t
+              ds4_gpu_bonsai25_q2_0_mm_tensor(out, x, m->map, m->size, w->abs_offset,
+                                             n_tok, (uint32_t)in_dim, (uint32_t)out_dim);
+         break;
++    case DS4_TENSOR_PQ2_0:
++        rc = in_dim <= UINT32_MAX && out_dim <= UINT32_MAX &&
++             ds4_gpu_bonsai25_pq2_0_mm_tensor(out, x, m->map, m->size, w->abs_offset,
++                                             n_tok, (uint32_t)in_dim, (uint32_t)out_dim);
++        break;
+     case DS4_TENSOR_Q8_0: rc = ds4_gpu_qwen4_matmul_q8_0_tensor(out, m->map, m->size, w->abs_offset, in_dim, out_dim, x, n_tok); break;
+     case DS4_TENSOR_F16:  rc = ds4_gpu_matmul_f16_tensor(out, m->map, m->size, w->abs_offset, in_dim, out_dim, x, n_tok); break;
+     case DS4_TENSOR_F32:  rc = ds4_gpu_matmul_f32_tensor(out, m->map, m->size, w->abs_offset, in_dim, out_dim, x, n_tok); break;
+@@ -71220,6 +71227,20 @@ static void qwen4_ref_row(const ds4_model *m, const ds4_tensor *t, uint64_t row,
+         }
+         break;
+     }
++    case DS4_TENSOR_PQ2_0: {
++        const uint64_t blocks = n / 128u;
++        const uint8_t *p = (const uint8_t *)tensor_data(m, t) + row * blocks * 34u;
++        for (uint64_t b = 0; b < blocks; b++, p += 34u) {
++            uint16_t dh;
++            memcpy(&dh, p, sizeof(dh));
++            const float d = f16_to_f32(dh);
++            for (uint32_t j = 0; j < 128u; j++) {
++                const uint32_t q = ((uint32_t)p[2u + j / 4u] >> (2u * (j % 4u))) & 3u;
++                out[b * 128u + j] = ((float)q - 1.0f) * d;
++            }
++        }
++        break;
++    }
+     case DS4_TENSOR_PTQ1_0: {
+         /* 24 bytes of five base-3 trits, 2 bytes of four, then the fp16
+          * scale.  X = floor(byte*243/256) recovers the packed base-3 word
+diff --git a/ds4_gpu.h b/ds4_gpu.h
+index ab43e10e..3a2061d5 100644
+--- a/ds4_gpu.h
++++ b/ds4_gpu.h
+@@ -3857,6 +3857,13 @@ int ds4_gpu_bonsai25_q2_0_mm_tensor(
+         const void *model_map, uint64_t model_size, uint64_t weight_offset,
+         uint32_t n_tokens, uint32_t in_dim, uint32_t out_rows);
+ 
++/* The Prism group-128 PQ2_0 packing: 34 bytes per block, with the same
++ * four 2-bit levels and fp16 scale as Q2_0.  Refusals return 0 before launch. */
++int ds4_gpu_bonsai25_pq2_0_mm_tensor(
++        ds4_gpu_tensor *out, const ds4_gpu_tensor *x,
++        const void *model_map, uint64_t model_size, uint64_t weight_offset,
++        uint32_t n_tokens, uint32_t in_dim, uint32_t out_rows);
++
+ /* Bonsai 2.5 PTQ1_0 projection over the group-128 ternary rows at
+  * weight_offset: out[t][row] = sum_k w[row][k] * x[t][k], where a block
+  * stores an fp16 magnitude, five base-3 trits per byte in 24 bytes and four
+diff --git a/ds4_metal.m b/ds4_metal.m
+index 31bc438e..77580e28 100644
+--- a/ds4_metal.m
++++ b/ds4_metal.m
+@@ -51453,15 +51453,16 @@ int ds4_gpu_bonsai25_transform_rows_tensor(ds4_gpu_tensor *out, const ds4_gpu_te
+                                      block * (uint32_t)sizeof(float));
+ }
+ 
+-int ds4_gpu_bonsai25_q2_0_mm_tensor(ds4_gpu_tensor *out, const ds4_gpu_tensor *x,
+-        const void *map, uint64_t size, uint64_t off, uint32_t T, uint32_t K, uint32_t M) {
+-    if (!out || !x || !map || !T || !K || !M || (K % 64u) != 0u) return 0;
++static int ds4_gpu_bonsai25_q2x_0_mm_tensor(ds4_gpu_tensor *out, const ds4_gpu_tensor *x,
++        const void *map, uint64_t size, uint64_t off, uint32_t T, uint32_t K, uint32_t M,
++        uint32_t block_elems, uint32_t block_bytes) {
++    if (!out || !x || !map || !T || !K || !M || !block_elems || (K % block_elems) != 0u) return 0;
+     const uint64_t x_floats = (uint64_t)T * K, out_floats = (uint64_t)T * M;
+     if (x_floats / K != T || out_floats / M != T ||
+         x_floats > UINT64_MAX / sizeof(float) || out_floats > UINT64_MAX / sizeof(float)) {
+         return 0;
+     }
+-    const uint64_t row_bytes = (uint64_t)(K / 64u) * 18u;
++    const uint64_t row_bytes = (uint64_t)(K / block_elems) * block_bytes;
+     const uint64_t weight_bytes = row_bytes * M;
+     if (row_bytes == 0 || weight_bytes / row_bytes != M || off > size || weight_bytes > size - off) return 0;
+     if (ds4_gpu_tensor_bytes(x) < x_floats * sizeof(float) ||
+@@ -51471,7 +51472,8 @@ int ds4_gpu_bonsai25_q2_0_mm_tensor(ds4_gpu_tensor *out, const ds4_gpu_tensor *x
+     struct {
+         uint32_t tokens, cols, rows, pad;
+         uint64_t row_bytes;
+-    } args = { T, K, M, 0u, row_bytes };
++        uint32_t block_elems, block_bytes;
++    } args = { T, K, M, 0u, row_bytes, block_elems, block_bytes };
+     qwen4_bind b[3];
+     if (!qwen4_bind_tensor(&b[0], out, out_floats * sizeof(float), "Bonsai Q2_0 output") ||
+         !qwen4_bind_tensor(&b[1], x, x_floats * sizeof(float), "Bonsai Q2_0 input") ||
+@@ -51484,6 +51486,16 @@ int ds4_gpu_bonsai25_q2_0_mm_tensor(ds4_gpu_tensor *out, const ds4_gpu_tensor *x
+                                      MTLSizeMake((uint32_t)groups, 1, 1), MTLSizeMake(128, 1, 1), 0u);
+ }
+ 
++int ds4_gpu_bonsai25_q2_0_mm_tensor(ds4_gpu_tensor *out, const ds4_gpu_tensor *x,
++        const void *map, uint64_t size, uint64_t off, uint32_t T, uint32_t K, uint32_t M) {
++    return ds4_gpu_bonsai25_q2x_0_mm_tensor(out, x, map, size, off, T, K, M, 64u, 18u);
++}
++
++int ds4_gpu_bonsai25_pq2_0_mm_tensor(ds4_gpu_tensor *out, const ds4_gpu_tensor *x,
++        const void *map, uint64_t size, uint64_t off, uint32_t T, uint32_t K, uint32_t M) {
++    return ds4_gpu_bonsai25_q2x_0_mm_tensor(out, x, map, size, off, T, K, M, 128u, 34u);
++}
++
+ int ds4_gpu_bonsai25_mtp_stage_tensor(
+         ds4_gpu_tensor *cat, const ds4_gpu_tensor *e, const ds4_gpu_tensor *h,
+         const void *model_map, uint64_t model_size, uint64_t enorm_offset, uint64_t hnorm_offset,
+diff --git a/metal/bonsai25.metal b/metal/bonsai25.metal
+index 02b4a5cd..b7b5efbf 100644
+--- a/metal/bonsai25.metal
++++ b/metal/bonsai25.metal
+@@ -20,6 +20,8 @@ struct bonsai25_q2_0_args {
+     uint rows;
+     uint pad;
+     ulong row_bytes;
++    uint block_cols;
++    uint block_bytes;
+ };
+ 
+ kernel void kernel_bonsai25_transform(
+@@ -100,14 +102,14 @@ kernel void kernel_bonsai25_q2_0(
+     const uint halves = args.cols / 32u;
+     float acc[8] = { 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f };
+     for (uint h = lane; h < halves; h += 32u) {
+-        device const uchar * block = weight_row + (h >> 1) * 18u;
++        const uint k0 = h * 32u;
++        device const uchar * block = weight_row + (k0 / args.block_cols) * args.block_bytes;
+         const float d = bonsai25_q2_scale(block);
+-        const uint half_offset = (h & 1u) * 32u;
+         for (uint u = 0; u < 32u; u++) {
+-            const uint j = half_offset + u;
++            const uint k = k0 + u;
++            const uint j = k % args.block_cols;
+             const uint q = (block[2u + (j >> 2)] >> (2u * (j & 3u))) & 3u;
+             const float value = ((float)q - 1.0f) * d;
+-            const uint k = h * 32u + u;
+             for (uint t = 0; t < 8u && token0 + t < args.tokens; t++) {
+                 acc[t] += value * x[(ulong)(token0 + t) * args.cols + k];
+             }
+diff --git a/tests/test_bonsai25_live.c b/tests/test_bonsai25_live.c
+index 9785b97a..5567fa81 100644
+--- a/tests/test_bonsai25_live.c
++++ b/tests/test_bonsai25_live.c
+@@ -439,10 +439,9 @@ static const live_packing *packing_for_sha(const js_value *models, const char *s
+     static const live_packing packings[] = {
+         {"q2_0", "q2_0", "stock_vs_prism_q2_0", -1},
+         {"PTQ1_0", "cuda", "q2_0_vs_default_packing", 0},
+-        /* No Metal baseline run is recorded, so a PQ2_0 run stops at the
+-         * missing reference before tokens matter; do not assert a token
+-         * tolerance the contract explicitly leaves open. */
+-        {"PQ2_0", "metal", "q2_0_vs_default_packing", -1},
++        /* Metal PQ2_0 now has five token-id reference captures and a frozen
++         * zero-mismatch tolerance, just like the recorded PTQ1_0 result. */
++        {"PQ2_0", "metal", "q2_0_vs_default_packing", 0},
+     };
+     static const char *const keys[] = {"q2_0", "cuda", "metal"};
+     const live_packing *found = NULL;
+@@ -501,11 +500,12 @@ static bool tolerance_for(const js_value *ref, const live_packing *packing,
+     }
+     const js_value *tv = js_get(tols, "max_token_mismatches");
+     if (packing->max_token_mismatches >= 0) {
+-        /* PTQ1_0's token tolerance is unfrozen: the contract records null and
+-         * the harness's stricter zero is not an override for an arbitrary
+-         * present value. Reject missing and every non-null field. */
+-        if (!tv || tv->type != JS_NULL) {
+-            *why = "the PTQ1_0 max_token_mismatches tolerance is unfrozen and must be null";
++        /* Both default packings now require exact token equality.  Accept only
++         * the frozen numeric value, never a missing/null or relaxed field. */
++        double limit = 0.0;
++        if (!tv || !tolerance_number(tv, &limit) || limit > (double)INT_MAX ||
++            floor(limit) != limit || (int)limit != packing->max_token_mismatches) {
++            *why = "the default packing must keep its frozen zero max_token_mismatches tolerance";
+             return false;
+         }
+         out->max_tokens = packing->max_token_mismatches;
+@@ -534,7 +534,7 @@ static const char contract_json[] =
+     "\"stock_vs_prism_q2_0\":{\"max_abs_logprob_delta\":0.097,"
+     "\"max_rel_logprob_delta\":0.053,\"max_token_mismatches\":1},"
+     "\"q2_0_vs_default_packing\":{\"max_abs_logprob_delta\":0.12,"
+-    "\"max_rel_logprob_delta\":0.066,\"max_token_mismatches\":null}}}";
++    "\"max_rel_logprob_delta\":0.066,\"max_token_mismatches\":0}}}";
+ 
+ static js_value *contract_doc(void) {
+     js_value *root = js_parse_buf(contract_json, sizeof(contract_json) - 1u);
+@@ -645,7 +645,7 @@ static int contract_self_test(void) {
+     js_value *root = contract_doc();
+     failures += expect_tolerance(root, "aaa", "q2_0", 0.097, 0.053, 1);
+     failures += expect_tolerance(root, "bbb", "PTQ1_0", 0.12, 0.066, 0);
+-    failures += expect_tolerance(root, "ccc", "PQ2_0", 0.12, 0.066, 1);
++    failures += expect_tolerance(root, "ccc", "PQ2_0", 0.12, 0.066, 0);
+     js_free(root);
+ 
+     root = contract_doc();
+@@ -705,9 +705,8 @@ static int contract_self_test(void) {
+     failures += expect_contract_failure(root, "aaa");
+     js_free(root);
+ 
+-    /* PTQ1_0's token tolerance is unfrozen. Its recorded field is null and
+-     * every non-null value must be rejected before the engine opens, even a
+-     * syntactically valid integer, rather than silently overridden by zero. */
++    /* Both default packings reject negative, fractional, non-finite, relaxed
++     * or overflowing token limits before the engine opens. */
+     root = contract_doc();
+     set_number(tolerance_obj(root, "q2_0_vs_default_packing"), "max_token_mismatches", -1);
+     failures += expect_contract_failure(root, "bbb");
+diff --git a/tests/test_bonsai25_metal.c b/tests/test_bonsai25_metal.c
+index 67bce8b4..8c48a7a7 100644
+--- a/tests/test_bonsai25_metal.c
++++ b/tests/test_bonsai25_metal.c
+@@ -223,8 +223,7 @@ static void check_q2_graph(uint32_t tokens, int fault) {
+     uint8_t *signs = allocate(cols);
+     uint8_t *oracle_signs = allocate(cols);
+     if (!q2_weight_map) {
+-        const uint64_t page = (uint64_t)getpagesize();
+-        q2_weight_map_bytes = (packed_bytes + page - 1u) & ~(page - 1u);
++        q2_weight_map_bytes = 256u * 1024u;
+         q2_weight_map = mmap(NULL, q2_weight_map_bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+         require(q2_weight_map != MAP_FAILED, "Q2_0 mapped weights");
+         require(ds4_gpu_set_model_map_range(q2_weight_map, q2_weight_map_bytes, 0,
+@@ -296,10 +295,108 @@ static void check_q2_products(void) {
+     check_q2_graph(2, 2);
+ }
+ 
++static void pack_pq2(uint8_t *packed, uint32_t rows, uint32_t cols, int recorded) {
++    static const uint8_t recorded_row[34] = {
++        0x74,0x24,0x00,0x54,0x89,0xa9,0x88,0x65,0x22,0x8a,0x88,0x84,0x41,0x41,0x01,0x89,
++        0x16,0x85,0x96,0xa5,0xa6,0x41,0x22,0xaa,0x98,0xa4,0x56,0x40,0x19,0x2a,0x92,0x96,
++        0x54,0x61,
++    };
++    const uint32_t blocks = cols / 128u;
++    memset(q2_weight_map, 0, (uint64_t)rows * blocks * 34u);
++    for (uint32_t r = 0; r < rows; r++) {
++        for (uint32_t b = 0; b < blocks; b++) {
++            uint8_t *block = packed + ((uint64_t)r * blocks + b) * 34u;
++            const float scale = r == 1 ? 0.0f : 0.03125f * (float)(1u + (r + b) % 5u);
++            const uint16_t bits = half_bits(scale);
++            memcpy(block, &bits, sizeof(bits));
++            for (uint32_t j = 0; j < 128u; j++) {
++                const uint8_t q = (uint8_t)((j + r * 3u + b * 5u) & 3u);
++                block[2u + j / 4u] |= (uint8_t)(q << (2u * (j % 4u)));
++            }
++        }
++    }
++    if (recorded) memcpy(packed, recorded_row, sizeof(recorded_row));
++}
++
++static void check_pq2_product(uint32_t tokens, uint32_t cols, int recorded) {
++    const uint32_t rows = 4;
++    const uint64_t row_bytes = (uint64_t)(cols / 128u) * 34u;
++    const uint64_t packed_bytes = row_bytes * rows;
++    require(q2_weight_map != NULL && q2_weight_map_bytes >= packed_bytes, "PQ2_0 mapped weight capacity");
++    pack_pq2(q2_weight_map, rows, cols, recorded);
++    double *x = allocate((uint64_t)tokens * cols * sizeof(double));
++    double *want = allocate((uint64_t)tokens * rows * sizeof(double));
++    float *xf = allocate((uint64_t)tokens * cols * sizeof(float));
++    float *got = allocate((uint64_t)tokens * rows * sizeof(float));
++    for (uint64_t i = 0; i < (uint64_t)tokens * cols; i++) {
++        x[i] = random_float();
++        xf[i] = (float)x[i];
++    }
++    ds4_gpu_tensor *gx = upload(xf, (uint64_t)tokens * cols);
++    ds4_gpu_tensor *go = ds4_gpu_tensor_alloc((uint64_t)tokens * rows * sizeof(float));
++    require(go != NULL, "PQ2_0 output allocation");
++    require(ds4_gpu_bonsai25_pq2_0_mm_tensor(go, gx, q2_weight_map, q2_weight_map_bytes, 0,
++                                             tokens, cols, rows), "PQ2_0 product dispatch");
++    require(ds4_gpu_tensor_read(go, 0, got, (uint64_t)tokens * rows * sizeof(float)) != 0,
++            "PQ2_0 product readback");
++    for (uint32_t t = 0; t < tokens; t++) {
++        require(bonsai25_pq2_0_product_ref(q2_weight_map, x + (uint64_t)t * cols,
++                                           want + (uint64_t)t * rows, rows, cols),
++                "independent PQ2_0 reference");
++    }
++    check_close(got, want, (uint64_t)tokens * rows, 3e-4, "PQ2_0 product");
++    ds4_gpu_tensor_free(go);
++    ds4_gpu_tensor_free(gx);
++    free(got);
++    free(xf);
++    free(want);
++    free(x);
++}
++
++static void check_pq2_refusals(void) {
++    const uint32_t tokens = 2, cols = 128, rows = 4;
++    float x[tokens * cols];
++    for (uint32_t i = 0; i < tokens * cols; i++) x[i] = random_float();
++    ds4_gpu_tensor *gx = upload(x, tokens * cols);
++    ds4_gpu_tensor *go = ds4_gpu_tensor_alloc(tokens * rows * sizeof(float));
++    ds4_gpu_tensor *small = ds4_gpu_tensor_alloc(sizeof(float));
++    require(go && small, "PQ2_0 refusal allocations");
++    require(ds4_gpu_bonsai25_pq2_0_mm_tensor(go, gx, q2_weight_map, q2_weight_map_bytes, 0,
++                                             tokens, cols, rows), "PQ2_0 refusal baseline");
++    require(!ds4_gpu_bonsai25_pq2_0_mm_tensor(NULL, gx, q2_weight_map, q2_weight_map_bytes, 0, tokens, cols, rows), "PQ2_0 null output");
++    require(!ds4_gpu_bonsai25_pq2_0_mm_tensor(go, NULL, q2_weight_map, q2_weight_map_bytes, 0, tokens, cols, rows), "PQ2_0 null input");
++    require(!ds4_gpu_bonsai25_pq2_0_mm_tensor(go, gx, NULL, q2_weight_map_bytes, 0, tokens, cols, rows), "PQ2_0 null map");
++    require(!ds4_gpu_bonsai25_pq2_0_mm_tensor(go, gx, q2_weight_map, q2_weight_map_bytes, 0, 0, cols, rows), "PQ2_0 zero tokens");
++    require(!ds4_gpu_bonsai25_pq2_0_mm_tensor(go, gx, q2_weight_map, q2_weight_map_bytes, 0, tokens, 64, rows), "PQ2_0 group-64 refusal");
++    require(!ds4_gpu_bonsai25_pq2_0_mm_tensor(go, gx, q2_weight_map, q2_weight_map_bytes, 0, tokens, cols, 0), "PQ2_0 zero rows");
++    require(!ds4_gpu_bonsai25_pq2_0_mm_tensor(small, gx, q2_weight_map, q2_weight_map_bytes, 0, tokens, cols, rows), "PQ2_0 short output");
++    require(!ds4_gpu_bonsai25_pq2_0_mm_tensor(go, small, q2_weight_map, q2_weight_map_bytes, 0, tokens, cols, rows), "PQ2_0 short input");
++    require(!ds4_gpu_bonsai25_pq2_0_mm_tensor(go, gx, q2_weight_map, 16, 0, tokens, cols, rows), "PQ2_0 short model range");
++    require(!ds4_gpu_bonsai25_pq2_0_mm_tensor(go, gx, q2_weight_map, q2_weight_map_bytes, UINT64_MAX,
++                                             tokens, cols, rows), "PQ2_0 overflowing offset");
++    require(!ds4_gpu_bonsai25_pq2_0_mm_tensor(go, gx, q2_weight_map, q2_weight_map_bytes, 0,
++                                             UINT32_MAX, UINT32_MAX, UINT32_MAX), "PQ2_0 overflowing shape");
++    ds4_gpu_tensor_free(small);
++    ds4_gpu_tensor_free(go);
++    ds4_gpu_tensor_free(gx);
++}
++
++static void check_pq2_products(void) {
++    const uint32_t counts[] = {1, 2, 4, 8, 31, 32, 33};
++    const uint32_t widths[] = {128, 5120, 17408};
++    for (size_t c = 0; c < sizeof(counts) / sizeof(counts[0]); c++) {
++        for (size_t w = 0; w < sizeof(widths) / sizeof(widths[0]); w++) {
++            check_pq2_product(counts[c], widths[w], widths[w] == 128);
++        }
++    }
++    check_pq2_refusals();
++}
++
+ int main(void) {
+     check_transforms();
+     check_refusals();
+     check_q2_products();
++    check_pq2_products();
+     puts("Bonsai 2.5 Metal transforms and Q2_0 graph: pass");
+     ds4_gpu_cleanup();
+     if (q2_weight_map) munmap(q2_weight_map, q2_weight_map_bytes);
