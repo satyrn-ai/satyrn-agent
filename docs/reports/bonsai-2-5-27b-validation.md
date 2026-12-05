@@ -917,3 +917,72 @@ Task 7 Metal (implementation, defaults, live gates), Satyrn/Metal adoption and
 full Task 12 remain pending. CUDA Task 11 is adopted for the scoped gates above;
 the retained HIGH-thinking serial tool diagnostic and residency limitations are
 recorded rather than hidden. Task 7 is not marked complete.
+
+## 19. Stage 0 Metal closure on Apple M6
+
+Status: **Metal reference cells captured; unrelated CUDA/raw-logit gates remain
+blocked.** This section supersedes the earlier Metal-unavailable statements. No
+recorded CUDA observation or auxiliary CUDA PQ2_0 comparison was changed.
+
+The reference runtime is PrismML `41c86f7d6d0ab27c5d0529958d7ee7aa3091309f`,
+built on a Mac mini with Apple M6, 16 GB unified memory and macOS 27.2.1
+(26B131), using Apple clang 21.0.0 (`clang-2100.4.1.1`), macOS SDK 27.2 and
+CMake 4.5.0. The build flags are `-DCMAKE_BUILD_TYPE=Release`,
+`-DGGML_METAL=ON`, `-DGGML_METAL_EMBED_LIBRARY=ON`, `-DGGML_NATIVE=OFF` and
+`-DLLAMA_BUILD_TESTS=OFF`. Capture environments set `GGML_METAL_PQ2_COEF=1`,
+`LLAMA_MTP_PREFILL_LEAN=1` and `GGML_METAL_SSM_CONV_ROWS=1`. Stock llama.cpp
+`a9d27ac693ff0a1d3cba449c912c2b891904a4c7` was also built for Metal. Both builds
+and all raw payloads live under `~/work/bonsai25-metal-evidence`.
+
+All captures used `ctx=8192`, temperature 0, seed 1, 24 generated tokens,
+`n_probs=5`, `cache_prompt=false` and `return_tokens=true`. MTP-on used
+`--spec-type draft-mtp --spec-draft-n-max 1 --spec-draft-p-min 0.6`; MTP-off
+used `--spec-type none`. The exact server commands and request payloads are in
+`tests/e2e/bonsai25/reference.json`; raw response files and server logs are in
+the evidence directory's `captures/` subdirectory.
+
+### Metal PQ2_0 reference
+
+| Prompt | MTP | Prefill tok/s | Decode tok/s | Offered | Accepted | Final RSS MiB |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| ordinary | off | 82.58 | 15.52 | 0 | 0 | 7778.9 |
+| xhigh | off | 157.03 | 15.72 | 0 | 0 | 7788.0 |
+| medium | off | 95.27 | 15.76 | 0 | 0 | 8095.0 |
+| native-tool | off | 203.29 | 15.67 | 0 | 0 | 8403.4 |
+| multi-turn | off | 164.45 | 15.75 | 0 | 0 | 8572.3 |
+| ordinary | on | 96.01 | 23.07 | 13 | 10 | 8474.9 |
+| xhigh | on | 161.27 | 24.72 | 11 | 10 | 8481.5 |
+| medium | on | 94.92 | 25.00 | 12 | 10 | 8787.6 |
+| native-tool | on | 206.60 | 24.82 | 10 | 10 | 9121.9 |
+| multi-turn | on | 163.73 | 27.01 | 11 | 11 | 8646.0 |
+
+Every off and on run returned 24 token ids. On/off token ids are identical for
+each prompt, and every on run has nonzero offered and accepted drafts. The five
+new PQ2_0 Metal-off comparisons have zero mismatches against the recorded
+PrismML Q2_0 baseline. Their worst absolute selected-log-probability delta is
+0.042553 and worst first-token relative delta is 0.018795, below the existing
+0.120/0.066 bounds. `q2_0_vs_default_packing.max_token_mismatches` is therefore
+frozen at 0; the numeric bounds were not relaxed.
+
+PrismML Q2_0 Metal-off and stock Q2_0 Metal-off also passed all five captures.
+Their respective peak RSS values were 6984.9 MiB and 9161.6 MiB. Their token ids
+matched the recorded PrismML Q2_0 baseline at every position. The worst
+absolute deltas were 0.042680 and 0.042949 respectively, within the existing
+stock/PrismML tolerance. These are new reference observations, not native ds4
+results. Speeds are informative only on this shared host.
+
+The run matrix now has 7 captured cells, 0 partial, 1 blocked and 4
+not-applicable. Closed gates are `metal-live-reference`,
+`pq2-mtp-off-token-ids`, `pq2-mtp-on-run`, `stock-q2_0-mtp-off-run`,
+`prism-q2_0-mtp-off-run` and `packing-token-equivalence`. Still blocked:
+`raw-selected-logits-unavailable`, `prism-ptq1_0-mtp-off-run`,
+`prism-cccl-v3.4.3-testing-build` and `consumer-cuda-profile`.
+`reference_acceptance.complete` remains false.
+
+The contract now carries both the unchanged auxiliary CUDA PQ2_0 comparisons
+and separate Metal comparisons. Positive validation requires an executed Metal
+identity, complete Metal runs, matching Metal candidate values and token ids.
+TDD evidence: after adding the captures and new expectations, the old contract
+produced `50 failed, 6 passed`; after the validator changes and correction of
+two test-matrix counts, `pytest tests/e2e/model_free/test_bonsai25_corpus.py -q`
+passed all 56 tests.
