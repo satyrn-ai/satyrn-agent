@@ -221,9 +221,9 @@ uv run --frozen pytest tests/e2e/live/test_bonsai25_mtp.py -q
 The live Bonsai file uses its own fixture and `BONSAI25_*` variables; it never
 falls back to the Qwen `SATYRN_TEST_MODEL` / `SATYRN_TEST_DRAFTER` inputs. See
 [tests/e2e/README.md](tests/e2e/README.md) for the native harness, sanitizer
-profile and supported-state controls. CUDA functional acceptance passes, but
-the patches remain carried rather than adopted until the separate live pinned
-Qwen CUDA regression can run; Metal remains pending.
+profile and supported-state controls. The patches are adopted for the recorded
+CUDA gates, including the pinned Qwen serial regression on the RTX 3090. Metal
+and Qwen DFlash acceptance remain outside this adoption.
 
 ## Layout
 
