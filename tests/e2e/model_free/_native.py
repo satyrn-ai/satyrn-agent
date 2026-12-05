@@ -25,7 +25,19 @@ _OPERATIONS = (
     "has_dflash",
     "verify_rows",
     "sampling_defaults",
+    "model_family",
+    "has_builtin_mtp",
+    "has_reasoning_effort",
+    "device_compute_capability",
+    "mtp_verify_rows",
+    "configure_mtp",
+    "mtp_draft",
+    "mtp_verify",
+    "mtp_select",
+    "mtp_commit",
+    "mtp_metrics",
 )
+_MODEL_VARIANTS = {"qwen35": 7, "bonsai25": 8}
 
 
 class ScenarioFakeNative(FakeNative):
@@ -50,6 +62,7 @@ class ScenarioFakeNative(FakeNative):
         self.sample_release: threading.Event | None = None
         self.verify_modes: list[int] = []
         self.verify_mode = 0
+        self.mtp_configures: list[tuple[int, int, float]] = []
         self.payload_load_error: Exception | None = None
         super().__init__(
             script=self._next_token,
@@ -67,6 +80,17 @@ class ScenarioFakeNative(FakeNative):
                 "ds4_session_verify_select": self._select,
                 "ds4_session_verify_commit": self._commit,
                 "ds4_engine_sampling_defaults": self._sampling_defaults,
+                "ds4_engine_model_variant": self._model_variant,
+                "ds4_engine_has_reasoning_effort": self._has_reasoning_effort,
+                "ds4_engine_device_compute_capability": self._device_compute_capability,
+                "ds4_engine_has_builtin_mtp": self._has_builtin_mtp,
+                "ds4_engine_builtin_mtp_verify_rows": self._mtp_verify_rows,
+                "ds4_session_builtin_mtp_configure": self._configure_mtp,
+                "ds4_session_builtin_mtp_draft": self._mtp_draft,
+                "ds4_session_builtin_mtp_verify": self._mtp_verify,
+                "ds4_session_builtin_mtp_verify_select": self._mtp_select,
+                "ds4_session_builtin_mtp_verify_commit": self._mtp_commit,
+                "ds4_session_builtin_mtp_metrics": self._mtp_metrics,
             }
         )
 
@@ -188,6 +212,138 @@ class ScenarioFakeNative(FakeNative):
         if call is not None and (message := call.get("error")) is not None:
             raise DFlashError("ds4_session_verify_commit", message)
         self.verify_open = False
+        return call["status"] if call is not None and "status" in call else 0
+
+    def _model_variant(self, raw: int) -> int:
+        call = self._response("model_family")
+        family = (
+            str(call.get("family"))
+            if call is not None and call.get("family") is not None
+            else str(self.config.get("model_family", "qwen35"))
+        )
+        self.call_log.append({"op": "model_family", "family": family})
+        return _MODEL_VARIANTS[family]
+
+    def _has_reasoning_effort(self, raw: int) -> bool:
+        call = self._response("has_reasoning_effort")
+        if call is not None and (message := call.get("error")) is not None:
+            raise DFlashError("ds4_engine_has_reasoning_effort", message)
+        self.call_log.append({"op": "has_reasoning_effort"})
+        return (
+            bool(call["value"])
+            if call is not None and "value" in call
+            else bool(self.config.get("has_reasoning_effort", False))
+        )
+
+    def _device_compute_capability(self, raw: int) -> int:
+        call = self._response("device_compute_capability")
+        if call is not None and (message := call.get("error")) is not None:
+            raise DFlashError("ds4_engine_device_compute_capability", message)
+        value = int(call["value"]) if call is not None and "value" in call else (86 if self.backend == "cuda" else -1)
+        self.call_log.append({"op": "device_compute_capability", "value": value})
+        return value
+
+    def _has_builtin_mtp(self, raw: int) -> bool:
+        call = self._response("has_builtin_mtp")
+        if call is not None and (message := call.get("error")) is not None:
+            raise DFlashError("ds4_engine_has_builtin_mtp", message)
+        value = (
+            bool(call["value"])
+            if call is not None and "value" in call
+            else bool(self.config.get("has_builtin_mtp", False))
+        )
+        self.call_log.append({"op": "has_builtin_mtp", "value": int(value)})
+        return value
+
+    def _mtp_verify_rows(self, raw: int) -> int:
+        call = self._response("mtp_verify_rows")
+        if call is not None and (message := call.get("error")) is not None:
+            raise DFlashError("ds4_engine_builtin_mtp_verify_rows", message)
+        value = call["value"] if call is not None and "value" in call else self.config.get("mtp_verify_rows", 2)
+        self.call_log.append({"op": "mtp_verify_rows", "value": value})
+        return value
+
+    def _configure_mtp(
+        self, raw: int, mode: int, draft_tokens: int, p_min: float, error: Any, error_length: int
+    ) -> int:
+        self.mtp_configures.append((mode, draft_tokens, p_min))
+        self.call_log.append({"op": "configure_mtp", "mode": mode, "draft_tokens": draft_tokens, "p_min": p_min})
+        call = self._response("configure_mtp")
+        if call is not None and (message := call.get("error")) is not None:
+            encoded = message.encode()
+            C.memmove(error, encoded, len(encoded) + 1)
+            return -1
+        return call["status"] if call is not None and "status" in call else 0
+
+    def _mtp_draft(self, raw: int, anchor: int, maximum: int, output: Any, error: Any, error_length: int) -> int:
+        call = self._response("mtp_draft")
+        if call is not None and (message := call.get("error")) is not None:
+            encoded = message.encode()
+            C.memmove(error, encoded, len(encoded) + 1)
+            return -1
+        self.operations.append("mtp_draft")
+        tokens = [] if call is None else call.get("tokens", [])[:maximum]
+        self.call_log.append({"op": "mtp_draft", "anchor": anchor, "maximum": maximum})
+        self.draft_results.append(len(tokens))
+        self.last_anchor = anchor
+        self.last_drafts = list(tokens)
+        for index, token in enumerate(tokens):
+            output[index] = token
+        return call["count"] if call is not None and "count" in call else len(tokens)
+
+    def _mtp_verify(self, raw: int, anchor: int, drafts: Any, count: int, error: Any, error_length: int) -> int:
+        self.operations.append("mtp_verify")
+        call = self._response("mtp_verify")
+        if call is not None and (message := call.get("error")) is not None:
+            raise DFlashError("ds4_session_builtin_mtp_verify", message)
+        self.last_anchor = anchor
+        self.last_drafts = list(drafts[:count])
+        self.call_log.append({"op": "mtp_verify", "anchor": anchor, "drafts": self.last_drafts.copy()})
+        self.verify_open = True
+        return call["status"] if call is not None and "status" in call else 0
+
+    def _mtp_select(self, raw: int, row: int) -> int:
+        self.operations.append("mtp_select")
+        self.call_log.append({"op": "mtp_select", "row": row})
+        if self.cancel_after_samples == -1 and self.cancel_event is not None:
+            self.cancel_event.set()
+        self.session(raw)._logits = None
+        call = self._response("mtp_select")
+        if call is not None and (message := call.get("error")) is not None:
+            raise DFlashError("ds4_session_builtin_mtp_verify_select", message)
+        return call["status"] if call is not None and "status" in call else 0
+
+    def _mtp_commit(self, raw: int, rows: int, error: Any, error_length: int) -> int:
+        self.operations.append("mtp_commit")
+        self.call_log.append({"op": "mtp_commit", "rows": rows})
+        if self.cancel_after_samples == -2 and self.cancel_event is not None:
+            self.cancel_event.set()
+        call = self._response("mtp_commit")
+        side_effect = call is not None and call.get("side_effect", False)
+        if call is None or call.get("error") is None or side_effect:
+            self.session(raw)._tokens.extend([self.last_anchor, *self.last_drafts][:rows])
+            self.session(raw)._logits = None
+        if call is not None and (message := call.get("error")) is not None:
+            encoded = message.encode()
+            C.memmove(error, encoded, len(encoded) + 1)
+            return -1
+        self.verify_open = False
+        return call["status"] if call is not None and "status" in call else 0
+
+    def _mtp_metrics(self, raw: int, committed: Any, offered: Any, accepted: Any, discarded: Any) -> int:
+        call = self._response("mtp_metrics")
+        if call is not None and (message := call.get("error")) is not None:
+            raise DFlashError("ds4_session_builtin_mtp_metrics", message)
+        values = {} if call is None else call.get("metrics", {})
+        defaults = self.config.get("mtp_metrics", {})
+        for pointer, name in (
+            (committed, "committed_blocks"),
+            (offered, "drafts_offered"),
+            (accepted, "drafts_accepted"),
+            (discarded, "discarded_tails"),
+        ):
+            C.cast(pointer, C.POINTER(C.c_uint64))[0] = int(values.get(name, defaults.get(name, 0)))
+        self.call_log.append({"op": "mtp_metrics"})
         return call["status"] if call is not None and "status" in call else 0
 
     def _sampling_defaults(self, raw: int, temperature: Any, top_k: Any, top_p: Any, min_p: Any) -> None:

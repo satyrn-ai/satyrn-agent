@@ -28,3 +28,7 @@ class ConfigDocument(TypedDict, closed=True):
     draft_tokens: NotRequired[int]
     sampling: NotRequired[SamplingOverridesDocument]
     think_budget: NotRequired[ThinkBudgetDocument | None]
+    mtp: NotRequired[Literal["auto", "on", "off"]]
+    builtin_mtp_draft_tokens: NotRequired[int]
+    mtp_p_min: NotRequired[float | None]
+    reasoning_effort: NotRequired[Literal["xhigh", "medium"] | None]

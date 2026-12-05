@@ -1,0 +1,2294 @@
+From 06989bbeba3befd84771983d6702c96afa24b65b Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Roch=C3=A9=20Compaan?= <roche@upfrontsoftware.co.za>
+Date: Wed, 2 Dec 2026 14:17:13 +0200
+Subject: [PATCH 20/26] Add the Bonsai 2.5 Q2_0 CUDA graph
+
+---
+ Makefile                   |  29 ++
+ ds4.c                      | 231 +++++++++++-
+ ds4_bonsai25_cuda.cuh      | 300 +++++++++++++++
+ ds4_cuda.cu                |  16 +
+ ds4_gpu.h                  |  44 +++
+ ds4_qwen4_cuda.cuh         |   7 +
+ tests/bonsai25_tolerance.h |  26 ++
+ tests/test_bonsai25_cuda.c | 739 +++++++++++++++++++++++++++++++++++++
+ tests/test_bonsai25_host.c |  32 ++
+ tests/test_bonsai25_live.c | 616 +++++++++++++++++++++++++++++++
+ 10 files changed, 2034 insertions(+), 6 deletions(-)
+ create mode 100644 ds4_bonsai25_cuda.cuh
+ create mode 100644 tests/bonsai25_tolerance.h
+ create mode 100644 tests/test_bonsai25_cuda.c
+ create mode 100644 tests/test_bonsai25_live.c
+
+diff --git a/Makefile b/Makefile
+index 1acad648..4b7ae762 100644
+--- a/Makefile
++++ b/Makefile
+@@ -780,6 +780,16 @@ tests/test_qwen35_cuda_attention: tests/test_qwen35_cuda_attention.o tests/qwen3
+ .PHONY: test-qwen35-cuda-attention
+ test-qwen35-cuda-attention: tests/test_qwen35_cuda_attention
+ 	./tests/test_qwen35_cuda_attention
++
++tests/test_bonsai25_cuda.o: tests/test_bonsai25_cuda.c tests/bonsai25_test.h tests/qwen35_cuda_test.h ds4_gpu.h
++	$(CC) $(QUALITY_CFLAGS) -D_GNU_SOURCE -I. -c -o $@ $<
++
++tests/test_bonsai25_cuda: tests/test_bonsai25_cuda.o tests/bonsai25_test.o tests/qwen35_cuda_test.o ds4_cuda.o ds4_image.o $(MMQ_OBJS)
++	$(DS4_LINK) -o $@ $^ $(DS4_LINK_LIBS)
++
++.PHONY: test-bonsai25-cuda
++test-bonsai25-cuda: tests/test_bonsai25_cuda
++	./tests/test_bonsai25_cuda
+ endif
+ 
+ tests/test_qwen35_host.o: tests/test_qwen35_host.c ds4.c ds4_gpu.h
+@@ -823,6 +833,25 @@ tests/test_bonsai25_host: tests/test_bonsai25_host.o tests/bonsai25_test.o $(fil
+ test-bonsai25-host: tests/test_bonsai25_host
+ 	./tests/test_bonsai25_host
+ 
++# The live Q2_0 harness both backends share: BONSAI25_MODEL names the artifact
++# and BONSAI25_REFERENCE the Task 1 reference contract.
++BONSAI25_REFERENCE ?= ../../tests/e2e/bonsai25/reference.json
++
++tests/test_bonsai25_live.o: tests/test_bonsai25_live.c ds4.h
++	$(CC) $(CFLAGS) -D_GNU_SOURCE -I. -c -o $@ $<
++
++tests/test_bonsai25_live: tests/test_bonsai25_live.o $(CORE_OBJS)
++ifeq ($(UNAME_S),Darwin)
++	$(CC) $(filter-out -ffast-math,$(CFLAGS)) -o $@ $^ $(METAL_LDLIBS)
++else
++	$(DS4_LINK) -o $@ $^ $(DS4_LINK_LIBS)
++endif
++
++.PHONY: test-bonsai25-live
++test-bonsai25-live: tests/test_bonsai25_live
++	BONSAI25_MODEL="$(BONSAI25_MODEL)" BONSAI25_REFERENCE="$(BONSAI25_REFERENCE)" \
++		./tests/test_bonsai25_live
++
+ ds4.o: ds4.c ds4.h ds4_ssd.h ds4_distributed.h ds4_gpu.h ds4_gpu_copy.h ds4_gpu_tp.h ds4_deepseek41_gpu.h ds4_deepseek41_dspark.h ds4_linux_memory.h ds4_engram.h
+ 	$(CC) $(CFLAGS) -c -o $@ ds4.c
+ 
+diff --git a/ds4.c b/ds4.c
+index ea0f9220..0c5ec7a2 100644
+--- a/ds4.c
++++ b/ds4.c
+@@ -2416,6 +2416,11 @@ typedef struct {
+     uint64_t abs_offset;
+     uint64_t elements;
+     uint64_t bytes;
++    /* Bonsai 2.5 `prism.hadamard` role of this weight: 0 none, 1 folded
++     * (W_f = W D H, so the matmul input takes H (D x)), 2 a latent lookup
++     * table read back with D (H x), 3 folded after the GDN value-head
++     * permutation.  The fingerprint sets it; the graph reads it. */
++    uint8_t bonsai_transform;
+ } ds4_tensor;
+ 
+ typedef struct ds4_model {
+@@ -5794,9 +5799,11 @@ static void weights_validate_qwen4_layout(
+ 
+ /* qwen35 projections: the qwen4 dense types plus the K-quants of the common
+  * Q4_K_M recipes, which the Metal graph multiplies through the Q4_K and Q6_K
+- * dense kernels. */
++ * dense kernels, and — for the Bonsai 2.5 variant only — its group-64 Q2_0
++ * rows, which the fingerprint has already laid out. */
+ static bool tensor_type_is_qwen35_dense(uint32_t type) {
+-    return tensor_type_is_qwen4_dense(type) || type == DS4_TENSOR_Q4_K || type == DS4_TENSOR_Q6_K;
++    return tensor_type_is_qwen4_dense(type) || type == DS4_TENSOR_Q4_K || type == DS4_TENSOR_Q6_K ||
++           (type == DS4_TENSOR_Q2_0 && ds4_model_is_bonsai25());
+ }
+ 
+ static void tensor_expect_qwen35_dense_layout(const ds4_tensor *t, uint64_t d0, uint64_t d1) {
+@@ -7431,6 +7438,36 @@ enum {
+     "939b15735899a3cd7f34fcf0dd80930b636c6c8b2ff99276c0290a8fe67fa645"
+ static const int32_t bonsai25_sign_widths[3] = {5120, 6144, 17408};
+ 
++/* The sign table of the loaded Bonsai pack, in the layout of
++ * prism.hadamard.sign_values: one +1/-1 entry per input position, widths
++ * concatenated in `bonsai25_sign_widths` order.  The fingerprint fills it, the
++ * graph uploads it and applies it; a plain Qwen load clears it. */
++static float *g_bonsai25_signs;
++static uint64_t g_bonsai25_sign_entries;
++static uint32_t g_bonsai25_sign_width[3];
++static uint32_t g_bonsai25_sign_offset[3];
++static uint32_t g_bonsai25_sign_width_count;
++static uint32_t g_bonsai25_block;
++
++static void bonsai25_clear_signs(void) {
++    free(g_bonsai25_signs);
++    g_bonsai25_signs = NULL;
++    g_bonsai25_sign_entries = 0;
++    g_bonsai25_sign_width_count = 0;
++    g_bonsai25_block = 0;
++    memset(g_bonsai25_sign_width, 0, sizeof(g_bonsai25_sign_width));
++    memset(g_bonsai25_sign_offset, 0, sizeof(g_bonsai25_sign_offset));
++}
++
++/* The offset of the sign vector of an input width, or -1 when the pack has no
++ * such width (the fingerprint refuses those before a graph can ask). */
++static int64_t bonsai25_sign_offset_of(uint64_t width) {
++    for (uint32_t i = 0; i < g_bonsai25_sign_width_count; i++) {
++        if ((uint64_t)g_bonsai25_sign_width[i] == width) return (int64_t)g_bonsai25_sign_offset[i];
++    }
++    return -1;
++}
++
+ typedef struct {
+     uint64_t rows;
+     uint64_t cols;
+@@ -7739,6 +7776,56 @@ static bool bonsai25_has_hadamard_key(const ds4_model *m) {
+     return false;
+ }
+ 
++/* The sign table of the loaded pack, in the layout of
++ * prism.hadamard.sign_values: one +1/-1 entry per input position, the widths
++ * concatenated in bonsai25_sign_widths order.  The fingerprint validates the
++ * table and loads it here; the graph uploads it once and applies it. */
++static bool bonsai25_load_signs(const ds4_model *m, const bonsai25_hadamard *hadamard,
++                                const char **error) {
++    bonsai25_clear_signs();
++    ds4_array_ref widths, values;
++    if (!bonsai25_i32_array(m, "prism.hadamard.sign_widths", &widths, error)) return false;
++    if (!bonsai25_i32_array(m, "prism.hadamard.sign_values", &values, error)) return false;
++    if (widths.len != sizeof(bonsai25_sign_widths) / sizeof(bonsai25_sign_widths[0])) {
++        *error = "prism.hadamard.sign_widths is not the inventoried [5120,6144,17408]";
++        return false;
++    }
++    float *table = xmalloc((size_t)values.len * sizeof(table[0]));
++    ds4_cursor vc = cursor_at(m, values.data_pos);
++    for (uint64_t i = 0; i < values.len; i++) {
++        int32_t value = 0;
++        if (!bonsai25_read_i32(&vc, values.type, &value) || (value != 1 && value != -1)) {
++            free(table);
++            *error = "prism.hadamard sign values must be +1 or -1";
++            return false;
++        }
++        table[i] = value < 0 ? -1.0f : 1.0f;
++    }
++    ds4_cursor wc = cursor_at(m, widths.data_pos);
++    uint64_t offset = 0;
++    for (uint64_t i = 0; i < widths.len; i++) {
++        int32_t width = 0;
++        if (!bonsai25_read_i32(&wc, widths.type, &width) || width <= 0) {
++            free(table);
++            *error = "prism.hadamard.sign_widths is malformed";
++            return false;
++        }
++        g_bonsai25_sign_width[i] = (uint32_t)width;
++        g_bonsai25_sign_offset[i] = (uint32_t)offset;
++        offset += (uint64_t)width;
++    }
++    if (offset != values.len) {
++        free(table);
++        *error = "prism.hadamard sign_values length does not match the sign widths";
++        return false;
++    }
++    g_bonsai25_sign_width_count = (uint32_t)widths.len;
++    g_bonsai25_sign_entries = values.len;
++    g_bonsai25_block = hadamard->block_size;
++    g_bonsai25_signs = table;
++    return true;
++}
++
+ static const ds4_tensor *bonsai25_find_named(const ds4_model *m, ds4_str name) {
+     for (uint64_t i = 0; i < m->n_tensors; i++) {
+         if (ds4_str_eq(m->tensors[i].name, name)) return &m->tensors[i];
+@@ -7840,6 +7927,24 @@ static bool bonsai25_validate_mtp(const ds4_model *m, uint32_t block_size, const
+ 
+ /* Stage 0 fingerprint. Returns false with a static message for any pack that
+  * claims Bonsai metadata but cannot be read as the Q2_0 variant. */
++/* prism.hadamard.gdn_v_grouped: the reference permutes the tiled GDN value
++ * heads of ssm_out into [head_dim][rep][n_k_heads] before the transform. */
++static bool bonsai25_gdn_v_grouped(const ds4_model *m) {
++    bool grouped = false;
++    return model_get_bool(m, "prism.hadamard.gdn_v_grouped", &grouped) && grouped;
++}
++
++static bool bonsai25_name_has_suffix(ds4_str name, const char *suffix) {
++    const size_t len = strlen(suffix);
++    return name.len >= len && memcmp(name.ptr + name.len - len, suffix, len) == 0;
++}
++
++static ds4_tensor *bonsai25_find_mutable(const ds4_model *m, const char *name) {
++    /* The loader owns the tensor array and the fingerprint runs before any
++     * graph binds a weight, so recording a role here is the one write. */
++    return (ds4_tensor *)model_find_tensor(m, name);
++}
++
+ static bool bonsai25_validate_fingerprint(const ds4_model *m, const char **error) {
+     bonsai25_hadamard hadamard;
+     if (!bonsai25_validate_hadamard(m, &hadamard, error)) return false;
+@@ -7867,11 +7972,21 @@ static bool bonsai25_validate_fingerprint(const ds4_model *m, const char **error
+             return false;
+         }
+         if (!bonsai25_require_q2_0(t, hadamard.block_size, error)) return false;
++        ds4_tensor *mutable_t = (ds4_tensor *)t;
++        mutable_t->bonsai_transform = bonsai25_gdn_v_grouped(m) &&
++            bonsai25_name_has_suffix(name, ".ssm_out.weight") ? 3u : 1u;
+         if (ds4_streq(name, "token_embd.weight")) token_embd_forward = true;
+         if (ds4_streq(name, "output.weight")) output_forward = true;
+         if (ds4_streq(name, "blk.0.attn_qkv.weight")) qkv_forward = true;
+         if (ds4_streq(name, "blk.0.ffn_down.weight")) ffn_down_forward = true;
+     }
++    if (!bonsai25_load_signs(m, &hadamard, error)) return false;
++    ds4_tensor *embd = bonsai25_find_mutable(m, "token_embd.weight");
++    if (!embd) {
++        *error = "the GGUF has no token embedding";
++        return false;
++    }
++    embd->bonsai_transform = 2u;
+     if (token_embd_forward) {
+         *error = "prism.hadamard lists token_embd.weight as a forward weight; it must be inverse";
+         return false;
+@@ -7912,6 +8027,8 @@ static bool bonsai25_validate_fingerprint(const ds4_model *m, const char **error
+ static bool qwen35_detect_variant(const ds4_model *m, ds4_variant *out, const char **error) {
+     *out = DS4_VARIANT_QWEN35;
+     *error = NULL;
++    /* a plain Qwen load must not inherit the previous pack's sign table */
++    bonsai25_clear_signs();
+     if (!model_find_kv(m, "prism.hadamard.version")) {
+         if (bonsai25_has_hadamard_key(m)) {
+             *error = "prism.hadamard metadata is incomplete: prism.hadamard.version is missing";
+@@ -59957,6 +60074,10 @@ typedef struct ds4_qwen4_gpu_graph {
+     float steer_attn_scale;
+     float steer_ffn_scale;
+     bool dump_prompt_rows;
++    /* Bonsai 2.5: the uploaded sign table and the transformed-activation
++     * scratch a folded projection reads, NULL for every other model */
++    ds4_gpu_tensor *bonsai_signs;
++    ds4_gpu_tensor *bonsai_xform;
+ } ds4_qwen4_gpu_graph;
+ 
+ static bool qwen4_graph_dense_ok(const ds4_tensor *t) {
+@@ -59977,10 +60098,15 @@ static bool qwen4_graph_expert_ok(const ds4_tensor *t) {
+                   (t->dim[0] % 256u) == 0));
+ }
+ 
+-/* qwen35 dense projections: the qwen4 dense types plus Q4_K and Q6_K. */
++/* qwen35 dense projections: the qwen4 dense types plus Q4_K and Q6_K, and —
++ * only for the Bonsai 2.5 variant, whose folded weights are group-64 Q2_0 —
++ * the Q2_0 rows.  A Qwen pack still refuses Q2_0 rather than run it through a
++ * kernel that does not decode it. */
+ static bool qwen35_graph_dense_ok(const ds4_tensor *t) {
+     return qwen4_graph_dense_ok(t) ||
+-           (t && (t->type == DS4_TENSOR_Q4_K || t->type == DS4_TENSOR_Q6_K) && (t->dim[0] % 256u) == 0);
++           (t && (t->type == DS4_TENSOR_Q4_K || t->type == DS4_TENSOR_Q6_K) && (t->dim[0] % 256u) == 0) ||
++           (t && t->type == DS4_TENSOR_Q2_0 && ds4_model_is_bonsai25() &&
++            (t->dim[0] % BONSAI25_Q2_0_BLOCK_ELEMS) == 0);
+ }
+ 
+ static bool qwen35_graph_weights_supported(const ds4_weights *w) {
+@@ -60174,6 +60300,7 @@ static void qwen4_graph_free(ds4_qwen4_gpu_graph *g) {
+         &g->draft_head, &g->steer_dirs, &g->ffn_gate, &g->ffn_up, &g->ffn_mid,
+         &g->qwen35_verify_part, &g->qwen35_verify_table,
+         &g->qwen35_gdn_pre, &g->qwen35_gdn_qkv, &g->qwen35_gdn_ga, &g->qwen35_gdn_gb,
++        &g->bonsai_signs, &g->bonsai_xform,
+     };
+     if (g->owns_scratch) {
+         ds4_gpu_tensor **scratch[] = {
+@@ -60357,6 +60484,26 @@ static bool qwen35_graph_alloc(ds4_qwen4_gpu_graph *g, uint32_t ctx_cap, uint32_
+     }
+     g->pos3 = qwen4_graph_alloc_f32((uint64_t)ctx_cap * 4u);
+     ok = ok && g->pos3;
++    /* Bonsai 2.5: one upload of the pack's sign table and the scratch the
++     * widest folded input (ffn_down) needs for a full batch of rows. */
++    if (ok && g_bonsai25_sign_width_count) {
++#if defined(__APPLE__)
++        /* The transform and Q2_0 operators are the Metal task's; refusing here
++         * keeps a Q2_0 artifact from reaching a dispatch that does not exist. */
++        fprintf(stderr, "ds4: the Bonsai 2.5 Q2_0 graph is not wired on Metal\n");
++        ok = false;
++#else
++        uint64_t widest = 0;
++        for (uint32_t i = 0; i < g_bonsai25_sign_width_count; i++) {
++            widest = widest > g_bonsai25_sign_width[i] ? widest : g_bonsai25_sign_width[i];
++        }
++        g->bonsai_signs = ds4_gpu_tensor_alloc(g_bonsai25_sign_entries * sizeof(float));
++        g->bonsai_xform = ds4_gpu_tensor_alloc(T * widest * sizeof(float));
++        ok = g->bonsai_signs && g->bonsai_xform &&
++             ds4_gpu_tensor_write(g->bonsai_signs, 0, g_bonsai25_signs,
++                                  g_bonsai25_sign_entries * sizeof(float)) != 0;
++#endif
++    }
+     g->host_pos3 = xmalloc(T * 4u * sizeof(uint32_t));
+     g->host_row = xmalloc(T * E * sizeof(float));
+     g->host_logits = xmalloc((uint64_t)DS4_N_VOCAB * sizeof(float));
+@@ -60734,10 +60881,50 @@ static bool qwen4_gemv(ds4_gpu_tensor *out, const ds4_model *m, const ds4_tensor
+     return qwen4_gemv_rows(out, m, w, x, n_tok, 0u, DS4_QWEN35_VERIFY_OFF);
+ }
+ 
++#if defined(__APPLE__)
++/* Metal keeps the Bonsai graph out at allocation (qwen35_graph_alloc), so the
++ * CUDA operators below are only compiled for the CUDA backend. */
++static bool bonsai25_graph_transform(const ds4_qwen4_gpu_graph *g, const ds4_tensor *w,
++                                     const ds4_gpu_tensor *x, uint32_t n_tok) {
++    (void)g; (void)w; (void)x; (void)n_tok;
++    return false;
++}
++#else
++/* The graph's own projections: a folded Bonsai weight (W_f = W D H) reads the
++ * transformed activations, everything else reads x.  The GDN output
++ * projection also takes the reference's value-head permutation. */
++static bool bonsai25_graph_transform(const ds4_qwen4_gpu_graph *g, const ds4_tensor *w,
++                                     const ds4_gpu_tensor *x, uint32_t n_tok) {
++    const uint64_t in_dim = w->dim[0];
++    const int64_t sign_off = bonsai25_sign_offset_of(in_dim);
++    if (sign_off < 0 || !g_bonsai25_block) {
++        fprintf(stderr, "ds4: Bonsai 2.5 has no sign vector for %.*s (width %" PRIu64 ")\n",
++                (int)w->name.len, w->name.ptr, in_dim);
++        return false;
++    }
++    const bool grouped = w->bonsai_transform == 3u;
++    const uint32_t perm_hd = grouped ? (uint32_t)(in_dim / DS4_N_LIN_V_HEAD) : 0u;
++    const uint32_t perm_nk = grouped ? DS4_N_LIN_K_HEAD : 0u;
++    const uint32_t perm_rep = grouped ? DS4_N_LIN_V_HEAD / DS4_N_LIN_K_HEAD : 0u;
++    if (!ds4_gpu_bonsai25_transform_rows_tensor(g->bonsai_xform, x, g->bonsai_signs, (uint32_t)sign_off,
++                                                n_tok, (uint32_t)in_dim, g_bonsai25_block,
++                                                perm_hd, perm_nk, perm_rep, 0)) {
++        fprintf(stderr, "ds4: Bonsai 2.5 transform failed for %.*s (%u rows of %" PRIu64 ")\n",
++                (int)w->name.len, w->name.ptr, n_tok, in_dim);
++        return false;
++    }
++    return true;
++}
++#endif
++
+ /* A matvec of the graph's forward in progress: under a qwen35 verify, its
+  * mode's kernels; otherwise qwen4_gemv. */
+ static bool qwen4_graph_gemv(const ds4_qwen4_gpu_graph *g, ds4_gpu_tensor *out, const ds4_model *m,
+                              const ds4_tensor *w, const ds4_gpu_tensor *x, uint32_t n_tok) {
++    if (g->bonsai_signs && w->bonsai_transform) {
++        if (!bonsai25_graph_transform(g, w, x, n_tok)) return false;
++        x = g->bonsai_xform;
++    }
+     return qwen4_gemv_rows(out, m, w, x, n_tok, 0u, g->qwen35_verify_now);
+ }
+ 
+@@ -61426,8 +61613,26 @@ static bool qwen35_graph_stage_inputs(ds4_qwen4_gpu_graph *g, const ds4_model *m
+         qwen4_mrope_pos(NULL, 0, g->pos + t, &g->mrope_delta, g->host_pos3 + (uint64_t)t * 4u);
+         g->host_pos3[(uint64_t)t * 4u + 3u] = 0;
+     }
+-    return ds4_gpu_tensor_write(g->R, 0, g->host_row, (uint64_t)T * E * sizeof(float)) &&
+-           ds4_gpu_tensor_write(g->pos3, (uint64_t)g->pos * 16u, g->host_pos3, (uint64_t)T * 16u);
++    if (!ds4_gpu_tensor_write(g->R, 0, g->host_row, (uint64_t)T * E * sizeof(float)) ||
++        !ds4_gpu_tensor_write(g->pos3, (uint64_t)g->pos * 16u, g->host_pos3, (uint64_t)T * 16u)) {
++        return false;
++    }
++    /* Bonsai 2.5 stores the embedding in the rotated basis, so each latent row
++     * takes the inverse transform D (H x) before it enters the residual
++     * stream; the rows are already written, so this runs in place.  Bonsai is
++     * a qwen35 pack, so this is the stage-input path it uses. */
++#if !defined(__APPLE__)
++    if (g->bonsai_signs && w->token_embd->bonsai_transform == 2u) {
++        const int64_t sign_off = bonsai25_sign_offset_of(E);
++        if (sign_off < 0 ||
++            !ds4_gpu_bonsai25_transform_rows_tensor(g->R, g->R, g->bonsai_signs, (uint32_t)sign_off,
++                                                    T, (uint32_t)E, g_bonsai25_block, 0, 0, 0, 1)) {
++            fprintf(stderr, "ds4: Bonsai 2.5 embedding inverse transform failed\n");
++            return false;
++        }
++    }
++#endif
++    return true;
+ }
+ 
+ #if defined(__APPLE__)
+@@ -70576,6 +70781,20 @@ static void qwen4_ref_row(const ds4_model *m, const ds4_tensor *t, uint64_t row,
+         }
+         break;
+     }
++    case DS4_TENSOR_Q2_0: {
++        const uint64_t blocks = n / 64u;
++        const uint8_t *p = (const uint8_t *)tensor_data(m, t) + row * blocks * 18u;
++        for (uint64_t b = 0; b < blocks; b++, p += 18u) {
++            uint16_t dh;
++            memcpy(&dh, p, sizeof(dh));
++            const float d = f16_to_f32(dh);
++            for (uint32_t j = 0; j < 64u; j++) {
++                const uint32_t q = ((uint32_t)p[2u + j / 4u] >> (2u * (j % 4u))) & 3u;
++                out[b * 64u + j] = ((float)q - 1.0f) * d;
++            }
++        }
++        break;
++    }
+     case DS4_TENSOR_Q2_K: {
+         const uint64_t blocks = n / 256u;
+         const block_q2_K *p = (const block_q2_K *)((const uint8_t *)tensor_data(m, t) + row * blocks * 84u);
+diff --git a/ds4_bonsai25_cuda.cuh b/ds4_bonsai25_cuda.cuh
+new file mode 100644
+index 00000000..caa0cc57
+--- /dev/null
++++ b/ds4_bonsai25_cuda.cuh
+@@ -0,0 +1,300 @@
++/* Bonsai 2.5 on CUDA: the normalized block Hadamard transform with its
++ * explicit sign table, the GDN value-head permutation the reference folds into
++ * ssm_out, and the group-64 Q2_0 projection.
++ *
++ * A folded weight is W_f = W D H, so a matmul reads H (D x) and a latent
++ * lookup row is read back with D (H x).  H is the normalized Sylvester
++ * Walsh-Hadamard matrix; it is symmetric, so both directions are the same
++ * butterfly with the sign table applied before (forward) or after (inverse)
++ * it, exactly the construction of the host reference in tests/bonsai25_test.h.
++ *
++ * Nothing here selects a backend, allocates a tensor or reads model metadata:
++ * every entry point validates its arguments and its model-map range first and
++ * returns 0 before any launch, and every kernel runs on the stream the rest of
++ * the qwen35 graph uses.
++ *
++ * Included from ds4_cuda.cu after ds4_qwen4_cuda.cuh, whose dense projection
++ * forwards Q2_0 rows here (the one shared dispatch Bonsai needs) through the
++ * extern "C" declaration at the top of that file. */
++
++namespace bonsai25_cuda {
++
++using namespace qwen4_cuda;
++
++enum {
++    Q2_0_BLOCK = 64,
++    Q2_0_BLOCK_BYTES = 18,
++    /* the largest inventoried block is 1024; 4096 is the host reference's
++     * ceiling and costs 16 KiB of shared memory */
++    MAX_BLOCK = 4096,
++    /* rows per thread block in the batched projection */
++    MM_TOKENS = 8,
++    /* tokens one matvec dispatch covers */
++    MATVEC_TOKENS = 8,
++};
++
++/* Q2_0 value k of a row: fp16 magnitude per 64 values, four 2-bit codes per
++ * byte, value (code - 1) * d. */
++__device__ __forceinline__ float q2_0_value(const char *row, unsigned k) {
++    const unsigned char *b = (const unsigned char *)row + (size_t)(k >> 6) * Q2_0_BLOCK_BYTES;
++    const uint16_t dh = (uint16_t)((uint16_t)b[0] | (uint16_t)((unsigned)b[1] << 8));
++    const unsigned j = k & (Q2_0_BLOCK - 1u);
++    const unsigned q = ((unsigned)b[2u + (j >> 2)] >> (2u * (j & 3u))) & 3u;
++    return ((float)q - 1.0f) * dev_f16_to_f32(dh);
++}
++
++/* The magnitude of a Q2_0 block, which every value of that block scales. */
++__device__ __forceinline__ float q2_0_scale(const char *row, unsigned half_block) {
++    const unsigned char *b = (const unsigned char *)row + (size_t)(half_block >> 1) * Q2_0_BLOCK_BYTES;
++    const uint16_t dh = (uint16_t)((uint16_t)b[0] | (uint16_t)((unsigned)b[1] << 8));
++    return dev_f16_to_f32(dh);
++}
++
++/* One block of the row-wide transform: grid (rows, width/block), threads walk
++ * the block, the butterfly runs in shared memory so an in-place pass (out == x,
++ * no permutation) is safe. */
++__global__ void transform_block(float *out, const float *x, const float *signs,
++        unsigned width, unsigned block, unsigned hd, unsigned nk, unsigned rep,
++        int inverse, float norm) {
++    extern __shared__ float sh[];
++    const unsigned base = blockIdx.y * block;
++    const uint64_t row = (uint64_t)blockIdx.x * width + base;
++    for (unsigned i = threadIdx.x; i < block; i += blockDim.x) {
++        const unsigned o = base + i;
++        unsigned src = o;
++        if (hd) {
++            /* tiled [hd][n_v] -> grouped [hd][rep][nk] before the signs */
++            const unsigned d = o % hd, q = o / hd;
++            const unsigned rp = q % rep, kn = q / rep;
++            src = d + hd * (rp * nk + kn);
++        }
++        float v = x[(uint64_t)blockIdx.x * width + src];
++        if (!inverse) v *= signs[o];
++        sh[i] = v;
++    }
++    __syncthreads();
++    if (!inverse) {
++        for (unsigned len = 1; len < block; len <<= 1) {
++            for (unsigned i = threadIdx.x; i < block; i += blockDim.x) {
++                if ((i & len) == 0) {
++                    const float a = sh[i], b = sh[i + len];
++                    sh[i] = a + b;
++                    sh[i + len] = a - b;
++                }
++            }
++            __syncthreads();
++        }
++    } else {
++        /* the reference's inverse walks the stages back down */
++        for (unsigned len = block >> 1; len >= 1; len >>= 1) {
++            for (unsigned i = threadIdx.x; i < block; i += blockDim.x) {
++                if ((i & len) == 0) {
++                    const float a = sh[i], b = sh[i + len];
++                    sh[i] = a + b;
++                    sh[i + len] = a - b;
++                }
++            }
++            __syncthreads();
++        }
++    }
++    for (unsigned i = threadIdx.x; i < block; i += blockDim.x) {
++        float v = sh[i];
++        if (inverse) v *= signs[base + i];
++        out[row + i] = v * norm;
++    }
++}
++
++/* T <= MATVEC_TOKENS: one warp per output row, one lane per 32-value
++ * half-block, so the weights are read once for every row of the batch. */
++template<unsigned T>
++__global__ void q2_0_matvec(float *out, const char *w, const float *x,
++        unsigned K, unsigned M, uint64_t stride) {
++    const unsigned row = blockIdx.x * 4u + threadIdx.x / 32u, lane = threadIdx.x & 31u;
++    if (row >= M) return;
++    const char *wr = w + (uint64_t)row * stride;
++    const unsigned halves = K / 32u;
++    float acc[T];
++    #pragma unroll
++    for (unsigned t = 0; t < T; t++) acc[t] = 0.0f;
++    for (unsigned h = lane; h < halves; h += 32u) {
++        const float d = q2_0_scale(wr, h);
++        const unsigned char *b = (const unsigned char *)wr + (size_t)(h >> 1) * Q2_0_BLOCK_BYTES + 2u;
++        const unsigned half = (h & 1u) * 32u;
++        const float *xs = x + (uint64_t)h * 32u;
++        #pragma unroll
++        for (unsigned u = 0; u < 32u; u++) {
++            const unsigned j = half + u;
++            const unsigned q = ((unsigned)b[j >> 2] >> (2u * (j & 3u))) & 3u;
++            const float v = ((float)q - 1.0f) * d;
++            #pragma unroll
++            for (unsigned t = 0; t < T; t++) acc[t] += v * xs[(uint64_t)t * K + u];
++        }
++    }
++    #pragma unroll
++    for (unsigned t = 0; t < T; t++) {
++        const float s = sum(acc[t]);
++        if (!lane) out[(uint64_t)t * M + row] = s;
++    }
++}
++
++/* T > MATVEC_TOKENS: one block per (row, MM_TOKENS tokens) so a weight block is
++ * read once for all of them. */
++__global__ void q2_0_mm(float *out, const char *w, const float *x,
++        unsigned T, unsigned K, unsigned M, uint64_t stride) {
++    const unsigned row = blockIdx.x, t0 = blockIdx.y * MM_TOKENS;
++    const char *wr = w + (uint64_t)row * stride;
++    const unsigned halves = K / 32u;
++    float acc[MM_TOKENS];
++    #pragma unroll
++    for (unsigned t = 0; t < MM_TOKENS; t++) acc[t] = 0.0f;
++    for (unsigned h = threadIdx.x; h < halves; h += blockDim.x) {
++        const float d = q2_0_scale(wr, h);
++        const unsigned char *b = (const unsigned char *)wr + (size_t)(h >> 1) * Q2_0_BLOCK_BYTES + 2u;
++        const unsigned half = (h & 1u) * 32u;
++        const float *xs = x + (uint64_t)h * 32u;
++        #pragma unroll
++        for (unsigned u = 0; u < 32u; u++) {
++            const unsigned j = half + u;
++            const unsigned q = ((unsigned)b[j >> 2] >> (2u * (j & 3u))) & 3u;
++            const float v = ((float)q - 1.0f) * d;
++            #pragma unroll
++            for (unsigned t = 0; t < MM_TOKENS; t++) {
++                if (t0 + t < T) acc[t] += v * xs[(uint64_t)(t0 + t) * K + u];
++            }
++        }
++    }
++    __shared__ float partial[4][MM_TOKENS];
++    #pragma unroll
++    for (unsigned t = 0; t < MM_TOKENS; t++) {
++        const float s = sum(acc[t]);
++        if (!(threadIdx.x & 31u)) partial[threadIdx.x / 32u][t] = s;
++    }
++    __syncthreads();
++    if (threadIdx.x < MM_TOKENS && t0 + threadIdx.x < T) {
++        float s = 0.0f;
++        for (unsigned wI = 0; wI < 4u; wI++) s += partial[wI][threadIdx.x];
++        out[(uint64_t)(t0 + threadIdx.x) * M + row] = s;
++    }
++}
++
++static bool tensor_ok(const ds4_gpu_tensor *t, uint64_t bytes) {
++    return tensor(t, bytes);
++}
++
++static int bonsai_launched(void) { return cuda_ok(cudaGetLastError(), "Bonsai kernel"); }
++
++static bool block_supported(unsigned block) {
++    return block >= 2u && block <= (unsigned)MAX_BLOCK && (block & (block - 1u)) == 0u;
++}
++
++/* CUDA's grid axes: x holds 2^31-1 blocks, y and z only 16 bits.  A shape can
++ * pass every buffer check and still be unlaunchable, so both entry points
++ * check the geometry they are about to launch and refuse before the launch. */
++enum {
++    GRID_MAX_X = 0x7fffffff,
++    GRID_MAX_Y = 65535,
++};
++
++static int g_grid_refusals;
++
++static bool grid_fits(uint64_t x, uint64_t y) {
++    return x >= 1u && x <= (uint64_t)GRID_MAX_X && y >= 1u && y <= (uint64_t)GRID_MAX_Y;
++}
++
++/* grid (rows, width / block) */
++static bool transform_grid_fits(uint32_t rows, uint32_t width, uint32_t block) {
++    if (!block) return false;
++    return grid_fits(rows, (uint64_t)width / block);
++}
++
++/* grid (out_rows, ceil(tokens / MM_TOKENS)) */
++static bool mm_grid_fits(uint32_t tokens, uint32_t out_rows) {
++    return grid_fits(out_rows, ((uint64_t)tokens + MM_TOKENS - 1u) / MM_TOKENS);
++}
++
++}  // namespace bonsai25_cuda
++
++extern "C" int ds4_gpu_bonsai25_transform_rows_tensor(ds4_gpu_tensor *out, const ds4_gpu_tensor *x,
++        const ds4_gpu_tensor *signs, uint32_t sign_offset, uint32_t rows, uint32_t width,
++        uint32_t block, uint32_t perm_hd, uint32_t perm_nk, uint32_t perm_rep, int inverse) {
++    using namespace bonsai25_cuda;
++    if (!out || !x || !signs || !out->ptr || !x->ptr || !signs->ptr) return 0;
++    if (!rows || !width || !block_supported(block)) return 0;
++    if (width < block || (width % block) != 0u) return 0;
++    const uint64_t floats = (uint64_t)rows * width;
++    if (width && floats / width != rows) return 0;
++    if (floats > UINT64_MAX / sizeof(float)) return 0;
++    const uint64_t bytes = floats * sizeof(float);
++    if (!tensor_ok(out, bytes) || !tensor_ok(x, bytes)) return 0;
++    if ((uint64_t)sign_offset + width < width) return 0;
++    if (!tensor_ok(signs, ((uint64_t)sign_offset + width) * sizeof(float))) return 0;
++    if (perm_hd || perm_nk || perm_rep) {
++        if (!perm_hd || !perm_nk || !perm_rep) return 0;
++        if ((uint64_t)perm_hd * perm_nk * perm_rep != width) return 0;
++        /* the permutation reads across the whole row, so it cannot run in place */
++        if (out->ptr == x->ptr) return 0;
++    }
++    if (!transform_grid_fits(rows, width, block)) {
++        g_grid_refusals++;
++        return 0;
++    }
++    const unsigned threads = block < 1024u ? block : 1024u;
++    const float norm = 1.0f / sqrtf((float)block);
++    const dim3 grid(rows, width / block);
++    transform_block<<<grid, threads, block * sizeof(float), cuda_decode_stream()>>>(
++        (float *)out->ptr, (const float *)x->ptr, (const float *)signs->ptr + sign_offset,
++        width, block, perm_hd, perm_nk, perm_rep, inverse ? 1 : 0, norm);
++    return bonsai_launched();
++}
++
++extern "C" int ds4_gpu_bonsai25_q2_0_mm_tensor(ds4_gpu_tensor *out, const ds4_gpu_tensor *x,
++        const void *map, uint64_t size, uint64_t off, uint32_t T, uint32_t K, uint32_t M) {
++    using namespace bonsai25_cuda;
++    if (!out || !x || !out->ptr || !x->ptr || !map) return 0;
++    if (!T || !K || !M) return 0;
++    if ((K % Q2_0_BLOCK) != 0u) return 0;
++    if (K > INT_MAX || M > INT_MAX || T > INT_MAX) return 0;
++    const uint64_t x_floats = (uint64_t)T * K, o_floats = (uint64_t)T * M;
++    if (x_floats / K != T || o_floats / M != T) return 0;
++    if (x_floats > UINT64_MAX / sizeof(float) || o_floats > UINT64_MAX / sizeof(float)) return 0;
++    if (!tensor_ok(x, x_floats * sizeof(float)) || !tensor_ok(out, o_floats * sizeof(float))) return 0;
++    const uint64_t row_bytes = (uint64_t)(K / Q2_0_BLOCK) * Q2_0_BLOCK_BYTES;
++    const uint64_t weight_bytes = row_bytes * M;
++    if (row_bytes && weight_bytes / row_bytes != M) return 0;
++    if (!weight_bytes || off > size || weight_bytes > size - off) return 0;
++    const char *w = cuda_resolve_weight_ptr(map, off, weight_bytes, 0, "Bonsai Q2_0 weights");
++    if (!w) return 0;
++    if (T <= MATVEC_TOKENS) {
++        const dim3 grid((M + 3u) / 4u, 1u);
++        switch (T) {
++        case 1: q2_0_matvec<1><<<grid, 128, 0, cuda_decode_stream()>>>((float *)out->ptr, w, (const float *)x->ptr, K, M, row_bytes); break;
++        case 2: q2_0_matvec<2><<<grid, 128, 0, cuda_decode_stream()>>>((float *)out->ptr, w, (const float *)x->ptr, K, M, row_bytes); break;
++        case 3: q2_0_matvec<3><<<grid, 128, 0, cuda_decode_stream()>>>((float *)out->ptr, w, (const float *)x->ptr, K, M, row_bytes); break;
++        case 4: q2_0_matvec<4><<<grid, 128, 0, cuda_decode_stream()>>>((float *)out->ptr, w, (const float *)x->ptr, K, M, row_bytes); break;
++        case 5: q2_0_matvec<5><<<grid, 128, 0, cuda_decode_stream()>>>((float *)out->ptr, w, (const float *)x->ptr, K, M, row_bytes); break;
++        case 6: q2_0_matvec<6><<<grid, 128, 0, cuda_decode_stream()>>>((float *)out->ptr, w, (const float *)x->ptr, K, M, row_bytes); break;
++        case 7: q2_0_matvec<7><<<grid, 128, 0, cuda_decode_stream()>>>((float *)out->ptr, w, (const float *)x->ptr, K, M, row_bytes); break;
++        default: q2_0_matvec<8><<<grid, 128, 0, cuda_decode_stream()>>>((float *)out->ptr, w, (const float *)x->ptr, K, M, row_bytes); break;
++        }
++        return bonsai_launched();
++    }
++    if (!mm_grid_fits(T, M)) {
++        g_grid_refusals++;
++        return 0;
++    }
++    const dim3 grid(M, (T + MM_TOKENS - 1u) / MM_TOKENS);
++    q2_0_mm<<<grid, 128, 0, cuda_decode_stream()>>>((float *)out->ptr, w, (const float *)x->ptr, T, K, M, row_bytes);
++    return bonsai_launched();
++}
++
++/* Test oracles for the grid guards above: the predicate the entry points use,
++ * and the count of shapes they refused before launching. */
++extern "C" int ds4_gpu_bonsai25_test_grid_fits(int kind, uint32_t rows, uint32_t width,
++        uint32_t block, uint32_t tokens, uint32_t out_rows) {
++    using namespace bonsai25_cuda;
++    return (kind == 0 ? transform_grid_fits(rows, width, block) : mm_grid_fits(tokens, out_rows)) ? 1 : 0;
++}
++
++extern "C" int ds4_gpu_bonsai25_test_grid_refusals(void) {
++    return bonsai25_cuda::g_grid_refusals;
++}
+diff --git a/ds4_cuda.cu b/ds4_cuda.cu
+index 5a9e847c..91a86317 100644
+--- a/ds4_cuda.cu
++++ b/ds4_cuda.cu
+@@ -2944,6 +2944,21 @@ extern "C" int ds4_gpu_init(void) {
+     return ds4_gpu_init_multi(&cfg);
+ }
+ 
++/* The name reported by the driver for the device the backend opened.  This is
++ * the only way a caller can prove which GPU it actually got, so it is read
++ * straight from the driver rather than cached at init time. */
++extern "C" int ds4_gpu_device_name(char *buf, uint64_t len) {
++    if (!buf || len < 2u) return 0;
++    if (g_n_gpus < 1 || g_gpu[0].device_id < 0) return 0;
++    cudaDeviceProp prop;
++    memset(&prop, 0, sizeof(prop));
++    if (cudaGetDeviceProperties(&prop, g_gpu[0].device_id) != cudaSuccess) return 0;
++    const size_t n = strlen(prop.name);
++    if (n + 1u > len) return 0;
++    memcpy(buf, prop.name, n + 1u);
++    return 1;
++}
++
+ static void qwen_q8k_ws_release(void); /* defined with the dp4a workspace */
+ 
+ extern "C" void ds4_gpu_cleanup(void) {
+@@ -36235,6 +36250,7 @@ extern "C" int ds4_gpu_tp_big_gate_wait(uint64_t seq) {
+ #include "ds4_deepseek4_vision_gpu.cuh"
+ #include "ds4_deepseek41_cuda.cuh"
+ #include "ds4_qwen4_cuda.cuh"
++#include "ds4_bonsai25_cuda.cuh"
+ #include "ds4_qwen35_cuda.cuh"
+ 
+ /* Side region: work encoded between ds4_gpu_side_begin() and
+diff --git a/ds4_gpu.h b/ds4_gpu.h
+index 81e41819..44888b8c 100644
+--- a/ds4_gpu.h
++++ b/ds4_gpu.h
+@@ -45,6 +45,12 @@ typedef struct {
+ 
+ int ds4_gpu_init(void);
+ void ds4_gpu_cleanup(void);
++/* The device the backend opened, e.g. "NVIDIA GeForce RTX 3090".  Copies at
++ * most len-1 bytes plus the terminator and returns 1; returns 0 when no device
++ * is open, when the name does not fit, or when the backend has no device to
++ * name.  Callers that must not silently run on another GPU compare this
++ * against the expected name. */
++int ds4_gpu_device_name(char *buf, uint64_t len);
+ 
+ ds4_gpu_tensor *ds4_gpu_tensor_alloc(uint64_t bytes);
+ ds4_gpu_tensor *ds4_gpu_tensor_alloc_managed(uint64_t bytes);
+@@ -3800,6 +3806,44 @@ int ds4_gpu_qwen4_dense_mm_tensor(
+         ds4_gpu_tensor *out, const ds4_gpu_tensor *x,
+         const void *model_map, uint64_t model_size, uint64_t weight_offset, uint32_t weight_type,
+         uint32_t n_tokens, uint32_t in_dim, uint32_t out_rows);
++
++/* Bonsai 2.5 Hadamard/sign transforms.  A folded weight is W_f = W D H, so a
++ * matmul reads H (D x) (forward) and a latent lookup table is read back with
++ * D (H x) (inverse).  Both directions work on blocks of `block` values of a
++ * `width`-wide row: H is the normalized Sylvester Walsh-Hadamard matrix, which
++ * is symmetric, so the two directions differ only in whether the sign table is
++ * applied before or after the butterfly.  `perm_*` is the GDN value-head
++ * permutation the reference applies to ssm_out before the signs; all three
++ * zero disables it, and otherwise perm_hd * perm_nk * perm_rep must equal
++ * `width`.  signs[sign_offset + i] is the +1/-1 entry of output position i.
++ *
++ * Every refusal (unsupported block, a width that is not a whole number of
++ * blocks, an overflowing row or stride product, a buffer that is too small, a
++ * sign table that is too short, an in-place permutation) returns 0 before any
++ * kernel is launched. */
++int ds4_gpu_bonsai25_transform_rows_tensor(
++        ds4_gpu_tensor *out, const ds4_gpu_tensor *x, const ds4_gpu_tensor *signs,
++        uint32_t sign_offset, uint32_t rows, uint32_t width, uint32_t block,
++        uint32_t perm_hd, uint32_t perm_nk, uint32_t perm_rep, int inverse);
++
++/* Bonsai 2.5 Q2_0 projection over the group-64 Q2_0 rows at weight_offset:
++ * out[t][row] = sum_k w[row][k] * x[t][k], where a block stores an fp16
++ * magnitude and 64 2-bit codes (-1, 0, +1, +2) times it.  `x` holds the
++ * already transformed activations.  Refusals return 0 before launch. */
++int ds4_gpu_bonsai25_q2_0_mm_tensor(
++        ds4_gpu_tensor *out, const ds4_gpu_tensor *x,
++        const void *model_map, uint64_t model_size, uint64_t weight_offset,
++        uint32_t n_tokens, uint32_t in_dim, uint32_t out_rows);
++
++/* Test oracles for the pre-launch grid guards.  A shape can pass every buffer
++ * check and still be unlaunchable (CUDA's grid y axis is 16-bit), so `kind` 0
++ * reports whether the transform geometry (rows, width, block) fits the grid
++ * axes and `kind` 1 the batched Q2_0 geometry (n_tokens, out_rows); 1 means it
++ * fits.  The refusal counter counts shapes the guards refused, so a test can
++ * tell a pre-launch refusal from a launcher error. */
++int ds4_gpu_bonsai25_test_grid_fits(int kind, uint32_t rows, uint32_t width, uint32_t block,
++                                    uint32_t n_tokens, uint32_t out_rows);
++int ds4_gpu_bonsai25_test_grid_refusals(void);
+ int ds4_gpu_qwen4_hc_lo_act_tensor(ds4_gpu_tensor *lo_act, const ds4_gpu_tensor *lo,
+                                    uint32_t n_tokens, uint32_t n_hc, uint32_t n_rank);
+ int ds4_gpu_qwen4_hc_mix_rows_tensor(ds4_gpu_tensor *mixed, const ds4_gpu_tensor *u, const ds4_gpu_tensor *xn,
+diff --git a/ds4_qwen4_cuda.cuh b/ds4_qwen4_cuda.cuh
+index 7453c4c1..e4fd84db 100644
+--- a/ds4_qwen4_cuda.cuh
++++ b/ds4_qwen4_cuda.cuh
+@@ -2125,10 +2125,17 @@ extern "C" uint64_t ds4_gpu_qwen4_attn_part_floats(uint32_t T, uint32_t H, uint3
+     return (uint64_t)T * H * 64 * (D + 2);
+ }
+ 
++/* The Bonsai 2.5 group-64 Q2_0 rows are not a qwen4 packing, so their
++ * projection lives in ds4_bonsai25_cuda.cuh (included from ds4_cuda.cu after
++ * this file) and this dispatch only forwards the type. */
++extern "C" int ds4_gpu_bonsai25_q2_0_mm_tensor(ds4_gpu_tensor *out, const ds4_gpu_tensor *x,
++        const void *map, uint64_t size, uint64_t off, uint32_t T, uint32_t K, uint32_t M);
++
+ extern "C" int ds4_gpu_qwen4_dense_mm_tensor(ds4_gpu_tensor *out, const ds4_gpu_tensor *x,
+         const void *map, uint64_t size, uint64_t off, uint32_t type, uint32_t T, uint32_t K, uint32_t M) {
+     using namespace qwen4_cuda;
+     if (!T || !K || !M || !tensor(x, (uint64_t)T*K*4) || !tensor(out, (uint64_t)T*M*4)) return 0;
++    if (type == 42) return ds4_gpu_bonsai25_q2_0_mm_tensor(out, x, map, size, off, T, K, M);
+     const uint64_t rb = row_bytes(type,K);
+     if (!rb) return 0;
+     const char *w = weight(map, size, off, rb*M);
+diff --git a/tests/bonsai25_tolerance.h b/tests/bonsai25_tolerance.h
+new file mode 100644
+index 00000000..3186acbe
+--- /dev/null
++++ b/tests/bonsai25_tolerance.h
+@@ -0,0 +1,26 @@
++#ifndef BONSAI25_TOLERANCE_H
++#define BONSAI25_TOLERANCE_H
++
++/* The Task 1 parity contract, in one place so the live harness and the host
++ * test cannot drift apart.
++ *
++ * `stock_vs_prism_q2_0` records the largest accepted deviation between our
++ * selected log-probabilities and the recorded PrismML Q2_0 run: a run is
++ * certified only when both deltas are strictly below those maxima, and the
++ * greedy continuation differs in at most `max_tokens` positions.  A truncated
++ * run (--max-tokens) never certifies anything: full parity needs every
++ * recorded continuation token. */
++
++typedef struct {
++    double max_abs;
++    double max_rel;
++    int max_tokens;
++} bonsai25_tolerance;
++
++static inline int bonsai25_parity_ok(const bonsai25_tolerance *tol, double max_abs,
++                                     double max_rel, int token_mismatches, int truncated) {
++    if (!tol || truncated) return 0;
++    return max_abs < tol->max_abs && max_rel < tol->max_rel && token_mismatches <= tol->max_tokens;
++}
++
++#endif
+diff --git a/tests/test_bonsai25_cuda.c b/tests/test_bonsai25_cuda.c
+new file mode 100644
+index 00000000..172b142e
+--- /dev/null
++++ b/tests/test_bonsai25_cuda.c
+@@ -0,0 +1,739 @@
++#define _POSIX_C_SOURCE 200809L
++#include "bonsai25_test.h"
++#include "qwen35_cuda_test.h"
++
++#include "ds4_gpu.h"
++
++#include <math.h>
++#include <stdint.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++
++/* Bonsai 2.5 on CUDA: the Hadamard/sign transforms and the Q2_0 projection.
++ *
++ * Expected values come from the Task 2 host oracle (tests/bonsai25_test.h,
++ * double precision, no production helper) and from this file's own Q2_0
++ * encoder/decoder.  A folded weight is W_f = W D H, so a matmul input is
++ * H (D x) and a latent lookup row is read back with D (H x); the graph case
++ * below checks both directions end to end against
++ * bonsai25_tiny_graph_ref/matrix, and the fault injections show that a wrong
++ * sign table or a swapped direction changes the rows. */
++
++#define Q2_0_BLOCK 64u
++#define Q2_0_BLOCK_BYTES 18u
++
++/* The reviewed 27B widths, the block every folded tensor is grouped in, and
++ * the GDN value-head geometry (ssm_out reads 6144 = 128 * 48 tiled heads,
++ * grouped as 128 * 3 * 16). */
++enum {
++    BONSAI_E = 5120,
++    BONSAI_V = 6144,
++    BONSAI_F = 17408,
++    BONSAI_BLOCK = 1024,
++    BONSAI_PERM_HD = 128,
++    BONSAI_PERM_NK = 16,
++    BONSAI_PERM_REP = 3,
++};
++
++static void fill_random(float *p, uint64_t n) {
++    for (uint64_t i = 0; i < n; i++) p[i] = q35_random_uniform();
++}
++
++static void fill_signs(uint8_t *s, uint64_t n) {
++    for (uint64_t i = 0; i < n; i++) s[i] = (uint8_t)(q35_random() & 1u);
++}
++
++static void signs_to_floats(float *dst, const uint8_t *src, uint64_t n) {
++    for (uint64_t i = 0; i < n; i++) dst[i] = src[i] ? 1.0f : -1.0f;
++}
++
++/* This file's own Q2_0 codec: 64 values per block, fp16 magnitude, four 2-bit
++ * codes per byte, value (code - 1) * d.  Nothing here calls the kernel it
++ * checks. */
++static void q2_0_encode_block(unsigned char *block, const float *w, float d) {
++    const uint16_t dh = q35_float_to_half(d);
++    memcpy(block, &dh, sizeof(dh));
++    memset(block + 2, 0, Q2_0_BLOCK / 4u);
++    for (unsigned j = 0; j < Q2_0_BLOCK; j++) {
++        int q = d > 0.0f ? (int)lrintf(w[j] / d) + 1 : 1;
++        if (q < 0) q = 0;
++        if (q > 3) q = 3;
++        block[2u + j / 4u] |= (unsigned char)((unsigned)q << (2u * (j % 4u)));
++    }
++}
++
++static double q2_0_value(const unsigned char *row, unsigned k) {
++    const unsigned char *b = row + (size_t)(k / Q2_0_BLOCK) * Q2_0_BLOCK_BYTES;
++    uint16_t dh;
++    memcpy(&dh, b, sizeof(dh));
++    const unsigned j = k % Q2_0_BLOCK;
++    const unsigned q = (b[2u + j / 4u] >> (2u * (j % 4u))) & 3u;
++    return ((double)q - 1.0) * (double)q35_half_to_float(dh);
++}
++
++/* Encode a [rows][cols] float matrix, choosing the block magnitude the
++ * encoder would. */
++static void q2_0_encode(unsigned char *dst, const float *w, unsigned rows, unsigned cols) {
++    const unsigned blocks = cols / Q2_0_BLOCK;
++    for (unsigned r = 0; r < rows; r++) {
++        for (unsigned b = 0; b < blocks; b++) {
++            const float *src = w + (size_t)r * cols + (size_t)b * Q2_0_BLOCK;
++            float amax = 0.0f;
++            for (unsigned j = 0; j < Q2_0_BLOCK; j++) amax = fmaxf(amax, fabsf(src[j]));
++            q2_0_encode_block(dst + (size_t)r * blocks * Q2_0_BLOCK_BYTES +
++                              (size_t)b * Q2_0_BLOCK_BYTES, src, amax);
++        }
++    }
++}
++
++static double max_abs_diff(const double *got, const double *want, uint64_t n, double *scale) {
++    double worst = 0.0, largest = 1.0;
++    for (uint64_t i = 0; i < n; i++) {
++        const double d = fabs(got[i] - want[i]);
++        if (d > worst) worst = d;
++        largest = fmax(largest, fabs(want[i]));
++    }
++    if (scale) *scale = largest;
++    return worst;
++}
++
++/* The same over the f32 rows the kernels write. */
++static double max_abs_diff_f32(const float *got, const double *want, uint64_t n, double *scale) {
++    double worst = 0.0, largest = 1.0;
++    for (uint64_t i = 0; i < n; i++) {
++        const double d = fabs((double)got[i] - want[i]);
++        if (d > worst) worst = d;
++        largest = fmax(largest, fabs(want[i]));
++    }
++    if (scale) *scale = largest;
++    return worst;
++}
++
++/* ------------------------------------------------------------------ */
++/* FWHT and signs at every inventoried block size                      */
++/* ------------------------------------------------------------------ */
++
++static void check_fwht_block(uint32_t block) {
++    const uint32_t rows = 4;
++    float *x = q35_alloc((uint64_t)rows * block * sizeof(float));
++    float *xf = q35_alloc((uint64_t)rows * block * sizeof(float));
++    float *xi = q35_alloc((uint64_t)rows * block * sizeof(float));
++    double *ref = q35_alloc((uint64_t)rows * block * sizeof(double));
++    double *got = q35_alloc((uint64_t)rows * block * sizeof(double));
++    double *matrix = q35_alloc((uint64_t)block * block * sizeof(double));
++    uint8_t *signs = q35_alloc(block);
++    float *sign_floats = q35_alloc((uint64_t)block * sizeof(float));
++
++    fill_random(x, (uint64_t)rows * block);
++    fill_signs(signs, block);
++    signs_to_floats(sign_floats, signs, block);
++
++    ds4_gpu_tensor *gx = q35_upload(x, (uint64_t)rows * block);
++    ds4_gpu_tensor *gf = ds4_gpu_tensor_alloc((uint64_t)rows * block * sizeof(float));
++    ds4_gpu_tensor *gi = ds4_gpu_tensor_alloc((uint64_t)rows * block * sizeof(float));
++    ds4_gpu_tensor *gs = q35_upload(sign_floats, block);
++    q35_require(gf && gi && gs, "transform buffers");
++
++    q35_require(ds4_gpu_bonsai25_transform_rows_tensor(gf, gx, gs, 0, rows, block, block,
++                                                       0, 0, 0, 0), "forward transform dispatch");
++    q35_require(ds4_gpu_bonsai25_transform_rows_tensor(gi, gx, gs, 0, rows, block, block,
++                                                       0, 0, 0, 1), "inverse transform dispatch");
++    q35_require(ds4_gpu_tensor_read(gf, 0, xf, (uint64_t)rows * block * sizeof(float)) != 0,
++                "read forward rows");
++    q35_require(ds4_gpu_tensor_read(gi, 0, xi, (uint64_t)rows * block * sizeof(float)) != 0,
++                "read inverse rows");
++
++    /* The butterfly reference, and for the small blocks the explicit
++     * normalized Hadamard matrix as a second, independent path. */
++    bonsai25_hadamard_matrix_ref(matrix, block);
++    for (uint32_t r = 0; r < rows; r++) {
++        const float *row = x + (uint64_t)r * block;
++        for (uint32_t i = 0; i < block; i++) ref[i] = (double)row[i];
++        bonsai25_sign_ref(ref, block, signs);
++        bonsai25_fwht_ref(ref, block, false);
++        for (uint32_t i = 0; i < block; i++) got[i] = (double)xf[(uint64_t)r * block + i];
++        double scale = 1.0;
++        const double worst = max_abs_diff(got, ref, block, &scale);
++        if (worst > 1e-5 * scale) {
++            fprintf(stderr, "bonsai cuda: forward block %u row %u differs by %g (scale %g)\n",
++                    block, r, worst, scale);
++            exit(1);
++        }
++        if (block <= 16) {
++            for (uint32_t i = 0; i < block; i++) {
++                double acc = 0.0;
++                for (uint32_t j = 0; j < block; j++) {
++                    acc += matrix[(uint64_t)i * block + j] *
++                           ((double)row[j] * (signs[j] ? 1.0 : -1.0));
++                }
++                ref[i] = acc;
++            }
++            const double matrix_worst = max_abs_diff(got, ref, block, &scale);
++            if (matrix_worst > 1e-5 * scale) {
++                fprintf(stderr, "bonsai cuda: forward block %u row %u differs from the matrix by %g\n",
++                        block, r, matrix_worst);
++                exit(1);
++            }
++        }
++        for (uint32_t i = 0; i < block; i++) ref[i] = (double)row[i];
++        bonsai25_fwht_ref(ref, block, true);
++        bonsai25_sign_ref(ref, block, signs);
++        for (uint32_t i = 0; i < block; i++) got[i] = (double)xi[(uint64_t)r * block + i];
++        const double inverse_worst = max_abs_diff(got, ref, block, &scale);
++        if (inverse_worst > 1e-5 * scale) {
++            fprintf(stderr, "bonsai cuda: inverse block %u row %u differs by %g (scale %g)\n",
++                    block, r, inverse_worst, scale);
++            exit(1);
++        }
++    }
++
++    ds4_gpu_tensor_free(gs);
++    ds4_gpu_tensor_free(gi);
++    ds4_gpu_tensor_free(gf);
++    ds4_gpu_tensor_free(gx);
++    free(sign_floats);
++    free(signs);
++    free(matrix);
++    free(got);
++    free(ref);
++    free(xi);
++    free(xf);
++    free(x);
++}
++
++static void check_fwht_blocks(void) {
++    const uint32_t blocks[] = {2, 4, 8, 16, 32, 256, 1024, 4096};
++    for (size_t i = 0; i < sizeof(blocks) / sizeof(blocks[0]); i++) check_fwht_block(blocks[i]);
++}
++
++/* ------------------------------------------------------------------ */
++/* Row counts that cross the projection dispatch boundaries            */
++/* ------------------------------------------------------------------ */
++
++static void check_row_widths(void) {
++    const uint32_t counts[] = {1, 2, 4, 8, 31, 32, 33};
++    const uint32_t width = BONSAI_BLOCK, block = BONSAI_BLOCK;
++    for (size_t c = 0; c < sizeof(counts) / sizeof(counts[0]); c++) {
++        const uint32_t rows = counts[c];
++        float *x = q35_alloc((uint64_t)rows * width * sizeof(float));
++        float *got = q35_alloc((uint64_t)rows * width * sizeof(float));
++        double *ref = q35_alloc(width * sizeof(double));
++        uint8_t *signs = q35_alloc(width);
++        float *sign_floats = q35_alloc((uint64_t)width * sizeof(float));
++        fill_random(x, (uint64_t)rows * width);
++        fill_signs(signs, width);
++        signs_to_floats(sign_floats, signs, width);
++        ds4_gpu_tensor *gx = q35_upload(x, (uint64_t)rows * width);
++        ds4_gpu_tensor *gf = ds4_gpu_tensor_alloc((uint64_t)rows * width * sizeof(float));
++        ds4_gpu_tensor *gs = q35_upload(sign_floats, width);
++        q35_require(gf && gs, "row-width buffers");
++        q35_require(ds4_gpu_bonsai25_transform_rows_tensor(gf, gx, gs, 0, rows, width, block,
++                                                           0, 0, 0, 0), "row-width transform");
++        q35_require(ds4_gpu_tensor_read(gf, 0, got, (uint64_t)rows * width * sizeof(float)) != 0,
++                    "read row-width rows");
++        for (uint32_t r = 0; r < rows; r++) {
++            for (uint32_t i = 0; i < width; i++) ref[i] = (double)x[(uint64_t)r * width + i];
++            bonsai25_sign_ref(ref, width, signs);
++            bonsai25_fwht_ref(ref, width, false);
++            double scale = 1.0;
++            const double worst = max_abs_diff_f32(got + (uint64_t)r * width, ref, width, &scale);
++            if (worst > 1e-5 * scale) {
++                fprintf(stderr, "bonsai cuda: %u rows differ by %g at row %u\n", rows, worst, r);
++                exit(1);
++            }
++        }
++        ds4_gpu_tensor_free(gs);
++        ds4_gpu_tensor_free(gf);
++        ds4_gpu_tensor_free(gx);
++        free(sign_floats);
++        free(signs);
++        free(ref);
++        free(got);
++        free(x);
++    }
++}
++
++/* ------------------------------------------------------------------ */
++/* Refusals: everything below must fail before a kernel is launched    */
++/* ------------------------------------------------------------------ */
++
++static void check_transform_refusals(void) {
++    const uint32_t width = 64, block = 16, rows = 2;
++    float xbuf[64 * 2], sbuf[64];
++    fill_random(xbuf, 64 * 2);
++    for (uint32_t i = 0; i < 64; i++) sbuf[i] = (i & 1u) ? 1.0f : -1.0f;
++    ds4_gpu_tensor *gx = q35_upload(xbuf, 64 * 2);
++    ds4_gpu_tensor *go = ds4_gpu_tensor_alloc(64 * 2 * sizeof(float));
++    ds4_gpu_tensor *gs = q35_upload(sbuf, 64);
++    ds4_gpu_tensor *small = ds4_gpu_tensor_alloc(16 * sizeof(float));
++    q35_require(go && gs && small, "refusal buffers");
++    q35_require(ds4_gpu_bonsai25_transform_rows_tensor(go, gx, gs, 0, rows, width, block, 0, 0, 0, 0),
++                "the accepted baseline transform");
++
++    q35_require(!ds4_gpu_bonsai25_transform_rows_tensor(NULL, gx, gs, 0, rows, width, block, 0, 0, 0, 0),
++                "a null destination is refused");
++    q35_require(!ds4_gpu_bonsai25_transform_rows_tensor(go, NULL, gs, 0, rows, width, block, 0, 0, 0, 0),
++                "a null source is refused");
++    q35_require(!ds4_gpu_bonsai25_transform_rows_tensor(go, gx, NULL, 0, rows, width, block, 0, 0, 0, 0),
++                "a null sign table is refused");
++    q35_require(!ds4_gpu_bonsai25_transform_rows_tensor(go, gx, gs, 0, 0, width, block, 0, 0, 0, 0),
++                "zero rows are refused");
++    q35_require(!ds4_gpu_bonsai25_transform_rows_tensor(go, gx, gs, 0, rows, 0, block, 0, 0, 0, 0),
++                "a zero width is refused");
++    q35_require(!ds4_gpu_bonsai25_transform_rows_tensor(go, gx, gs, 0, rows, width, 0, 0, 0, 0, 0),
++                "block 0 is refused");
++    q35_require(!ds4_gpu_bonsai25_transform_rows_tensor(go, gx, gs, 0, rows, width, 3, 0, 0, 0, 0),
++                "block 3 is refused");
++    q35_require(!ds4_gpu_bonsai25_transform_rows_tensor(go, gx, gs, 0, rows, width, 8192, 0, 0, 0, 0),
++                "block 8192 is refused");
++    q35_require(!ds4_gpu_bonsai25_transform_rows_tensor(go, gx, gs, 0, rows, width, 128, 0, 0, 0, 0),
++                "a width below the block is refused");
++    q35_require(!ds4_gpu_bonsai25_transform_rows_tensor(go, gx, gs, 0, 1, 48, 32, 0, 0, 0, 0),
++                "a width that is not a whole number of blocks is refused");
++    q35_require(!ds4_gpu_bonsai25_transform_rows_tensor(go, gx, gs, 0, rows, width, block, 8, 8, 2, 0),
++                "a permutation whose product misses the width is refused");
++    q35_require(!ds4_gpu_bonsai25_transform_rows_tensor(go, gx, gs, 0, rows, width, block, 16, 0, 4, 0),
++                "a permutation with a zero factor is refused");
++    q35_require(!ds4_gpu_bonsai25_transform_rows_tensor(gx, gx, gs, 0, rows, width, block, 16, 4, 1, 0),
++                "an in-place permutation is refused");
++    q35_require(!ds4_gpu_bonsai25_transform_rows_tensor(go, gx, gs, 60, rows, width, block, 0, 0, 0, 0),
++                "a sign table that is too short is refused");
++    q35_require(!ds4_gpu_bonsai25_transform_rows_tensor(small, gx, gs, 0, rows, width, block, 0, 0, 0, 0),
++                "a destination that is too small is refused");
++    q35_require(!ds4_gpu_bonsai25_transform_rows_tensor(go, gx, gs, 0, 0xffffffffu, 0xffffffffu, 2, 0, 0, 0, 0),
++                "an overflowing row and width product is refused");
++    q35_require(!ds4_gpu_bonsai25_transform_rows_tensor(go, gx, gs, 0, 0xffffffffu, 4096, 1024, 0, 0, 0, 0),
++                "an oversized row count is refused");
++
++    ds4_gpu_tensor_free(small);
++    ds4_gpu_tensor_free(gs);
++    ds4_gpu_tensor_free(go);
++    ds4_gpu_tensor_free(gx);
++}
++
++/* ------------------------------------------------------------------ */
++/* Launch geometry                                                     */
++/* ------------------------------------------------------------------ */
++
++/* A shape can pass every buffer check and still be unlaunchable: CUDA's grid y
++ * axis is 16-bit, so a 131072-wide row of 2-value blocks asks for 65536
++ * blocks.  These cases are small (512 KiB per buffer), so only the grid guard
++ * can refuse them, and the refusal counter proves the refusal happened before
++ * the launcher saw the geometry. */
++static void check_launch_geometry(void) {
++    q35_require(ds4_gpu_bonsai25_test_grid_fits(0, 2, 64, 16, 0, 0) == 1,
++                "a four-block transform fits the grid");
++    q35_require(ds4_gpu_bonsai25_test_grid_fits(0, 1, 131070, 2, 0, 0) == 1,
++                "the largest transform block count fits the grid");
++    q35_require(ds4_gpu_bonsai25_test_grid_fits(0, 1, 131072, 2, 0, 0) == 0,
++                "one transform block past the grid y limit does not fit");
++    q35_require(ds4_gpu_bonsai25_test_grid_fits(0, 0x80000000u, 4096, 1024, 0, 0) == 0,
++                "a row count past the grid x limit does not fit");
++    q35_require(ds4_gpu_bonsai25_test_grid_fits(1, 0, 0, 0, 1, 1) == 1,
++                "a single-token Q2_0 group fits the grid");
++    q35_require(ds4_gpu_bonsai25_test_grid_fits(1, 0, 0, 0, 524280, 1) == 1,
++                "the largest Q2_0 token-group count fits the grid");
++    q35_require(ds4_gpu_bonsai25_test_grid_fits(1, 0, 0, 0, 524281, 1) == 0,
++                "one Q2_0 token group past the grid y limit does not fit");
++
++    /* the entry point refuses the 131072/2 shape before launching it */
++    const uint32_t wide = 131072u, block = 2u;
++    float *xbuf = q35_alloc((uint64_t)wide * sizeof(float));
++    float *sbuf = q35_alloc((uint64_t)wide * sizeof(float));
++    for (uint32_t i = 0; i < wide; i++) {
++        xbuf[i] = q35_random_uniform() * 2.0f - 1.0f;
++        sbuf[i] = (i & 1u) ? 1.0f : -1.0f;
++    }
++    ds4_gpu_tensor *gx = q35_upload(xbuf, wide);
++    ds4_gpu_tensor *go = ds4_gpu_tensor_alloc((uint64_t)wide * sizeof(float));
++    ds4_gpu_tensor *gs = q35_upload(sbuf, wide);
++    q35_require(gx && go && gs, "the wide transform buffers");
++    const int refusals_before = ds4_gpu_bonsai25_test_grid_refusals();
++    q35_require(!ds4_gpu_bonsai25_transform_rows_tensor(go, gx, gs, 0, 1, wide, block, 0, 0, 0, 0),
++                "a transform one block past the grid y limit is refused");
++    q35_require(ds4_gpu_bonsai25_test_grid_refusals() == refusals_before + 1,
++                "the wide transform is refused before the launch, not by it");
++
++    /* the largest launchable block count is accepted and is the 2-point
++     * transform of every pair */
++    const uint32_t edge = 65535u * block;
++    float *ebuf = q35_alloc((uint64_t)edge * sizeof(float));
++    for (uint32_t i = 0; i < edge; i++) ebuf[i] = xbuf[i];
++    ds4_gpu_tensor *gex = q35_upload(ebuf, edge);
++    ds4_gpu_tensor *geo = ds4_gpu_tensor_alloc((uint64_t)edge * sizeof(float));
++    q35_require(gex && geo, "the boundary transform buffers");
++    q35_require(ds4_gpu_bonsai25_transform_rows_tensor(geo, gex, gs, 0, 1, edge, block, 0, 0, 0, 0),
++                "the largest launchable transform is accepted");
++    double *want = q35_alloc((uint64_t)edge * sizeof(double));
++    const double norm = 1.0 / sqrt(2.0);
++    for (uint32_t k = 0; k < edge / 2u; k++) {
++        const double a = (double)xbuf[2u * k] * (double)sbuf[2u * k];
++        const double b = (double)xbuf[2u * k + 1u] * (double)sbuf[2u * k + 1u];
++        want[2u * k] = (a + b) * norm;
++        want[2u * k + 1u] = (a - b) * norm;
++    }
++    q35_check_tensor("the largest launchable transform", geo, want, edge, 1e-6);
++
++    free(want);
++    ds4_gpu_tensor_free(geo);
++    ds4_gpu_tensor_free(gex);
++    free(ebuf);
++    ds4_gpu_tensor_free(gs);
++    ds4_gpu_tensor_free(go);
++    ds4_gpu_tensor_free(gx);
++    free(sbuf);
++    free(xbuf);
++}
++
++/* ------------------------------------------------------------------ */
++/* The Q2_0 projection                                                 */
++/* ------------------------------------------------------------------ */
++
++static void check_q2_0_rows(uint32_t tokens, uint32_t cols, uint32_t out_rows) {
++    float *w = q35_alloc((uint64_t)out_rows * cols * sizeof(float));
++    float *x = q35_alloc((uint64_t)tokens * cols * sizeof(float));
++    float *got = q35_alloc((uint64_t)tokens * out_rows * sizeof(float));
++    double *ref = q35_alloc((uint64_t)tokens * out_rows * sizeof(double));
++    const uint64_t weight_bytes = (uint64_t)out_rows * (cols / Q2_0_BLOCK) * Q2_0_BLOCK_BYTES;
++    unsigned char *packed = q35_alloc(weight_bytes);
++
++    fill_random(w, (uint64_t)out_rows * cols);
++    fill_random(x, (uint64_t)tokens * cols);
++    q2_0_encode(packed, w, out_rows, cols);
++
++    q35_arena arena;
++    q35_arena_init(&arena, weight_bytes);
++    const uint64_t off = q35_arena_add(&arena, packed, weight_bytes);
++    q35_arena_bind(&arena);
++
++    ds4_gpu_tensor *gx = q35_upload(x, (uint64_t)tokens * cols);
++    ds4_gpu_tensor *go = ds4_gpu_tensor_alloc((uint64_t)tokens * out_rows * sizeof(float));
++    q35_require(go != NULL, "projection output buffer");
++    q35_require(ds4_gpu_bonsai25_q2_0_mm_tensor(go, gx, arena.base, arena.size, off, tokens, cols, out_rows),
++                "Q2_0 projection dispatch");
++    q35_require(ds4_gpu_tensor_read(go, 0, got, (uint64_t)tokens * out_rows * sizeof(float)) != 0,
++                "read projection rows");
++
++    for (uint32_t t = 0; t < tokens; t++) {
++        for (uint32_t r = 0; r < out_rows; r++) {
++            double acc = 0.0;
++            for (uint32_t k = 0; k < cols; k++) {
++                acc += q2_0_value(packed + (size_t)r * (cols / Q2_0_BLOCK) * Q2_0_BLOCK_BYTES, k) *
++                       (double)x[(size_t)t * cols + k];
++            }
++            ref[(size_t)t * out_rows + r] = acc;
++        }
++    }
++    double scale = 1.0;
++    const double worst = max_abs_diff_f32(got, ref, (uint64_t)tokens * out_rows, &scale);
++    if (worst > 1e-4 * scale) {
++        fprintf(stderr, "bonsai cuda: Q2_0 %ux%u over %u rows differs by %g (scale %g)\n",
++                out_rows, cols, tokens, worst, scale);
++        exit(1);
++    }
++
++    ds4_gpu_tensor_free(go);
++    ds4_gpu_tensor_free(gx);
++    q35_arena_free(&arena);
++    free(packed);
++    free(ref);
++    free(got);
++    free(x);
++    free(w);
++}
++
++static void check_q2_0_mm(void) {
++    const uint32_t tokens[] = {1, 2, 4, 8, 31, 32, 33};
++    const uint32_t cols[] = {64, 256, BONSAI_BLOCK};
++    const uint32_t out_rows[] = {1, 3, 17};
++    for (size_t t = 0; t < sizeof(tokens) / sizeof(tokens[0]); t++) {
++        for (size_t c = 0; c < sizeof(cols) / sizeof(cols[0]); c++) {
++            for (size_t r = 0; r < sizeof(out_rows) / sizeof(out_rows[0]); r++) {
++                check_q2_0_rows(tokens[t], cols[c], out_rows[r]);
++            }
++        }
++    }
++    check_q2_0_rows(2, BONSAI_E, 3);
++    check_q2_0_rows(1, BONSAI_F, 2);
++}
++
++static void check_q2_0_refusals(void) {
++    const uint32_t cols = 128, out_rows = 2, tokens = 1;
++    const uint64_t weight_bytes = (uint64_t)out_rows * (cols / Q2_0_BLOCK) * Q2_0_BLOCK_BYTES;
++    unsigned char *packed = q35_alloc(weight_bytes);
++    float x[128];
++    memset(packed, 0, weight_bytes);
++    fill_random(x, 128);
++
++    q35_arena arena;
++    q35_arena_init(&arena, weight_bytes);
++    const uint64_t off = q35_arena_add(&arena, packed, weight_bytes);
++    q35_arena_bind(&arena);
++
++    ds4_gpu_tensor *gx = q35_upload(x, 128);
++    ds4_gpu_tensor *go = ds4_gpu_tensor_alloc((uint64_t)tokens * out_rows * sizeof(float));
++    /* one output row of one token is 8 bytes, so this is below it */
++    ds4_gpu_tensor *small = ds4_gpu_tensor_alloc(4);
++    q35_require(go && small, "projection refusal buffers");
++    q35_require(ds4_gpu_bonsai25_q2_0_mm_tensor(go, gx, arena.base, arena.size, off, tokens, cols, out_rows),
++                "the accepted baseline projection");
++
++    q35_require(!ds4_gpu_bonsai25_q2_0_mm_tensor(NULL, gx, arena.base, arena.size, off, tokens, cols, out_rows),
++                "a null destination is refused");
++    q35_require(!ds4_gpu_bonsai25_q2_0_mm_tensor(go, NULL, arena.base, arena.size, off, tokens, cols, out_rows),
++                "a null input is refused");
++    q35_require(!ds4_gpu_bonsai25_q2_0_mm_tensor(go, gx, NULL, arena.size, off, tokens, cols, out_rows),
++                "a null model map is refused");
++    q35_require(!ds4_gpu_bonsai25_q2_0_mm_tensor(go, gx, arena.base, arena.size, off, 0, cols, out_rows),
++                "zero tokens are refused");
++    q35_require(!ds4_gpu_bonsai25_q2_0_mm_tensor(go, gx, arena.base, arena.size, off, tokens, 0, out_rows),
++                "a zero input width is refused");
++    q35_require(!ds4_gpu_bonsai25_q2_0_mm_tensor(go, gx, arena.base, arena.size, off, tokens, 65, out_rows),
++                "an input width that is not a whole number of Q2_0 blocks is refused");
++    q35_require(!ds4_gpu_bonsai25_q2_0_mm_tensor(go, gx, arena.base, arena.size, off, tokens, cols, 0),
++                "zero output rows are refused");
++    q35_require(!ds4_gpu_bonsai25_q2_0_mm_tensor(go, gx, arena.base, arena.size, off + 1, tokens, cols, out_rows),
++                "a weight offset whose rows run past the map is refused");
++    q35_require(!ds4_gpu_bonsai25_q2_0_mm_tensor(go, gx, arena.base, arena.size - 1, off, tokens, cols, out_rows),
++                "a weight row that runs past the map is refused");
++    q35_require(!ds4_gpu_bonsai25_q2_0_mm_tensor(small, gx, arena.base, arena.size, off, tokens, cols, out_rows),
++                "a destination that is too small is refused");
++    q35_require(!ds4_gpu_bonsai25_q2_0_mm_tensor(go, gx, arena.base, arena.size, off, tokens, 0xffffffc0u, out_rows),
++                "an input width above the kernel limit is refused");
++    q35_require(!ds4_gpu_bonsai25_q2_0_mm_tensor(go, gx, arena.base, arena.size, off, tokens, cols, 0xffffffffu),
++                "an output row count above the kernel limit is refused");
++    q35_require(!ds4_gpu_bonsai25_q2_0_mm_tensor(go, gx, arena.base, arena.size, off, 0xffffffffu, 64, 0xffffffffu),
++                "an overflowing token and row product is refused");
++
++    ds4_gpu_tensor_free(small);
++    ds4_gpu_tensor_free(go);
++    ds4_gpu_tensor_free(gx);
++    q35_arena_free(&arena);
++    free(packed);
++}
++
++/* ------------------------------------------------------------------ */
++/* End to end: the transform and the projection against the tiny graph */
++/* ------------------------------------------------------------------ */
++
++/* Encode {-1, 0, +1} weights exactly: every block magnitude is 1 and every
++ * code is one the decoder maps back to the stored value, so the device
++ * projection must reproduce the double oracle's product. */
++static void encode_ternary(unsigned char *dst, const float *w, unsigned rows, unsigned cols) {
++    const unsigned blocks = cols / Q2_0_BLOCK;
++    for (unsigned r = 0; r < rows; r++) {
++        for (unsigned b = 0; b < blocks; b++) {
++            float block[Q2_0_BLOCK];
++            for (unsigned j = 0; j < Q2_0_BLOCK; j++) block[j] = w[(size_t)r * cols + (size_t)b * Q2_0_BLOCK + j];
++            q2_0_encode_block(dst + (size_t)r * blocks * Q2_0_BLOCK_BYTES +
++                              (size_t)b * Q2_0_BLOCK_BYTES, block, 1.0f);
++        }
++    }
++}
++
++static void check_graph_rows(uint32_t tokens, uint32_t cols, uint32_t out_rows, int inverse,
++                             bool matrix_reference) {
++    float *w = q35_alloc((uint64_t)out_rows * cols * sizeof(float));
++    float *x = q35_alloc((uint64_t)tokens * cols * sizeof(float));
++    float *xf = q35_alloc((uint64_t)tokens * cols * sizeof(float));
++    float *got = q35_alloc((uint64_t)tokens * out_rows * sizeof(float));
++    double *w_ref = q35_alloc((uint64_t)out_rows * cols * sizeof(double));
++    double *x_ref = q35_alloc((uint64_t)tokens * cols * sizeof(double));
++    double *ref = q35_alloc((uint64_t)tokens * out_rows * sizeof(double));
++    uint8_t *signs = q35_alloc(cols);
++    float *sign_floats = q35_alloc((uint64_t)cols * sizeof(float));
++    const uint64_t weight_bytes = (uint64_t)out_rows * (cols / Q2_0_BLOCK) * Q2_0_BLOCK_BYTES;
++    unsigned char *packed = q35_alloc(weight_bytes);
++
++    for (uint64_t i = 0; i < (uint64_t)out_rows * cols; i++) {
++        const uint32_t pick = q35_random() % 3u;
++        w[i] = pick == 0 ? -1.0f : pick == 1 ? 0.0f : 1.0f;
++    }
++    fill_random(x, (uint64_t)tokens * cols);
++    fill_signs(signs, cols);
++    signs_to_floats(sign_floats, signs, cols);
++    encode_ternary(packed, w, out_rows, cols);
++    for (uint64_t i = 0; i < (uint64_t)out_rows * cols; i++) {
++        w_ref[i] = q2_0_value(packed + (i / cols) * (cols / Q2_0_BLOCK) * Q2_0_BLOCK_BYTES, (unsigned)(i % cols));
++    }
++    for (uint64_t i = 0; i < (uint64_t)tokens * cols; i++) x_ref[i] = (double)x[i];
++
++    q35_arena arena;
++    q35_arena_init(&arena, weight_bytes);
++    const uint64_t off = q35_arena_add(&arena, packed, weight_bytes);
++    q35_arena_bind(&arena);
++
++    ds4_gpu_tensor *gx = q35_upload(x, (uint64_t)tokens * cols);
++    ds4_gpu_tensor *gxf = ds4_gpu_tensor_alloc((uint64_t)tokens * cols * sizeof(float));
++    ds4_gpu_tensor *gs = q35_upload(sign_floats, cols);
++    ds4_gpu_tensor *go = ds4_gpu_tensor_alloc((uint64_t)tokens * out_rows * sizeof(float));
++    q35_require(gxf && gs && go, "graph buffers");
++    q35_require(ds4_gpu_bonsai25_transform_rows_tensor(gxf, gx, gs, 0, tokens, cols, cols,
++                                                       0, 0, 0, inverse), "graph transform dispatch");
++    q35_require(ds4_gpu_bonsai25_q2_0_mm_tensor(go, gxf, arena.base, arena.size, off, tokens, cols, out_rows),
++                "graph projection dispatch");
++    q35_require(ds4_gpu_tensor_read(go, 0, got, (uint64_t)tokens * out_rows * sizeof(float)) != 0,
++                "read graph rows");
++    q35_require(ds4_gpu_tensor_read(gxf, 0, xf, (uint64_t)tokens * cols * sizeof(float)) != 0,
++                "read transformed rows");
++
++    if (matrix_reference) {
++        bonsai25_tiny_graph_matrix(w_ref, out_rows, cols, signs, x_ref, tokens, inverse != 0, ref);
++    } else {
++        bonsai25_tiny_graph_ref(w_ref, out_rows, cols, signs, x_ref, tokens, inverse != 0, ref);
++    }
++    double scale = 1.0;
++    const double worst = max_abs_diff_f32(got, ref, (uint64_t)tokens * out_rows, &scale);
++    if (worst > 1e-4 * scale) {
++        fprintf(stderr, "bonsai cuda: graph %ux%u over %u rows (%s) differs by %g (scale %g)\n",
++                out_rows, cols, tokens, inverse ? "inverse" : "forward", worst, scale);
++        exit(1);
++    }
++
++    /* Non-vacuity: one flipped sign entry, or the other direction, has to
++     * change the rows this comparison sees. */
++    float *wrong = q35_alloc((uint64_t)cols * sizeof(float));
++    memcpy(wrong, sign_floats, (uint64_t)cols * sizeof(float));
++    wrong[cols / 2] = -wrong[cols / 2];
++    ds4_gpu_tensor *gsw = q35_upload(wrong, cols);
++    q35_require(gsw != NULL, "wrong-sign table");
++    q35_require(ds4_gpu_bonsai25_transform_rows_tensor(gxf, gx, gsw, 0, tokens, cols, cols,
++                                                       0, 0, 0, inverse), "wrong-sign transform");
++    q35_require(ds4_gpu_bonsai25_q2_0_mm_tensor(go, gxf, arena.base, arena.size, off, tokens, cols, out_rows),
++                "wrong-sign projection");
++    q35_require(ds4_gpu_tensor_read(go, 0, got, (uint64_t)tokens * out_rows * sizeof(float)) != 0,
++                "read wrong-sign rows");
++    const double sign_delta = max_abs_diff_f32(got, ref, (uint64_t)tokens * out_rows, NULL);
++    if (sign_delta < 1e-2) {
++        fprintf(stderr, "bonsai cuda: a flipped sign entry left the rows within %g\n", sign_delta);
++        exit(1);
++    }
++    q35_require(ds4_gpu_bonsai25_transform_rows_tensor(gxf, gx, gs, 0, tokens, cols, cols,
++                                                       0, 0, 0, !inverse), "swapped-direction transform");
++    q35_require(ds4_gpu_bonsai25_q2_0_mm_tensor(go, gxf, arena.base, arena.size, off, tokens, cols, out_rows),
++                "swapped-direction projection");
++    q35_require(ds4_gpu_tensor_read(go, 0, got, (uint64_t)tokens * out_rows * sizeof(float)) != 0,
++                "read swapped-direction rows");
++    const double direction_delta = max_abs_diff_f32(got, ref, (uint64_t)tokens * out_rows, NULL);
++    if (direction_delta < 1e-2) {
++        fprintf(stderr, "bonsai cuda: the swapped direction left the rows within %g\n", direction_delta);
++        exit(1);
++    }
++
++    ds4_gpu_tensor_free(gsw);
++    free(wrong);
++    ds4_gpu_tensor_free(go);
++    ds4_gpu_tensor_free(gs);
++    ds4_gpu_tensor_free(gxf);
++    ds4_gpu_tensor_free(gx);
++    q35_arena_free(&arena);
++    free(packed);
++    free(sign_floats);
++    free(signs);
++    free(ref);
++    free(x_ref);
++    free(w_ref);
++    free(got);
++    free(xf);
++    free(x);
++    free(w);
++}
++
++static void check_graph(void) {
++    /* The projection only reads whole Q2_0 blocks, so a graph row is a whole
++     * number of 64-value groups; the transform's own 8/16-value blocks are
++     * covered above. */
++    const uint32_t tokens[] = {1, 2, 4};
++    const uint32_t cols[] = {64, 128, BONSAI_BLOCK};
++    const uint32_t out_rows[] = {3, 5};
++    for (size_t t = 0; t < sizeof(tokens) / sizeof(tokens[0]); t++) {
++        for (size_t c = 0; c < sizeof(cols) / sizeof(cols[0]); c++) {
++            for (size_t r = 0; r < sizeof(out_rows) / sizeof(out_rows[0]); r++) {
++                for (int inverse = 0; inverse < 2; inverse++) {
++                    check_graph_rows(tokens[t], cols[c], out_rows[r], inverse,
++                                     cols[c] == 64 && (t + c + r) % 2 == 0);
++                }
++            }
++        }
++    }
++}
++
++/* The GDN value-head permutation the reference folds into ssm_out: the tiled
++ * [hd][n_v] input is read in grouped [hd][rep][nk] order before the signs. */
++static void check_gdn_permutation(void) {
++    const uint32_t width = BONSAI_V, block = BONSAI_BLOCK, rows = 2;
++    float *x = q35_alloc((uint64_t)rows * width * sizeof(float));
++    float *got = q35_alloc((uint64_t)rows * width * sizeof(float));
++    double *want = q35_alloc((uint64_t)rows * width * sizeof(double));
++    double *permuted = q35_alloc(width * sizeof(double));
++    uint8_t *signs = q35_alloc(width);
++    float *sign_floats = q35_alloc((uint64_t)width * sizeof(float));
++    fill_random(x, (uint64_t)rows * width);
++    fill_signs(signs, width);
++    signs_to_floats(sign_floats, signs, width);
++
++    ds4_gpu_tensor *gx = q35_upload(x, (uint64_t)rows * width);
++    ds4_gpu_tensor *go = ds4_gpu_tensor_alloc((uint64_t)rows * width * sizeof(float));
++    ds4_gpu_tensor *gs = q35_upload(sign_floats, width);
++    q35_require(go && gs, "permutation buffers");
++    q35_require(ds4_gpu_bonsai25_transform_rows_tensor(go, gx, gs, 0, rows, width, block,
++                                                       BONSAI_PERM_HD, BONSAI_PERM_NK, BONSAI_PERM_REP, 0),
++                "permuted transform dispatch");
++    q35_require(ds4_gpu_tensor_read(go, 0, got, (uint64_t)rows * width * sizeof(float)) != 0,
++                "read permuted rows");
++
++    for (uint32_t r = 0; r < rows; r++) {
++        const float *src = x + (uint64_t)r * width;
++        for (uint32_t o = 0; o < width; o++) {
++            const uint32_t d = o % BONSAI_PERM_HD, q = o / BONSAI_PERM_HD;
++            const uint32_t rep = q % BONSAI_PERM_REP, nk = q / BONSAI_PERM_REP;
++            const uint32_t j = rep * BONSAI_PERM_NK + nk;
++            permuted[o] = (double)src[d + BONSAI_PERM_HD * j];
++        }
++        bonsai25_sign_ref(permuted, width, signs);
++        for (uint32_t b = 0; b < width / block; b++) bonsai25_fwht_ref(permuted + (uint64_t)b * block, block, false);
++        memcpy(want, permuted, (uint64_t)width * sizeof(double));
++        double scale = 1.0;
++        const double worst = max_abs_diff_f32(got + (uint64_t)r * width, want, width, &scale);
++        if (worst > 1e-5 * scale) {
++            fprintf(stderr, "bonsai cuda: the GDN value-head permutation differs by %g\n", worst);
++            exit(1);
++        }
++    }
++
++    ds4_gpu_tensor_free(gs);
++    ds4_gpu_tensor_free(go);
++    ds4_gpu_tensor_free(gx);
++    free(sign_floats);
++    free(signs);
++    free(permuted);
++    free(want);
++    free(got);
++    free(x);
++}
++
++int main(void) {
++    q35_init();
++    /* A gate result only counts when it came from the GPU the gate names, so
++     * the harness proves which device the backend opened instead of trusting
++     * CUDA_VISIBLE_DEVICES indexing. */
++    char device[128] = {0};
++    q35_require(ds4_gpu_device_name(device, sizeof(device)) == 1,
++                "cannot read the CUDA device name");
++    const char *want_device = getenv("BONSAI25_DEVICE_NAME");
++    q35_require(!want_device || !strcmp(device, want_device),
++                "the backend opened another device than BONSAI25_DEVICE_NAME");
++    printf("device: %s\n", device);
++    check_fwht_blocks();
++    check_row_widths();
++    check_transform_refusals();
++    check_launch_geometry();
++    check_q2_0_mm();
++    check_q2_0_refusals();
++    check_graph();
++    check_gdn_permutation();
++    q35_cleanup();
++    printf("all Bonsai 2.5 CUDA tests passed\n");
++    return 0;
++}
+diff --git a/tests/test_bonsai25_host.c b/tests/test_bonsai25_host.c
+index 50fb14a4..02151178 100644
+--- a/tests/test_bonsai25_host.c
++++ b/tests/test_bonsai25_host.c
+@@ -20,6 +20,7 @@
+ #include "../ds4.c"
+ #include "bonsai25_signs.h"
+ #include "bonsai25_test.h"
++#include "bonsai25_tolerance.h"
+ 
+ static void fail(const char *what) {
+     fprintf(stderr, "bonsai25 host test: %s\n", what);
+@@ -204,6 +205,36 @@ static void expect_layout_error(const ds4_tensor *t, uint32_t block, const char
+            "a refused layout stays zeroed");
+ }
+ 
++/* ---- the parity predicate --------------------------------------------- */
++
++/* The live harness certifies a run only through this predicate, so the rules
++ * are pinned here without a device or a model: the recorded RTX 3060 deltas are
++ * strictly below both maxima and pass, an exactly-at-limit delta does not pass
++ * (the contract is strict), one mismatch more than allowed fails, and a
++ * truncated run never certifies. */
++static void check_parity_tolerance(void) {
++    const bonsai25_tolerance tol = {0.097, 0.053, 1};
++    expect(bonsai25_parity_ok(&tol, 0.043278, 0.018606, 0, 0),
++           "the recorded run is certified");
++    expect(bonsai25_parity_ok(&tol, nextafter(0.097, 0.0), nextafter(0.053, 0.0), 0, 0),
++           "deltas just below the maxima are certified");
++    expect(!bonsai25_parity_ok(&tol, 0.097, 0.0, 0, 0),
++           "an absolute delta exactly at the maximum is refused");
++    expect(!bonsai25_parity_ok(&tol, 0.0, 0.053, 0, 0),
++           "a relative delta exactly at the maximum is refused");
++    expect(!bonsai25_parity_ok(&tol, nextafter(0.097, 1.0), 0.0, 0, 0),
++           "an absolute delta above the maximum is refused");
++    expect(!bonsai25_parity_ok(&tol, 0.0, nextafter(0.053, 1.0), 0, 0),
++           "a relative delta above the maximum is refused");
++    expect(bonsai25_parity_ok(&tol, 0.0, 0.0, tol.max_tokens, 0),
++           "the allowed number of token mismatches is accepted");
++    expect(!bonsai25_parity_ok(&tol, 0.0, 0.0, tol.max_tokens + 1, 0),
++           "one token mismatch more than allowed is refused");
++    expect(!bonsai25_parity_ok(&tol, 0.0, 0.0, 0, 1),
++           "a truncated run is never certified");
++    expect(!bonsai25_parity_ok(NULL, 0.0, 0.0, 0, 0), "a missing contract is refused");
++}
++
+ static void check_q2_0_layout(void) {
+     ds4_tensor ok = q2_tensor(1024, 2);
+     bonsai25_q2_0_sizes layout;
+@@ -921,6 +952,7 @@ int main(void) {
+     check_fwht();
+     check_signs();
+     check_tiny_graphs();
++    check_parity_tolerance();
+     check_q2_0_layout();
+     check_fixture_table();
+     check_digest_only_is_ambiguous();
+diff --git a/tests/test_bonsai25_live.c b/tests/test_bonsai25_live.c
+new file mode 100644
+index 00000000..800d1ddf
+--- /dev/null
++++ b/tests/test_bonsai25_live.c
+@@ -0,0 +1,616 @@
++/* The Bonsai 2.5 live harness both backends share.
++ *
++ * Usage: BONSAI25_MODEL=/path/to.gguf \
++ *        BONSAI25_REFERENCE=tests/e2e/bonsai25/reference.json \
++ *        ./tests/test_bonsai25_live [--max-tokens N] [--prompt NAME]
++ *
++ * BONSAI25_MODEL is the pinned Q2_0 artifact and BONSAI25_REFERENCE the Task 1
++ * reference contract.  BONSAI25_BACKEND selects the runtime (cuda on Linux,
++ * metal on macOS, or cpu); the harness prints the backend it opened, and
++ * BONSAI25_DEVICE_NAME, when set, must equal the name the driver reports for
++ * that device or the harness refuses to report a result.
++ *
++ * For every Stage 0 prompt the harness feeds the reference's recorded prompt
++ * token ids, reads the first-position logits, compares the selected
++ * log-probabilities and then the greedy continuation against the recorded
++ * PrismML Q2_0 run (the stock run is reported too), and fails on the recorded
++ * tolerances, on an artifact hash mismatch, or on a variant that is not
++ * Bonsai 2.5.  One JSON line per prompt, one summary line, exit 0 only when
++ * every prompt passes.  --max-tokens N stops the continuation after N tokens:
++ * the generated prefix is still compared token by token, but the line and the
++ * summary carry "truncated":true and the run cannot pass, because full parity
++ * needs the whole recorded continuation.  It does not run Metal or any later
++ * packing: the packing it can open is whatever the model file says, and it
++ * refuses anything but Q2_0. */
++#define _POSIX_C_SOURCE 200809L
++#include "../ds4.h"
++#include "../ds4_gpu.h"
++#include "../ds4_image.h"
++#include "bonsai25_tolerance.h"
++
++#include <math.h>
++#include <stdint.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <time.h>
++
++/* ------------------------------------------------------------------ */
++/* A small JSON reader: objects, arrays, strings, numbers, literals.   */
++/* ------------------------------------------------------------------ */
++
++typedef enum { JS_NULL, JS_BOOL, JS_NUM, JS_STR, JS_ARR, JS_OBJ } js_type;
++
++typedef struct js_value js_value;
++struct js_value {
++    js_type type;
++    double num;
++    char *str;
++    js_value **items;
++    char **keys;
++    size_t count;
++};
++
++typedef struct {
++    const char *p;
++    const char *end;
++    int failed;
++} js_parser;
++
++static void js_die(const char *what) {
++    fprintf(stderr, "test_bonsai25_live: %s\n", what);
++    exit(2);
++}
++
++static js_value *js_new(js_type type) {
++    js_value *v = calloc(1, sizeof(*v));
++    if (!v) js_die("out of memory");
++    v->type = type;
++    return v;
++}
++
++static void js_free(js_value *v) {
++    if (!v) return;
++    for (size_t i = 0; i < v->count; i++) {
++        js_free(v->items ? v->items[i] : NULL);
++        if (v->keys) free(v->keys[i]);
++    }
++    free(v->items);
++    free(v->keys);
++    free(v->str);
++    free(v);
++}
++
++static void js_skip(js_parser *ps) {
++    while (ps->p < ps->end && (*ps->p == ' ' || *ps->p == '\n' || *ps->p == '\r' || *ps->p == '\t')) ps->p++;
++}
++
++static void js_put_utf8(char **o, uint32_t c) {
++    char *p = *o;
++    if (c < 0x80) *p++ = (char)c;
++    else if (c < 0x800) { *p++ = (char)(0xc0 | (c >> 6)); *p++ = (char)(0x80 | (c & 0x3f)); }
++    else if (c < 0x10000) {
++        *p++ = (char)(0xe0 | (c >> 12));
++        *p++ = (char)(0x80 | ((c >> 6) & 0x3f));
++        *p++ = (char)(0x80 | (c & 0x3f));
++    } else {
++        *p++ = (char)(0xf0 | (c >> 18));
++        *p++ = (char)(0x80 | ((c >> 12) & 0x3f));
++        *p++ = (char)(0x80 | ((c >> 6) & 0x3f));
++        *p++ = (char)(0x80 | (c & 0x3f));
++    }
++    *o = p;
++}
++
++static uint32_t js_hex4(const char *s) {
++    uint32_t v = 0;
++    for (int i = 0; i < 4; i++) {
++        const char c = s[i];
++        v = v * 16u + (uint32_t)(c >= '0' && c <= '9' ? c - '0' :
++                                 c >= 'a' && c <= 'f' ? c - 'a' + 10 :
++                                 c >= 'A' && c <= 'F' ? c - 'A' + 10 : 0);
++    }
++    return v;
++}
++
++static char *js_string(js_parser *ps) {
++    if (ps->p >= ps->end || *ps->p != '"') { ps->failed = 1; return NULL; }
++    ps->p++;
++    size_t cap = 32, n = 0;
++    char *out = malloc(cap);
++    if (!out) js_die("out of memory");
++    while (ps->p < ps->end && *ps->p != '"') {
++        if (n + 8 >= cap) {
++            cap *= 2;
++            char *grown = realloc(out, cap);
++            if (!grown) js_die("out of memory");
++            out = grown;
++        }
++        if (*ps->p != '\\') { out[n++] = *ps->p++; continue; }
++        ps->p++;
++        switch (*ps->p) {
++        case 'n': out[n++] = '\n'; ps->p++; break;
++        case 't': out[n++] = '\t'; ps->p++; break;
++        case 'r': out[n++] = '\r'; ps->p++; break;
++        case 'b': out[n++] = '\b'; ps->p++; break;
++        case 'f': out[n++] = '\f'; ps->p++; break;
++        case 'u': {
++            uint32_t c = js_hex4(ps->p + 1);
++            ps->p += 5;
++            if (c >= 0xd800 && c < 0xdc00 && ps->p + 1 < ps->end && ps->p[0] == '\\' && ps->p[1] == 'u') {
++                c = 0x10000u + ((c - 0xd800u) << 10) + (js_hex4(ps->p + 2) - 0xdc00u);
++                ps->p += 6;
++            }
++            char *o = out + n;
++            js_put_utf8(&o, c);
++            n = (size_t)(o - out);
++            break;
++        }
++        default: out[n++] = *ps->p++; break;
++        }
++    }
++    if (ps->p >= ps->end) { free(out); ps->failed = 1; return NULL; }
++    ps->p++;
++    out[n] = 0;
++    return out;
++}
++
++static js_value *js_parse(js_parser *ps);
++
++static js_value *js_parse_array(js_parser *ps) {
++    js_value *v = js_new(JS_ARR);
++    ps->p++;
++    js_skip(ps);
++    if (ps->p < ps->end && *ps->p == ']') { ps->p++; return v; }
++    for (;;) {
++        js_value *item = js_parse(ps);
++        if (ps->failed) { js_free(item); js_free(v); return NULL; }
++        js_value **grown = realloc(v->items, (v->count + 1) * sizeof(*grown));
++        if (!grown) js_die("out of memory");
++        v->items = grown;
++        v->items[v->count++] = item;
++        js_skip(ps);
++        if (ps->p < ps->end && *ps->p == ',') { ps->p++; continue; }
++        if (ps->p < ps->end && *ps->p == ']') { ps->p++; return v; }
++        ps->failed = 1;
++        js_free(v);
++        return NULL;
++    }
++}
++
++static js_value *js_parse_object(js_parser *ps) {
++    js_value *v = js_new(JS_OBJ);
++    ps->p++;
++    js_skip(ps);
++    if (ps->p < ps->end && *ps->p == '}') { ps->p++; return v; }
++    for (;;) {
++        js_skip(ps);
++        char *key = js_string(ps);
++        if (ps->failed) { free(key); js_free(v); return NULL; }
++        js_skip(ps);
++        if (ps->p >= ps->end || *ps->p != ':') { free(key); js_free(v); ps->failed = 1; return NULL; }
++        ps->p++;
++        js_value *item = js_parse(ps);
++        if (ps->failed) { free(key); js_free(item); js_free(v); return NULL; }
++        js_value **items = realloc(v->items, (v->count + 1) * sizeof(*items));
++        char **keys = realloc(v->keys, (v->count + 1) * sizeof(*keys));
++        if (!items || !keys) js_die("out of memory");
++        v->items = items;
++        v->keys = keys;
++        v->keys[v->count] = key;
++        v->items[v->count++] = item;
++        js_skip(ps);
++        if (ps->p < ps->end && *ps->p == ',') { ps->p++; continue; }
++        if (ps->p < ps->end && *ps->p == '}') { ps->p++; return v; }
++        ps->failed = 1;
++        js_free(v);
++        return NULL;
++    }
++}
++
++static js_value *js_parse(js_parser *ps) {
++    js_skip(ps);
++    if (ps->p >= ps->end) { ps->failed = 1; return NULL; }
++    switch (*ps->p) {
++    case '{': return js_parse_object(ps);
++    case '[': return js_parse_array(ps);
++    case '"': {
++        js_value *v = js_new(JS_STR);
++        v->str = js_string(ps);
++        if (ps->failed) { js_free(v); return NULL; }
++        return v;
++    }
++    case 't':
++        if ((size_t)(ps->end - ps->p) >= 4 && !memcmp(ps->p, "true", 4)) {
++            ps->p += 4;
++            js_value *v = js_new(JS_BOOL);
++            v->num = 1;
++            return v;
++        }
++        break;
++    case 'f':
++        if ((size_t)(ps->end - ps->p) >= 5 && !memcmp(ps->p, "false", 5)) {
++            ps->p += 5;
++            return js_new(JS_BOOL);
++        }
++        break;
++    case 'n':
++        if ((size_t)(ps->end - ps->p) >= 4 && !memcmp(ps->p, "null", 4)) {
++            ps->p += 4;
++            return js_new(JS_NULL);
++        }
++        break;
++    default: break;
++    }
++    char *stop = NULL;
++    const double num = strtod(ps->p, &stop);
++    if (stop == ps->p || stop > ps->end) { ps->failed = 1; return NULL; }
++    ps->p = stop;
++    js_value *v = js_new(JS_NUM);
++    v->num = num;
++    return v;
++}
++
++static js_value *js_load(const char *path) {
++    FILE *fp = fopen(path, "rb");
++    if (!fp) { fprintf(stderr, "test_bonsai25_live: cannot open %s\n", path); exit(2); }
++    if (fseek(fp, 0, SEEK_END) != 0) js_die("cannot seek the reference");
++    const long n = ftell(fp);
++    if (n < 0 || fseek(fp, 0, SEEK_SET) != 0) js_die("cannot size the reference");
++    char *buf = malloc((size_t)n + 1);
++    if (!buf || fread(buf, 1, (size_t)n, fp) != (size_t)n) js_die("cannot read the reference");
++    fclose(fp);
++    buf[n] = 0;
++    js_parser ps = {.p = buf, .end = buf + n, .failed = 0};
++    js_value *root = js_parse(&ps);
++    free(buf);
++    if (!root || ps.failed) js_die("the reference is not valid JSON");
++    return root;
++}
++
++static js_value *js_get(const js_value *v, const char *key) {
++    if (!v || v->type != JS_OBJ) return NULL;
++    for (size_t i = 0; i < v->count; i++) {
++        if (!strcmp(v->keys[i], key)) return v->items[i];
++    }
++    return NULL;
++}
++
++static const char *js_str(const js_value *v) {
++    return v && v->type == JS_STR ? v->str : NULL;
++}
++
++static double js_num_or(const js_value *v, double fallback) {
++    return v && v->type == JS_NUM ? v->num : fallback;
++}
++
++/* ------------------------------------------------------------------ */
++
++static double now_ms(void) {
++    struct timespec t;
++    clock_gettime(CLOCK_MONOTONIC, &t);
++    return t.tv_sec * 1e3 + t.tv_nsec * 1e-6;
++}
++
++static void die(const char *what, const char *detail) {
++    fprintf(stderr, "test_bonsai25_live: %s%s%s\n", what,
++            detail && detail[0] ? ": " : "", detail ? detail : "");
++    exit(2);
++}
++
++static int copy_ints(const js_value *v, int *out, int cap) {
++    if (!v || v->type != JS_ARR) return -1;
++    if ((int)v->count > cap) return -1;
++    for (size_t i = 0; i < v->count; i++) {
++        if (v->items[i]->type != JS_NUM) return -1;
++        out[i] = (int)v->items[i]->num;
++    }
++    return (int)v->count;
++}
++
++static int copy_doubles(const js_value *v, double *out, int cap) {
++    if (!v || v->type != JS_ARR) return -1;
++    if ((int)v->count > cap) return -1;
++    for (size_t i = 0; i < v->count; i++) {
++        if (v->items[i]->type != JS_NUM) return -1;
++        out[i] = v->items[i]->num;
++    }
++    return (int)v->count;
++}
++
++static const char *backend_name(ds4_backend b) {
++    switch (b) {
++    case DS4_BACKEND_METAL: return "metal";
++    case DS4_BACKEND_CUDA: return "cuda";
++    case DS4_BACKEND_CPU: return "cpu";
++    }
++    return "unknown";
++}
++
++static ds4_backend backend_from_env(void) {
++    const char *want = getenv("BONSAI25_BACKEND");
++    if (!want || !want[0]) {
++#if defined(__APPLE__)
++        return DS4_BACKEND_METAL;
++#else
++        return DS4_BACKEND_CUDA;
++#endif
++    }
++    if (!strcmp(want, "metal")) return DS4_BACKEND_METAL;
++    if (!strcmp(want, "cuda")) return DS4_BACKEND_CUDA;
++    if (!strcmp(want, "cpu")) return DS4_BACKEND_CPU;
++    die("unknown BONSAI25_BACKEND", want);
++    return DS4_BACKEND_CPU;
++}
++
++/* SHA-256 of the whole artifact, streamed. */
++static void file_sha256(const char *path, char hex[65]) {
++    FILE *fp = fopen(path, "rb");
++    if (!fp) die("cannot open the model", path);
++    ds4_sha256 sha;
++    ds4_sha256_init(&sha);
++    unsigned char *buf = malloc(4u << 20);
++    if (!buf) js_die("out of memory");
++    for (;;) {
++        const size_t n = fread(buf, 1, 4u << 20, fp);
++        if (n) ds4_sha256_update(&sha, buf, n);
++        if (n < (4u << 20)) break;
++    }
++    free(buf);
++    if (ferror(fp)) die("cannot read the model", path);
++    fclose(fp);
++    uint8_t digest[32];
++    ds4_sha256_final(&sha, digest);
++    static const char digits[] = "0123456789abcdef";
++    for (size_t i = 0; i < sizeof(digest); i++) {
++        hex[2u * i] = digits[digest[i] >> 4];
++        hex[2u * i + 1u] = digits[digest[i] & 0x0fu];
++    }
++    hex[64] = 0;
++}
++
++/* log-softmax over the vocabulary, in double, from the f32 logits. */
++static void log_softmax(const float *logits, int n, double *out) {
++    double max = -INFINITY;
++    for (int i = 0; i < n; i++) max = fmax(max, (double)logits[i]);
++    double sum = 0.0;
++    for (int i = 0; i < n; i++) sum += exp((double)logits[i] - max);
++    const double lse = max + log(sum);
++    for (int i = 0; i < n; i++) out[i] = (double)logits[i] - lse;
++}
++
++static const js_value *find_run(const js_value *prompt, const char *runtime, const char *model) {
++    const js_value *runs = js_get(prompt, "runs");
++    if (!runs || runs->type != JS_ARR) return NULL;
++    for (size_t i = 0; i < runs->count; i++) {
++        const js_value *run = runs->items[i];
++        const char *rt = js_str(js_get(run, "runtime"));
++        const char *md = js_str(js_get(run, "model"));
++        if (rt && md && !strcmp(rt, runtime) && !strcmp(md, model)) return run;
++    }
++    return NULL;
++}
++
++/* The parity contract and its predicate live in bonsai25_tolerance.h so the
++ * host test can pin the comparison rules without a device or a model. */
++typedef bonsai25_tolerance tolerance;
++
++int main(int argc, char **argv) {
++    int max_tokens = -1;
++    const char *only = NULL;
++    for (int i = 1; i < argc; i++) {
++        if (!strcmp(argv[i], "--max-tokens") && i + 1 < argc) max_tokens = atoi(argv[++i]);
++        else if (!strcmp(argv[i], "--prompt") && i + 1 < argc) only = argv[++i];
++        else die("unknown option", argv[i]);
++    }
++    const char *model_path = getenv("BONSAI25_MODEL");
++    if (!model_path || !model_path[0]) die("BONSAI25_MODEL is not set", NULL);
++    const char *reference_path = getenv("BONSAI25_REFERENCE");
++    if (!reference_path || !reference_path[0]) die("BONSAI25_REFERENCE is not set", NULL);
++
++    js_value *ref = js_load(reference_path);
++    const js_value *models = js_get(ref, "models");
++    const js_value *q2_0 = js_get(models, "q2_0");
++    const js_value *target = js_get(q2_0, "target");
++    const char *want_sha = js_str(js_get(target, "sha256"));
++    if (!want_sha) die("the reference has no Q2_0 artifact hash", reference_path);
++    const js_value *tols = js_get(js_get(ref, "numerical_tolerances"), "stock_vs_prism_q2_0");
++    tolerance tol = {
++        .max_abs = js_num_or(js_get(tols, "max_abs_logprob_delta"), 0.097),
++        .max_rel = js_num_or(js_get(tols, "max_rel_logprob_delta"), 0.053),
++        .max_tokens = (int)js_num_or(js_get(tols, "max_token_mismatches"), 1.0),
++    };
++
++    char sha[65];
++    const double t_hash0 = now_ms();
++    file_sha256(model_path, sha);
++    const double hash_ms = now_ms() - t_hash0;
++    if (strcmp(sha, want_sha) != 0) {
++        fprintf(stderr, "test_bonsai25_live: artifact hash %s does not match the reference %s\n", sha, want_sha);
++        return 1;
++    }
++
++    const ds4_backend backend = backend_from_env();
++    ds4_engine_options opt = {
++        .model_path = model_path,
++        .backend = backend,
++        .n_threads = 4,
++        .context_size = 4096,
++    };
++    ds4_engine *engine = NULL;
++    if (ds4_engine_open(&engine, &opt) != 0) die("engine open failed", model_path);
++    if (ds4_engine_model_variant(engine) != DS4_VARIANT_BONSAI25) {
++        die("the artifact is not the Bonsai 2.5 variant", model_path);
++    }
++    /* A live result only counts when it came from the GPU the gate names.
++     * CUDA_VISIBLE_DEVICES indexes do not follow nvidia-smi order on a
++     * multi-GPU host, so the harness reads the name the driver reports for the
++     * device it actually opened and refuses when it is not the expected one.
++     * The Metal backend has no name accessor yet; it must not accept
++     * BONSAI25_DEVICE_NAME until it does. */
++    char device[128] = {0};
++    const char *want_device = getenv("BONSAI25_DEVICE_NAME");
++#if defined(__linux__)
++    if (backend == DS4_BACKEND_CUDA) {
++        if (ds4_gpu_device_name(device, sizeof(device)) != 1) {
++            die("cannot read the CUDA device name", NULL);
++        }
++        if (want_device && strcmp(device, want_device) != 0) {
++            die("the backend opened another device than BONSAI25_DEVICE_NAME", device);
++        }
++    } else if (want_device) {
++        die("BONSAI25_DEVICE_NAME is only asserted for the CUDA backend", want_device);
++    }
++#else
++    if (want_device) die("BONSAI25_DEVICE_NAME is only asserted for the CUDA backend", want_device);
++#endif
++    const int vocab = ds4_engine_vocab_size(engine);
++    ds4_session *session = NULL;
++    if (ds4_session_create(&session, engine, 4096) != 0) die("session create failed", NULL);
++
++    float *logits = malloc((size_t)vocab * sizeof(float));
++    double *logprobs = malloc((size_t)vocab * sizeof(double));
++    if (!logits || !logprobs) js_die("out of memory");
++
++    printf("{\"harness\":\"bonsai25-live\",\"backend\":\"%s\",\"device\":\"%s\",\"model\":\"%s\","
++           "\"model_sha256\":\"%s\","
++           "\"hash_ms\":%.1f,\"tolerance\":{\"max_abs_logprob_delta\":%.6f,\"max_rel_logprob_delta\":%.6f,"
++           "\"max_token_mismatches\":%d}}\n",
++           backend_name(backend), device[0] ? device : "n/a", model_path, sha, hash_ms, tol.max_abs,
++           tol.max_rel, tol.max_tokens);
++
++    const js_value *prompts = js_get(ref, "prompts");
++    if (!prompts || prompts->type != JS_ARR) die("the reference has no prompts", reference_path);
++    int checked = 0, passed = 0, worst_mismatch = 0;
++    bool any_truncated = false;
++    double worst_abs = 0.0, worst_rel = 0.0;
++    for (size_t i = 0; i < prompts->count; i++) {
++        const js_value *prompt = prompts->items[i];
++        const char *name = js_str(js_get(prompt, "id"));
++        if (!name) die("a prompt has no id", reference_path);
++        if (only && strcmp(only, name) != 0) continue;
++        const js_value *baseline = find_run(prompt, "prism", "q2_0");
++        const js_value *stock = find_run(prompt, "stock", "q2_0");
++        if (!baseline) die("the reference has no PrismML Q2_0 run for", name);
++
++        int prompt_ids[1024];
++        const int prompt_len = copy_ints(js_get(prompt, "token_ids"), prompt_ids, 1024);
++        if (prompt_len <= 0) die("a prompt has no recorded token ids", name);
++        int want_tokens[256];
++        int want_len = copy_ints(js_get(baseline, "token_ids"), want_tokens, 256);
++        if (want_len < 0) die("a run has no recorded token ids", name);
++        int want_sel[16];
++        double want_lp[16];
++        const int want_sel_len = copy_ints(js_get(baseline, "selected_token_ids"), want_sel, 16);
++        const int want_lp_len = copy_doubles(js_get(baseline, "selected_logprobs"), want_lp, 16);
++        if (want_sel_len <= 0 || want_lp_len != want_sel_len) die("a run has no selected log-probabilities", name);
++        const int n_generate = max_tokens > 0 ? max_tokens : (want_len > 0 ? want_len : 24);
++
++        ds4_tokens tokens = {0};
++        for (int t = 0; t < prompt_len; t++) ds4_tokens_push(&tokens, prompt_ids[t]);
++        char err[256] = {0};
++        const double t_prefill0 = now_ms();
++        if (ds4_session_sync(session, &tokens, err, sizeof(err)) != 0) die("sync failed", err);
++        const double prefill_ms = now_ms() - t_prefill0;
++        if (ds4_session_copy_logits(session, logits, vocab) != vocab) die("copy logits failed", name);
++        log_softmax(logits, vocab, logprobs);
++
++        double max_abs = 0.0, max_rel = 0.0;
++        for (int k = 0; k < want_sel_len; k++) {
++            const double got = logprobs[want_sel[k]];
++            const double d = fabs(got - want_lp[k]);
++            const double rel = fabs(want_lp[k]) > 1e-9 ? d / fabs(want_lp[k]) : 0.0;
++            max_abs = fmax(max_abs, d);
++            max_rel = fmax(max_rel, rel);
++        }
++        /* our own top five, for the record */
++        int top[5] = {-1, -1, -1, -1, -1};
++        for (int v = 0; v < vocab; v++) {
++            for (int k = 0; k < 5; k++) {
++                if (top[k] < 0 || logprobs[v] > logprobs[top[k]]) {
++                    for (int j = 4; j > k; j--) top[j] = top[j - 1];
++                    top[k] = v;
++                    break;
++                }
++            }
++        }
++
++        int got_tokens[256];
++        int n_got = 0, mismatches = 0;
++        const double t_decode0 = now_ms();
++        for (int k = 0; k < n_generate && n_got < 256; k++) {
++            const int next = ds4_session_argmax(session);
++            if (next < 0 || next >= vocab) die("argmax out of range", name);
++            got_tokens[n_got++] = next;
++            if (k + 1 < n_generate) {
++                err[0] = 0;
++                if (ds4_session_eval(session, next, err, sizeof(err)) != 0) die("eval failed", err);
++            }
++        }
++        const double decode_ms = now_ms() - t_decode0;
++        /* Compare the generated prefix against the reference continuation.  A
++         * run cut short with --max-tokens still reports the prefix it did
++         * produce, but it is marked truncated and can never pass: full parity
++         * needs every recorded continuation token, so an ungenerated suffix is
++         * a missing result, not a mismatched one. */
++        const int compare = want_len > 0 && want_len < n_got ? want_len : n_got;
++        for (int k = 0; k < compare; k++) if (got_tokens[k] != want_tokens[k]) mismatches++;
++        const bool truncated = want_len > n_got;
++
++        const bool ok = bonsai25_parity_ok(&tol, max_abs, max_rel, mismatches, truncated) != 0;
++        checked++;
++        if (ok) passed++;
++        if (truncated) any_truncated = true;
++        worst_abs = fmax(worst_abs, max_abs);
++        worst_rel = fmax(worst_rel, max_rel);
++        if (mismatches > worst_mismatch) worst_mismatch = mismatches;
++
++        double stock_abs = 0.0;
++        int stock_sel[16];
++        double stock_lp[16];
++        const int stock_sel_len = copy_ints(js_get(stock, "selected_token_ids"), stock_sel, 16);
++        const int stock_lp_len = copy_doubles(js_get(stock, "selected_logprobs"), stock_lp, 16);
++        if (stock_sel_len > 0 && stock_lp_len == stock_sel_len) {
++            for (int k = 0; k < stock_sel_len; k++) {
++                stock_abs = fmax(stock_abs, fabs(logprobs[stock_sel[k]] - stock_lp[k]));
++            }
++        }
++
++        printf("{\"prompt\":\"%s\",\"backend\":\"%s\",\"pass\":%s,\"truncated\":%s,"
++               "\"max_abs_logprob_delta\":%.6f,"
++               "\"max_rel_logprob_delta\":%.6f,\"token_mismatches\":%d,\"selected_token_ids\":[",
++               name, backend_name(backend), ok ? "true" : "false", truncated ? "true" : "false", max_abs,
++               max_rel, mismatches);
++        for (int k = 0; k < want_sel_len; k++) printf("%s%d", k ? "," : "", want_sel[k]);
++        printf("],\"selected_logprobs\":[");
++        for (int k = 0; k < want_sel_len; k++) printf("%s%.6f", k ? "," : "", logprobs[want_sel[k]]);
++        printf("],\"reference_selected_logprobs\":[");
++        for (int k = 0; k < want_lp_len; k++) printf("%s%.6f", k ? "," : "", want_lp[k]);
++        printf("],\"top5_token_ids\":[");
++        for (int k = 0; k < 5; k++) printf("%s%d", k ? "," : "", top[k]);
++        printf("],\"top5_logprobs\":[");
++        for (int k = 0; k < 5; k++) printf("%s%.6f", k ? "," : "", logprobs[top[k]]);
++        printf("],\"generated_token_ids\":[");
++        for (int k = 0; k < n_got; k++) printf("%s%d", k ? "," : "", got_tokens[k]);
++        printf("],\"reference_token_ids\":[");
++        for (int k = 0; k < want_len; k++) printf("%s%d", k ? "," : "", want_tokens[k]);
++        printf("],\"stock_max_abs_logprob_delta\":%.6f,\"prompt_tokens\":%d,\"prefill_ms\":%.1f,"
++               "\"decode_ms\":%.1f}\n",
++               stock_abs, prompt_len, prefill_ms, decode_ms);
++        free(tokens.v);
++    }
++
++    printf("{\"harness\":\"bonsai25-live\",\"backend\":\"%s\",\"device\":\"%s\",\"prompts\":%d,\"passed\":%d,"
++           "\"worst_abs_logprob_delta\":%.6f,\"worst_rel_logprob_delta\":%.6f,"
++           "\"worst_token_mismatches\":%d,\"truncated\":%s,\"pass\":%s}\n",
++           backend_name(backend), device[0] ? device : "n/a", checked, passed, worst_abs, worst_rel,
++           worst_mismatch, any_truncated ? "true" : "false",
++           checked > 0 && passed == checked ? "true" : "false");
++
++    free(logprobs);
++    free(logits);
++    ds4_session_free(session);
++    ds4_engine_close(engine);
++    js_free(ref);
++    return checked > 0 && passed == checked ? 0 : 1;
++}

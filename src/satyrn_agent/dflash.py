@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import threading
 from dataclasses import dataclass
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Protocol
 
 from ds4py.engine.decode import Verdict
 from ds4py.errors import EngineError
@@ -13,10 +13,10 @@ from typing_extensions import sentinel
 _BONUS = sentinel("_BONUS")
 
 if TYPE_CHECKING:
+    from collections.abc import Sequence
+
     from ds4py._native.protocol import SessionHandle
     from ds4py.engine.decode import DecodeContext
-
-    from ._native import DFlashNative
 
 
 @dataclass(frozen=True, slots=True)
@@ -76,12 +76,21 @@ class _RowOutcome:
     interrupted: bool = False
 
 
-class DFlashStep:
+class SpeculativeNative(Protocol):
+    def draft(self, session_raw: int, anchor: int, maximum: int) -> list[int]: ...
+    def verify(self, session_raw: int, anchor: int, drafts: Sequence[int]) -> None: ...
+    def select(self, session_raw: int, row: int) -> None: ...
+    def commit(self, session_raw: int, rows: int) -> None: ...
+
+
+class SpeculativeStep:
+    """Shared host-driven draft/verify loop; subclasses bind one native system."""
+
     hooks_every_sample = True
 
     def __init__(
         self,
-        native: DFlashNative,
+        native: SpeculativeNative,
         *,
         draft_tokens: int = 0,
         verify_rows: int = 8,
@@ -90,10 +99,6 @@ class DFlashStep:
         self._native = native
         self._maximum = verify_rows - 1 if draft_tokens == 0 else min(draft_tokens, verify_rows - 1)
         self._metrics = Recorder() if recorder is None else recorder
-
-    @property
-    def metrics(self) -> DFlashMetrics:
-        return self._metrics.snapshot()
 
     def run(self, session: SessionHandle, ctx: DecodeContext) -> None:
         pending: _PendingAnchor | None = None
@@ -116,8 +121,8 @@ class DFlashStep:
                 return
 
             try:
-                block.drafts = tuple(self._native.draft(session.raw, block.anchor, self._maximum))
-                self._native.verify(session.raw, block.anchor, block.drafts)
+                block.drafts = tuple(self._draft(session, block.anchor))
+                self._verify(session, block.anchor, block.drafts)
             except BaseException as error:  # noqa: BLE001 - Native graph failure can invalidate the checkpoint.
                 ctx.discard()
                 ctx.rng.value = block_start_rng
@@ -166,17 +171,32 @@ class DFlashStep:
             if commit_rows is None:
                 session.eval(block.anchor)
             else:
-                self._native.commit(session.raw, commit_rows)
+                self._commit(session, commit_rows)
             ctx.publish()
         except BaseException as error:  # noqa: BLE001 - Never publish after uncertain native work.
             ctx.poison(error)
         committing = commit_rows is not None
-        self._metrics.committed(
+        self._record(
             len(block.drafts) if committing else 0,
             block.accepted_drafts,
             replacement=replacement,
             discarded=len(block.drafts) - block.accepted_drafts if committing else 0,
         )
+
+    def _record(self, offered: int, accepted: int, *, replacement: bool, discarded: int) -> None:
+        self._metrics.committed(offered, accepted, replacement=replacement, discarded=discarded)
+
+    def _draft(self, session: SessionHandle, anchor: int) -> list[int]:
+        return self._native.draft(session.raw, anchor, self._maximum)
+
+    def _verify(self, session: SessionHandle, anchor: int, drafts: Sequence[int]) -> None:
+        self._native.verify(session.raw, anchor, drafts)
+
+    def _select(self, session: SessionHandle, row: int) -> None:
+        self._native.select(session.raw, row)
+
+    def _commit(self, session: SessionHandle, rows: int) -> None:
+        self._native.commit(session.raw, rows)
 
     def _anchor(self, session: SessionHandle, ctx: DecodeContext) -> _PendingAnchor:
         before = ctx.rng.value
@@ -198,7 +218,7 @@ class DFlashStep:
             draft = block.drafts[row] if row < len(block.drafts) else _BONUS
             if ctx.cancelled():
                 return _RowOutcome(interrupted=True)
-            self._native.select(session.raw, row)
+            self._select(session, row)
             candidate = self._anchor(session, ctx)
             if ctx.is_stop(candidate.token):
                 return _RowOutcome(stop=candidate)
@@ -211,3 +231,11 @@ class DFlashStep:
             if verdict is Verdict.STOP_AFTER or ctx.reason is not None:
                 return _RowOutcome()
             row += 1
+
+
+class DFlashStep(SpeculativeStep):
+    """The unchanged Qwen DFlash policy over the shared speculative loop."""
+
+    @property
+    def metrics(self) -> DFlashMetrics:
+        return self._metrics.snapshot()

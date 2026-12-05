@@ -113,19 +113,19 @@ class Corpus(TypedDict, closed=True):
     cases: list[CorpusCase]
 
 
-def _string_list(value: object) -> TypeIs[list[str]]:
+def string_list(value: object) -> TypeIs[list[str]]:
     return isinstance(value, list) and all(isinstance(item, str) for item in value)
 
 
 def _branch_list(value: object) -> TypeIs[list[Branch]]:
-    return _string_list(value) and all(branch in _BRANCHES for branch in value)
+    return string_list(value) and all(branch in _BRANCHES for branch in value)
 
 
-def _optional_int(value: object, minimum: int) -> bool:
+def optional_int(value: object, minimum: int) -> bool:
     return value is None or (type(value) is int and value >= minimum)
 
 
-def _nonnegative_int(value: object) -> TypeIs[int]:
+def nonnegative_int(value: object) -> TypeIs[int]:
     return type(value) is int and value >= 0
 
 
@@ -133,15 +133,15 @@ def is_expected_metrics(value: object) -> TypeIs[ExpectedMetrics]:
     if not is_string_key_mapping(value):
         return False
     fields = {"committed_blocks", "drafts_offered", "drafts_accepted", "replacement_anchors", "discarded_tails"}
-    return set(value) == fields and all(_nonnegative_int(value.get(field)) for field in fields)
+    return set(value) == fields and all(nonnegative_int(value.get(field)) for field in fields)
 
 
-def _finite_number(value: object) -> TypeIs[int | float]:
+def finite_number(value: object) -> TypeIs[int | float]:
     return isinstance(value, int | float) and not isinstance(value, bool) and math.isfinite(value)
 
 
-def _probability(value: object) -> TypeIs[int | float]:
-    return _finite_number(value) and 0.0 <= value <= 1.0
+def probability(value: object) -> TypeIs[int | float]:
+    return finite_number(value) and 0.0 <= value <= 1.0
 
 
 def is_sampling_defaults(value: object) -> TypeIs[SamplingDefaults]:
@@ -151,11 +151,11 @@ def is_sampling_defaults(value: object) -> TypeIs[SamplingDefaults]:
     top_k = value.get("top_k")
     top_p = value.get("top_p")
     min_p = value.get("min_p")
-    if not _finite_number(temperature) or temperature < 0.0:
+    if not finite_number(temperature) or temperature < 0.0:
         return False
     if type(top_k) is not int or top_k < 0:
         return False
-    return _probability(top_p) and _probability(min_p)
+    return probability(top_p) and probability(min_p)
 
 
 def is_sha256(value: object) -> TypeIs[Sha256]:
@@ -205,11 +205,11 @@ def is_corpus_case(value: object) -> TypeIs[CorpusCase]:  # noqa: PLR0911 - Each
         return False
     if not _branch_list(value.get("branches")):
         return False
-    if not _optional_int(value.get("ctx"), 1) or not _optional_int(value.get("draft_tokens"), 1):
+    if not optional_int(value.get("ctx"), 1) or not optional_int(value.get("draft_tokens"), 1):
         return False
     if (reason := value.get("expected_reason")) is not None and (not isinstance(reason, str) or reason not in _REASONS):
         return False
-    if not _optional_int(value.get("think"), 0):
+    if not optional_int(value.get("think"), 0):
         return False
     if (budget := value.get("think_budget")) is not None and not _think_budget(budget):
         return False

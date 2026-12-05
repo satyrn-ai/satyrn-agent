@@ -23,3 +23,7 @@ class DFlashError(SatyrnError):
     def __init__(self, operation: str, message: str) -> None:
         self.operation = operation
         super().__init__(f"{operation}: {message}")
+
+
+class MTPError(DFlashError):
+    """A native built-in MTP operation failed."""

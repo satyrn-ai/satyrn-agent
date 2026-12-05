@@ -1,0 +1,134 @@
+From 1bbcf6385ad493b46b945ba2aceaf21123030760 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Roch=C3=A9=20Compaan?= <roche@upfrontsoftware.co.za>
+Date: Thu, 3 Dec 2026 14:16:13 +0200
+Subject: [PATCH 24/26] Fix short MTP continuation syncs on CUDA
+
+A one-token continuation sync after a built-in MTP block selected the MMA
+kernel mode used by verify.  The forward then skipped the inline MTP
+catch-up and stored a verify seed instead, so the cache stayed behind the
+checkpoint and the next continuation lost its MTP state.
+
+Key the catch-up and the verify-host logits read on the verify call rather
+than the kernel mode.  Short ordinary forwards keep the MMA row arithmetic
+and now catch the cache up; a real verify still seeds the commit path.
+
+Add a native regression that commits one MTP block, syncs one continuation
+token, and requires the following sync and draft to keep working.
+
+Upstream: not offered, fork only
+Retire-when: upstream supports Bonsai 2.5 built-in MTP
+Carried-commits: none (authored here)
+---
+ ds4.c                     | 13 ++++++-----
+ tests/test_bonsai25_mtp.c | 45 +++++++++++++++++++++++++++++++++++++++
+ 2 files changed, 53 insertions(+), 5 deletions(-)
+
+diff --git a/ds4.c b/ds4.c
+index 317b7a51..d90f7dd0 100644
+--- a/ds4.c
++++ b/ds4.c
+@@ -62221,17 +62221,20 @@ static bool qwen35_graph_forward_tokens(ds4_qwen4_gpu_graph *g, const ds4_model
+      * all of them with all_rows.  With built-in MTP on, the normalized hidden
+      * rows are the NextN drafter's input: every row is normalized so the MTP
+      * cache can catch up inline, and a verify keeps its rows for the commit. */
+-    const uint32_t rows = all_rows || verify != DS4_QWEN35_VERIFY_OFF ? T : 1u;
++    /* MMA is also the ordinary short-forward kernel mode while MTP is on;
++     * only a verify call has the cached, no-write-back contract. */
++    const bool verify_call = g->qwen35_no_write_back;
++    const uint32_t rows = all_rows || verify_call ? T : 1u;
+     const bool bmtp_on = g->bmtp && g->bmtp->active;
+     const uint32_t norm_rows = bmtp_on ? T : rows;
+-    if (ok && (logits_out || verify != DS4_QWEN35_VERIFY_OFF || bmtp_on)) {
++    if (ok && (logits_out || verify_call || bmtp_on)) {
+         ds4_gpu_tensor *src = ds4_gpu_tensor_view(g->R, (uint64_t)(T - norm_rows) * E * sizeof(float),
+                                                   (uint64_t)norm_rows * E * sizeof(float));
+         ok = src != NULL &&
+              ds4_gpu_rms_norm_weight_rows_tensor(g->mixed, src, m->map, m->size, w->output_norm->abs_offset,
+                                                  E, norm_rows, DS4_RMS_EPS) != 0;
+         if (ok && bmtp_on) {
+-            if (verify != DS4_QWEN35_VERIFY_OFF) {
++            if (verify_call) {
+                 ok = T <= DS4_BUILTIN_MTP_ROWS &&
+                      ds4_gpu_tensor_copy(g->bmtp->seed, 0, g->mixed, 0,
+                                          (uint64_t)T * E * sizeof(float)) != 0;
+@@ -62239,7 +62242,7 @@ static bool qwen35_graph_forward_tokens(ds4_qwen4_gpu_graph *g, const ds4_model
+                 ok = builtin_mtp_catch_up_rows(g, m, w, tokens, T, pos0, g->mixed);
+             }
+         }
+-        if (ok && (logits_out || verify != DS4_QWEN35_VERIFY_OFF)) {
++        if (ok && (logits_out || verify_call)) {
+             ds4_gpu_tensor *head_src = norm_rows == rows ? g->mixed
+                 : ds4_gpu_tensor_view(g->mixed, (uint64_t)(norm_rows - rows) * E * sizeof(float),
+                                       (uint64_t)rows * E * sizeof(float));
+@@ -62251,7 +62254,7 @@ static bool qwen35_graph_forward_tokens(ds4_qwen4_gpu_graph *g, const ds4_model
+     qwen35_graph_verify_rows(g, 0u);
+     g->qwen35_verify_now = DS4_QWEN35_VERIFY_OFF;
+     if (!ds4_gpu_end_commands()) ok = false;
+-    if (ok && verify != DS4_QWEN35_VERIFY_OFF) {
++    if (ok && verify_call) {
+         const uint64_t row_bytes = (uint64_t)DS4_N_VOCAB * sizeof(float);
+         ok = ds4_gpu_tensor_read(g->logits, 0, g->qwen35_verify_host, (uint64_t)T * row_bytes) != 0;
+         if (ok && logits_out) {
+diff --git a/tests/test_bonsai25_mtp.c b/tests/test_bonsai25_mtp.c
+index e99f9b71..dbae1048 100644
+--- a/tests/test_bonsai25_mtp.c
++++ b/tests/test_bonsai25_mtp.c
+@@ -725,6 +725,50 @@ static void mtp_step(ds4_session *session, int cap, int *anchor, int *out, int *
+     *anchor = next_anchor;
+ }
+ 
++/* A continuation sync of one token (the host appends EOS between rounds)
++ * must catch the MTP cache up and leave the next continuation usable.  A
++ * short ordinary forward still selects the MMA kernel mode used by verify,
++ * so the catch-up decision must follow the verify call, not the kernel mode. */
++static void check_short_continuation_sync(ds4_engine *engine) {
++    const int *prompt;
++    int prompt_len;
++    read_prompt(&prompt, &prompt_len);
++    ds4_session *session = open_session(engine);
++    char err[256] = {0};
++    if (ds4_session_builtin_mtp_configure(session, DS4_BUILTIN_MTP_ON, 3, 0.0f, err, sizeof(err)) != 0) {
++        fail(err);
++    }
++    ds4_tokens tokens = make_tokens(prompt, prompt_len);
++    if (ds4_session_sync(session, &tokens, err, sizeof(err)) != 0) fail(err);
++    free(tokens.v);
++    int anchor = ds4_session_argmax(session), got = 0, out[8];
++    mtp_step(session, 3, &anchor, out, &got, 8, err);
++
++    ds4_tokens extended = make_tokens(prompt, prompt_len);
++    ds4_tokens_push(&extended, prompt[0]);
++    if (ds4_session_sync(session, &extended, err, sizeof(err)) != 0) {
++        free(extended.v);
++        fail("one-token continuation sync failed");
++    }
++    free(extended.v);
++
++    ds4_tokens continued = make_tokens(prompt, prompt_len);
++    ds4_tokens_push(&continued, prompt[0]);
++    ds4_tokens_push(&continued, prompt[1]);
++    if (ds4_session_sync(session, &continued, err, sizeof(err)) != 0) {
++        free(continued.v);
++        fail("sync after a one-token continuation failed");
++    }
++    free(continued.v);
++
++    anchor = ds4_session_argmax(session);
++    int drafts[8];
++    const int k = ds4_session_builtin_mtp_draft(session, anchor, 3, drafts, err, sizeof(err));
++    if (k < 0) fail("the MTP cache did not survive a short continuation sync");
++    printf("{\"check\":\"short-continuation-sync\",\"drafts\":%d}\n", k);
++    ds4_session_free(session);
++}
++
+ static void check_rf3(ds4_engine *engine) {
+     const int *prompt;
+     int prompt_len;
+@@ -1021,6 +1065,7 @@ int main(int argc, char **argv) {
+            (unsigned long long)run.accepted, (unsigned long long)run.discarded,
+            (unsigned long long)run.calls, (unsigned long long)run.rows,
+            (unsigned long long)run.serial_calls, run.max_rows, run.full, run.partial, run.zero);
++    check_short_continuation_sync(engine);
+     check_rf3(engine);
+     check_open_verify_refusals(engine);
+     ds4_engine_close(engine);

@@ -20,7 +20,13 @@ from pydantic_ai.messages import (
 )
 
 from satyrn_agent.cli import SatyrnAgentExtension, main, resolve_config
-from satyrn_agent.config import DFlashMode, SatyrnConfig, ThinkCloseMode
+from satyrn_agent.config import (
+    DFlashMode,
+    MTPMode,
+    ReasoningEffort,
+    SatyrnConfig,
+    ThinkCloseMode,
+)
 from satyrn_agent.errors import ConfigurationError
 from tests.e2e.model_free._harness import (
     native_for,
@@ -90,6 +96,10 @@ def test_absent_project_file_uses_domain_defaults(tmp_path: Path) -> None:
     assert config.drafter_path is None
     assert config.draft_tokens == 0
     assert config.think_budget is None
+    assert config.mtp is MTPMode.AUTO
+    assert config.builtin_mtp_draft_tokens == 0
+    assert config.mtp_p_min is None
+    assert config.reasoning_effort is None
 
 
 def test_only_current_directory_is_read(tmp_path: Path) -> None:
@@ -746,3 +756,97 @@ def test_native_dflash_unavailable_is_labeled_without_traceback(
     captured = capsys.readouterr()
     assert "satyrn-agent: DFlash bindings are missing: ds4_engine_has_dflash" in captured.err
     assert "Traceback" not in captured.err
+
+
+# --- Built-in MTP and reasoning-effort CLI controls ---------------------------
+
+
+def test_mtp_project_values_and_cli_precedence(tmp_path: Path) -> None:
+    toml = """
+[tool.satyrn]
+mtp = "on"
+builtin_mtp_draft_tokens = 2
+mtp_p_min = 0.2
+reasoning_effort = "xhigh"
+"""
+    config = resolved(
+        tmp_path,
+        [
+            "--mtp",
+            "auto",
+            "--builtin-mtp-draft-tokens",
+            "0",
+            "--mtp-p-min",
+            "0",
+            "--reasoning-effort",
+            "medium",
+        ],
+        toml=toml,
+    )
+
+    assert config.mtp is MTPMode.AUTO
+    assert config.builtin_mtp_draft_tokens == 0
+    assert config.mtp_p_min == 0.0
+    assert config.reasoning_effort is ReasoningEffort.MEDIUM
+
+
+def test_mtp_project_values_are_used_without_cli_flags(tmp_path: Path) -> None:
+    config = resolved(
+        tmp_path,
+        [],
+        toml=(
+            '[tool.satyrn]\nmtp = "off"\nbuiltin_mtp_draft_tokens = 4\nmtp_p_min = 0.0\nreasoning_effort = "medium"\n'
+        ),
+    )
+
+    assert config.mtp is MTPMode.OFF
+    assert config.builtin_mtp_draft_tokens == 4
+    assert config.mtp_p_min == 0.0
+    assert config.reasoning_effort is ReasoningEffort.MEDIUM
+
+
+@pytest.mark.parametrize(
+    ("toml", "argv", "match"),
+    [
+        ('[tool.satyrn]\nmtp = "bogus"\n', [], "mtp must be auto, on, or off"),
+        ("[tool.satyrn]\nbuiltin_mtp_draft_tokens = true\n", [], "must be an integer"),
+        ("[tool.satyrn]\nbuiltin_mtp_draft_tokens = -1\n", [], "at least 0"),
+        ("[tool.satyrn]\nmtp_p_min = 2.0\n", [], "between 0 and 1"),
+        ("[tool.satyrn]\nmtp_p_min = nan\n", [], "mtp_p_min must be finite"),
+        ('[tool.satyrn]\nreasoning_effort = "low"\n', [], "reasoning_effort must be xhigh or medium"),
+        (
+            '[tool.satyrn]\ndflash = "on"\ndrafter_path = "drafter.gguf"\nmtp = "on"\n',
+            [],
+            "cannot both be on",
+        ),
+    ],
+)
+def test_invalid_mtp_settings_fail_before_native_open(
+    tmp_path: Path,
+    toml: str,
+    argv: list[str],
+    match: str,
+) -> None:
+    with pytest.raises((ConfigurationError, TypeError, ValueError), match=match):
+        resolved(tmp_path, argv, toml=toml)
+
+
+@pytest.mark.parametrize("value", ["nan", "inf", "-inf"])
+def test_non_finite_cli_mtp_p_min_is_unsourced(tmp_path: Path, value: str) -> None:
+    with pytest.raises(ConfigurationError, match="mtp_p_min must be finite") as caught:
+        resolved(tmp_path, [f"--mtp-p-min={value}"], toml="[project]\nname = 'unrelated'\n")
+
+    assert "pyproject.toml" not in str(caught.value)
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["--builtin-mtp-draft-tokens", "-1"],
+        ["--mtp", "bogus"],
+        ["--reasoning-effort", "low"],
+    ],
+)
+def test_invalid_mtp_cli_choices_are_argparse_errors(tmp_path: Path, argv: list[str]) -> None:
+    with pytest.raises(SystemExit):
+        resolved(tmp_path, argv)

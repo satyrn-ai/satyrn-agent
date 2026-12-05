@@ -12,11 +12,28 @@ if TYPE_CHECKING:
 
 from ds4py.errors import MissingBinding
 
-from .bindings import BINDINGS
-from .errors import DFlashError
+from .errors import DFlashError, MTPError
 
 _ERROR_BYTES = 256
-_DFLASH_NAMES = tuple(binding.name for binding in BINDINGS if binding.name != "ds4_engine_sampling_defaults")
+_DFLASH_NAMES = (
+    "ds4_engine_has_dflash",
+    "ds4_engine_verify_rows",
+    "ds4_session_set_verify_mode",
+    "ds4_session_dflash_draft",
+    "ds4_session_verify",
+    "ds4_session_verify_select",
+    "ds4_session_verify_commit",
+)
+_MTP_NAMES = (
+    "ds4_engine_has_builtin_mtp",
+    "ds4_engine_builtin_mtp_verify_rows",
+    "ds4_session_builtin_mtp_configure",
+    "ds4_session_builtin_mtp_draft",
+    "ds4_session_builtin_mtp_verify",
+    "ds4_session_builtin_mtp_verify_select",
+    "ds4_session_builtin_mtp_verify_commit",
+    "ds4_session_builtin_mtp_metrics",
+)
 
 
 class BindingSource(Protocol):
@@ -29,6 +46,14 @@ class NativeSampling:
     top_k: int
     top_p: float
     min_p: float
+
+
+@dataclass(frozen=True, slots=True)
+class NativeMTPMetrics:
+    committed_blocks: int
+    drafts_offered: int
+    drafts_accepted: int
+    discarded_tails: int
 
 
 class DFlashNative(Protocol):
@@ -45,9 +70,35 @@ class DFlashNative(Protocol):
     def sampling_defaults(self, engine_raw: int) -> NativeSampling | None: ...
 
 
+class MTPNative(Protocol):
+    def mtp_configure(self, session_raw: int, mode: int, draft_tokens: int, p_min: float) -> None: ...
+    def mtp_draft(self, session_raw: int, anchor: int, maximum: int) -> list[int]: ...
+    def mtp_verify(self, session_raw: int, anchor: int, drafts: Sequence[int]) -> None: ...
+    def mtp_select(self, session_raw: int, row: int) -> None: ...
+    def mtp_commit(self, session_raw: int, rows: int) -> None: ...
+    def mtp_metrics(self, session_raw: int) -> NativeMTPMetrics: ...
+
+
 class DFlashPolicyNative(DFlashNative, Protocol):
     @property
     def verify_mode_available(self) -> bool: ...
+
+    @property
+    def missing_mtp(self) -> tuple[str, ...]: ...
+
+    @property
+    def mtp_bindings(self) -> tuple[str, ...]: ...
+
+    def model_variant(self, engine_raw: int) -> int | None: ...
+    def has_reasoning_effort(self, engine_raw: int) -> bool | None: ...
+    def has_builtin_mtp(self, engine_raw: int) -> bool: ...
+    def mtp_verify_rows(self, engine_raw: int) -> int: ...
+    def mtp_configure(self, session_raw: int, mode: int, draft_tokens: int, p_min: float) -> None: ...
+    def mtp_draft(self, session_raw: int, anchor: int, maximum: int) -> list[int]: ...
+    def mtp_verify(self, session_raw: int, anchor: int, drafts: Sequence[int]) -> None: ...
+    def mtp_select(self, session_raw: int, row: int) -> None: ...
+    def mtp_commit(self, session_raw: int, rows: int) -> None: ...
+    def mtp_metrics(self, session_raw: int) -> NativeMTPMetrics: ...
 
 
 class CtypesDFlashNative:
@@ -72,13 +123,133 @@ class CtypesDFlashNative:
 
     @property
     def missing_dflash(self) -> tuple[str, ...]:
+        return self._missing(_DFLASH_NAMES)
+
+    @property
+    def missing_mtp(self) -> tuple[str, ...]:
+        return self._missing(_MTP_NAMES)
+
+    @property
+    def mtp_bindings(self) -> tuple[str, ...]:
+        return _MTP_NAMES
+
+    @property
+    def missing_reasoning_effort(self) -> tuple[str, ...]:
+        return self._missing(("ds4_engine_has_reasoning_effort",))
+
+    def _missing(self, names: Sequence[str]) -> tuple[str, ...]:
         missing = []
-        for name in _DFLASH_NAMES:
+        for name in names:
             try:
                 self._bind(name)
             except MissingBinding:
                 missing.append(name)
         return tuple(sorted(missing))
+
+    def model_variant(self, engine_raw: int) -> int | None:
+        try:
+            function = self._bind("ds4_engine_model_variant")
+        except MissingBinding:
+            return None
+        return int(function(engine_raw))
+
+    def has_reasoning_effort(self, engine_raw: int) -> bool | None:
+        try:
+            function = self._bind("ds4_engine_has_reasoning_effort")
+        except MissingBinding:
+            return None
+        return bool(function(engine_raw))
+
+    def has_builtin_mtp(self, engine_raw: int) -> bool:
+        return bool(self._bind("ds4_engine_has_builtin_mtp")(engine_raw))
+
+    def mtp_verify_rows(self, engine_raw: int) -> int:
+        rows = int(self._bind("ds4_engine_builtin_mtp_verify_rows")(engine_raw))
+        if rows < 0:
+            raise MTPError("ds4_engine_builtin_mtp_verify_rows", f"negative row count {rows}")
+        return rows
+
+    def device_compute_capability(self, engine_raw: int) -> int | None:
+        try:
+            function = self._bind("ds4_engine_device_compute_capability")
+        except MissingBinding:
+            return None
+        value = int(function(engine_raw))
+        return value if value >= 0 else None
+
+    def mtp_configure(self, session_raw: int, mode: int, draft_tokens: int, p_min: float) -> None:
+        error = C.create_string_buffer(_ERROR_BYTES)
+        status = self._bind("ds4_session_builtin_mtp_configure")(
+            session_raw,
+            mode,
+            draft_tokens,
+            p_min,
+            error,
+            len(error),
+        )
+        _check_status("ds4_session_builtin_mtp_configure", status, error, MTPError)
+
+    def mtp_draft(self, session_raw: int, anchor: int, maximum: int) -> list[int]:
+        output = (C.c_int * max(maximum, 1))()
+        error = C.create_string_buffer(_ERROR_BYTES)
+        count = int(
+            self._bind("ds4_session_builtin_mtp_draft")(
+                session_raw,
+                anchor,
+                maximum,
+                output,
+                error,
+                len(error),
+            )
+        )
+        if count == -1:
+            _raise_native("ds4_session_builtin_mtp_draft", error, MTPError)
+        if not 0 <= count <= maximum:
+            raise MTPError("ds4_session_builtin_mtp_draft", f"invalid draft count {count} for maximum {maximum}")
+        return [int(token) for token in output[:count]]
+
+    def mtp_verify(self, session_raw: int, anchor: int, drafts: Sequence[int]) -> None:
+        values = tuple(drafts)
+        draft_buffer = (C.c_int * max(len(values), 1))(*values)
+        error = C.create_string_buffer(_ERROR_BYTES)
+        status = self._bind("ds4_session_builtin_mtp_verify")(
+            session_raw,
+            anchor,
+            draft_buffer,
+            len(values),
+            error,
+            len(error),
+        )
+        _check_status("ds4_session_builtin_mtp_verify", status, error, MTPError)
+
+    def mtp_select(self, session_raw: int, row: int) -> None:
+        status = self._bind("ds4_session_builtin_mtp_verify_select")(session_raw, row)
+        _check_status("ds4_session_builtin_mtp_verify_select", status, None, MTPError)
+
+    def mtp_commit(self, session_raw: int, rows: int) -> None:
+        error = C.create_string_buffer(_ERROR_BYTES)
+        status = self._bind("ds4_session_builtin_mtp_verify_commit")(session_raw, rows, error, len(error))
+        _check_status("ds4_session_builtin_mtp_verify_commit", status, error, MTPError)
+
+    def mtp_metrics(self, session_raw: int) -> NativeMTPMetrics:
+        committed = C.c_uint64()
+        offered = C.c_uint64()
+        accepted = C.c_uint64()
+        discarded = C.c_uint64()
+        status = self._bind("ds4_session_builtin_mtp_metrics")(
+            session_raw,
+            C.byref(committed),
+            C.byref(offered),
+            C.byref(accepted),
+            C.byref(discarded),
+        )
+        _check_status("ds4_session_builtin_mtp_metrics", status, None, MTPError)
+        return NativeMTPMetrics(
+            int(committed.value),
+            int(offered.value),
+            int(accepted.value),
+            int(discarded.value),
+        )
 
     def has_dflash(self, engine_raw: int) -> bool:
         return bool(self._bind("ds4_engine_has_dflash")(engine_raw))
@@ -159,12 +330,21 @@ def _message(error: C.Array[C.c_char]) -> str:
     return bytes(error.value).decode("utf-8", "replace") or "native operation failed"
 
 
-def _raise_native(operation: str, error: C.Array[C.c_char]) -> None:
-    raise DFlashError(operation, _message(error))
+def _raise_native(
+    operation: str,
+    error: C.Array[C.c_char],
+    error_type: type[DFlashError] = DFlashError,
+) -> None:
+    raise error_type(operation, _message(error))
 
 
-def _check_status(operation: str, status: int, error: C.Array[C.c_char] | None = None) -> None:
+def _check_status(
+    operation: str,
+    status: int,
+    error: C.Array[C.c_char] | None = None,
+    error_type: type[DFlashError] = DFlashError,
+) -> None:
     if status == 0:
         return
     message = _message(error) if error is not None else f"native status {status}"
-    raise DFlashError(operation, message)
+    raise error_type(operation, message)

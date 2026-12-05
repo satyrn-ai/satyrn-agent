@@ -46,6 +46,7 @@
       "type": "string",
       "enum": [
         "metal",
+        "cuda",
         "cpu"
       ]
     },
@@ -134,6 +135,30 @@
           "items": {
             "type": "integer"
           }
+        },
+        "model_family": {
+          "type": "string",
+          "enum": [
+            "qwen35",
+            "bonsai25"
+          ],
+          "default": "qwen35"
+        },
+        "has_builtin_mtp": {
+          "type": "boolean",
+          "default": false
+        },
+        "mtp_verify_rows": {
+          "type": "integer",
+          "minimum": 0,
+          "default": 2
+        },
+        "has_reasoning_effort": {
+          "type": "boolean",
+          "default": false
+        },
+        "mtp_metrics": {
+          "$ref": "#/$defs/MTPMetrics"
         }
       }
     },
@@ -156,7 +181,17 @@
             "mode",
             "has_dflash",
             "verify_rows",
-            "sampling_defaults"
+            "sampling_defaults",
+            "model_family",
+            "has_builtin_mtp",
+            "has_reasoning_effort",
+            "mtp_verify_rows",
+            "configure_mtp",
+            "mtp_draft",
+            "mtp_verify",
+            "mtp_select",
+            "mtp_commit",
+            "mtp_metrics"
           ]
         },
         "tokens": {
@@ -199,6 +234,30 @@
         "side_effect": {
           "type": "boolean",
           "default": false
+        },
+        "family": {
+          "type": "string",
+          "enum": [
+            "qwen35",
+            "bonsai25"
+          ]
+        },
+        "mode": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 2
+        },
+        "draft_tokens": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "p_min": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "metrics": {
+          "$ref": "#/$defs/MTPMetrics"
         }
       }
     },
@@ -376,6 +435,9 @@
             "type": "integer",
             "minimum": 0
           }
+        },
+        "mtp_metrics": {
+          "$ref": "#/$defs/MTPMetrics"
         }
       }
     },
@@ -449,6 +511,33 @@
         },
         "token": {
           "type": "integer"
+        },
+        "family": {
+          "type": "string",
+          "enum": [
+            "qwen35",
+            "bonsai25"
+          ]
+        },
+        "value": {
+          "type": "integer"
+        },
+        "mode": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 2
+        },
+        "draft_tokens": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "p_min": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "metrics": {
+          "$ref": "#/$defs/MTPMetrics"
         }
       }
     },
@@ -519,6 +608,39 @@
             "null"
           ],
           "default": null
+        }
+      }
+    },
+    "MTPMetrics": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "committed_blocks",
+        "drafts_offered",
+        "drafts_accepted",
+        "discarded_tails"
+      ],
+      "properties": {
+        "committed_blocks": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "drafts_offered": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "drafts_accepted": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "discarded_tails": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "acceptance_rate": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
         }
       }
     }

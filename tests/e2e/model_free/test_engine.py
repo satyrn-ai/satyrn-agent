@@ -1,13 +1,16 @@
 from pathlib import Path
+from typing import Any
 
 import pytest
-from ds4py import EngineError
+from ds4py import EngineError, ThinkMode
+from ds4py.engine.decode import PlainStep
 
 import satyrn_agent
 from satyrn_agent._native import CtypesDFlashNative
-from satyrn_agent.config import DFlashMode, SatyrnConfig
+from satyrn_agent.config import DFlashMode, MTPMode, ReasoningEffort, SamplingOverrides, SatyrnConfig
 from satyrn_agent.dflash import DFlashMetrics, DFlashStep, Recorder
-from satyrn_agent.errors import DFlashError, DFlashUnavailable
+from satyrn_agent.errors import ConfigurationError, DFlashError, DFlashUnavailable
+from satyrn_agent.mtp import MTPMetrics, MTPStep
 from tests.e2e.model_free._harness import native_for_dflash
 from tests.e2e.model_free._native import ScenarioFakeNative
 
@@ -125,3 +128,442 @@ def test_close_failure_does_not_replace_session_setup_error(
     assert caught.value.__notes__ == [
         "Satyrn engine close failed after session setup error: RuntimeError: close injected"
     ]
+
+
+# --- Built-in MTP policy and reasoning effort --------------------------------
+
+_MTP_BINDINGS = {
+    "ds4_engine_model_variant",
+    "ds4_engine_has_reasoning_effort",
+    "ds4_engine_has_builtin_mtp",
+    "ds4_engine_builtin_mtp_verify_rows",
+    "ds4_session_builtin_mtp_configure",
+    "ds4_session_builtin_mtp_draft",
+    "ds4_session_builtin_mtp_verify",
+    "ds4_session_builtin_mtp_verify_select",
+    "ds4_session_builtin_mtp_verify_commit",
+    "ds4_session_builtin_mtp_metrics",
+}
+
+
+def bonsai_native(*, has_head: bool = True, effort: bool = True, backend: str = "metal") -> ScenarioFakeNative:
+    return ScenarioFakeNative(
+        {
+            "script": [10],
+            "calls": [],
+            "model_family": "bonsai25",
+            "has_builtin_mtp": has_head,
+            "mtp_verify_rows": 2,
+            "has_reasoning_effort": effort,
+        },
+        backend,
+    )
+
+
+def test_bonsai_mtp_auto_installs_an_mtp_step_and_configures_native() -> None:
+    native = bonsai_native()
+    wrapper = satyrn_agent.open("scenario.gguf", config=SatyrnConfig(), native=native)
+
+    wrapper.session()
+
+    assert isinstance(wrapper.decode_step, MTPStep)
+    assert {"op": "configure_mtp", "mode": 2, "draft_tokens": 1, "p_min": 0.6} in native.call_log
+    assert {"op": "model_family", "family": "bonsai25"} in native.call_log
+    assert {"op": "has_builtin_mtp", "value": 1} in native.call_log
+
+
+def test_bonsai_cuda_default_configures_three_drafts_at_point_one() -> None:
+    native = bonsai_native(backend="cuda")
+    wrapper = satyrn_agent.open("scenario.gguf", config=SatyrnConfig(), native=native, backend="cuda")
+
+    wrapper.session()
+
+    assert isinstance(wrapper.decode_step, MTPStep)
+    assert {"op": "configure_mtp", "mode": 2, "draft_tokens": 3, "p_min": 0.1} in native.call_log
+
+
+def test_bonsai_mtp_auto_without_a_head_stays_plain() -> None:
+    native = bonsai_native(has_head=False)
+    wrapper = satyrn_agent.open("scenario.gguf", config=SatyrnConfig(), native=native)
+
+    wrapper.session()
+
+    assert isinstance(wrapper.decode_step, PlainStep)
+    assert {"op": "configure_mtp", "mode": 0, "draft_tokens": 0, "p_min": 0.0} in native.call_log
+
+
+def test_older_qwen_library_keeps_auto_dflash_and_ignores_absent_mtp_bindings() -> None:
+    native = native_for_dflash("alpha beta")
+    native.absent.update(_MTP_BINDINGS)
+    wrapper = satyrn_agent.open(
+        "scenario.gguf",
+        config=SatyrnConfig(dflash=DFlashMode.AUTO, drafter_path=Path("drafter.gguf")),
+        native=native,
+    )
+
+    wrapper.session()
+
+    assert isinstance(wrapper.decode_step, DFlashStep)
+
+
+def test_qwen_dflash_on_does_not_report_mtp_bindings_as_missing_dflash() -> None:
+    native = native_for_dflash("alpha beta")
+    native.absent.update(_MTP_BINDINGS)
+    wrapper = satyrn_agent.open(
+        "scenario.gguf",
+        config=SatyrnConfig(dflash=DFlashMode.ON, drafter_path=Path("drafter.gguf")),
+        native=native,
+    )
+
+    wrapper.session()
+
+    assert isinstance(wrapper.decode_step, DFlashStep)
+
+
+def test_qwen_explicit_mtp_on_fails_before_generation() -> None:
+    native = ScenarioFakeNative({"script": [10], "calls": []})
+
+    with pytest.raises(ConfigurationError, match="not supported for Qwen"):
+        satyrn_agent.open("scenario.gguf", config=SatyrnConfig(mtp=MTPMode.ON), native=native).session()
+
+
+def test_bonsai_dflash_configuration_fails_before_generation() -> None:
+    native = bonsai_native()
+
+    with pytest.raises(ConfigurationError, match="does not support DFlash"):
+        satyrn_agent.open(
+            "scenario.gguf",
+            config=SatyrnConfig(dflash=DFlashMode.ON, drafter_path=Path("drafter.gguf")),
+            native=native,
+        ).session()
+
+
+def test_bonsai_sidecar_path_fails_before_generation() -> None:
+    native = bonsai_native()
+
+    with pytest.raises(ConfigurationError, match="does not support a DFlash drafter path"):
+        satyrn_agent.open(
+            "scenario.gguf",
+            config=SatyrnConfig(drafter_path=Path("drafter.gguf")),
+            native=native,
+        ).session()
+
+
+def test_bonsai_explicit_mtp_on_requires_all_mtp_bindings() -> None:
+    native = bonsai_native()
+    native.absent.update(_MTP_BINDINGS - {"ds4_engine_model_variant"})
+
+    with pytest.raises(ConfigurationError, match="built-in MTP bindings are missing"):
+        satyrn_agent.open("scenario.gguf", config=SatyrnConfig(mtp=MTPMode.ON), native=native).session()
+
+
+def test_bonsai_auto_without_any_mtp_bindings_stays_plain() -> None:
+    native = bonsai_native()
+    native.absent.update(_MTP_BINDINGS - {"ds4_engine_model_variant"})
+    wrapper = satyrn_agent.open("scenario.gguf", config=SatyrnConfig(), native=native)
+
+    wrapper.session()
+
+    assert isinstance(wrapper.decode_step, PlainStep)
+
+
+def test_bonsai_auto_with_partial_mtp_bindings_is_rejected() -> None:
+    native = bonsai_native()
+    native.absent.add("ds4_engine_has_builtin_mtp")
+
+    with pytest.raises(ConfigurationError, match="ambiguous"):
+        satyrn_agent.open("scenario.gguf", config=SatyrnConfig(), native=native).session()
+
+
+def test_device_compute_capability_reports_the_opened_backend_device() -> None:
+    native = bonsai_native(backend="cuda")
+    wrapper = satyrn_agent.open("scenario.gguf", config=SatyrnConfig(), native=native)
+    wrapper.session()
+
+    assert wrapper.device_compute_capability == 86
+
+    native.absent.add("ds4_engine_device_compute_capability")
+    wrapper.close()
+    assert wrapper.device_compute_capability is None
+    other = satyrn_agent.open("scenario.gguf", config=SatyrnConfig(), native=native)
+    other.session()
+    assert other.device_compute_capability is None
+    other.close()
+
+
+def test_device_compute_capability_is_none_before_the_session_exists() -> None:
+    native = bonsai_native(backend="cuda")
+    wrapper = satyrn_agent.open("scenario.gguf", config=SatyrnConfig(), native=native)
+
+    assert wrapper.device_compute_capability is None
+
+
+def test_bonsai_explicit_mtp_on_with_partial_bindings_is_rejected() -> None:
+    native = bonsai_native()
+    native.absent.add("ds4_session_builtin_mtp_metrics")
+
+    with pytest.raises(ConfigurationError, match="ambiguous"):
+        satyrn_agent.open("scenario.gguf", config=SatyrnConfig(mtp=MTPMode.ON), native=native).session()
+
+
+def test_failed_install_without_mtp_bindings_skips_native_policy_restore() -> None:
+    native = bonsai_native()
+    native.absent.update(_MTP_BINDINGS - {"ds4_engine_model_variant"})
+    native.responses["mode"] = [{"op": "mode", "error": "install failed"}]
+
+    with pytest.raises(DFlashError, match="install failed"):
+        satyrn_agent.open("scenario.gguf", config=SatyrnConfig(), native=native).session()
+
+    assert native.mtp_configures == []
+
+
+@pytest.mark.parametrize(
+    ("effort", "expected"),
+    [(ReasoningEffort.XHIGH, ThinkMode.HIGH), (ReasoningEffort.MEDIUM, ThinkMode.MEDIUM)],
+)
+def test_bonsai_reasoning_effort_maps_to_think_mode(effort: ReasoningEffort, expected: ThinkMode) -> None:
+    native = bonsai_native()
+    wrapper = satyrn_agent.open(
+        "scenario.gguf",
+        config=SatyrnConfig(reasoning_effort=effort),
+        native=native,
+        think=ThinkMode.HIGH,
+    )
+
+    session = wrapper.session()
+
+    assert session.engine.think == expected
+
+
+def test_explicit_reasoning_effort_requires_the_capability_binding() -> None:
+    native = bonsai_native()
+    native.absent.add("ds4_engine_has_reasoning_effort")
+
+    with pytest.raises(ConfigurationError, match="reasoning effort bindings are missing"):
+        satyrn_agent.open(
+            "scenario.gguf",
+            config=SatyrnConfig(reasoning_effort=ReasoningEffort.MEDIUM),
+            native=native,
+        ).session()
+
+
+def test_explicit_reasoning_effort_requires_template_support() -> None:
+    native = bonsai_native(effort=False)
+
+    with pytest.raises(ConfigurationError, match="does not support reasoning effort"):
+        satyrn_agent.open(
+            "scenario.gguf",
+            config=SatyrnConfig(reasoning_effort=ReasoningEffort.XHIGH),
+            native=native,
+        ).session()
+
+
+def test_explicit_reasoning_effort_rejects_non_thinking() -> None:
+    native = bonsai_native()
+
+    with pytest.raises(ConfigurationError, match="requires thinking"):
+        satyrn_agent.open(
+            "scenario.gguf",
+            config=SatyrnConfig(reasoning_effort=ReasoningEffort.XHIGH),
+            native=native,
+            think=ThinkMode.NONE,
+        ).session()
+
+
+def test_explicit_reasoning_effort_rejects_conflicting_think_mode() -> None:
+    native = bonsai_native()
+
+    with pytest.raises(ConfigurationError, match="conflicts"):
+        satyrn_agent.open(
+            "scenario.gguf",
+            config=SatyrnConfig(reasoning_effort=ReasoningEffort.XHIGH),
+            native=native,
+            think=ThinkMode.MAX,
+        ).session()
+
+
+def test_qwen_programmatic_medium_remains_valid_without_the_binding() -> None:
+    native = ScenarioFakeNative({"script": [10], "calls": []})
+    native.absent.add("ds4_engine_has_reasoning_effort")
+    wrapper = satyrn_agent.open("scenario.gguf", config=SatyrnConfig(), native=native, think=ThinkMode.MEDIUM)
+
+    session = wrapper.session()
+
+    assert session.engine.think == ThinkMode.MEDIUM
+
+
+def test_bonsai_non_thinking_requires_all_explicit_sampling_values() -> None:
+    native = bonsai_native()
+
+    with pytest.raises(ConfigurationError, match="explicit temperature"):
+        satyrn_agent.open("scenario.gguf", config=SatyrnConfig(), native=native, think=ThinkMode.NONE).session()
+
+
+def test_bonsai_non_thinking_accepts_and_applies_all_four_overrides() -> None:
+    native = bonsai_native()
+    config = SatyrnConfig(
+        sampling=SamplingOverrides(temperature=0.0, top_k=0, top_p=0.0, min_p=0.0),
+    )
+    wrapper = satyrn_agent.open("scenario.gguf", config=config, native=native, think=ThinkMode.NONE)
+
+    session = wrapper.session()
+
+    policy = session.engine.sampling_defaults
+    assert (policy.temperature, policy.top_k, policy.top_p, policy.min_p) == (0.0, 0, 0.0, 0.0)
+
+
+def test_builtin_mtp_draft_cap_never_reaches_the_dflash_open_options(monkeypatch: pytest.MonkeyPatch) -> None:
+    native = native_for_dflash("alpha beta")
+    captured: dict[str, object] = {}
+    original = satyrn_agent.engine.ds4py.open
+
+    def recording_open(model: str | Path, **kwargs: Any) -> object:
+        captured.update(kwargs)
+        return original(model, **kwargs)
+
+    monkeypatch.setattr(satyrn_agent.engine.ds4py, "open", recording_open)
+    wrapper = satyrn_agent.open(
+        "scenario.gguf",
+        config=SatyrnConfig(
+            dflash=DFlashMode.ON,
+            drafter_path=Path("drafter.gguf"),
+            draft_tokens=2,
+            builtin_mtp_draft_tokens=7,
+        ),
+        native=native,
+    )
+
+    wrapper.session()
+
+    assert captured["mtp_path"] == Path("drafter.gguf")
+    assert captured["mtp_draft_tokens"] == 2
+    assert "builtin_mtp_draft_tokens" not in captured
+
+
+def test_bonsai_defaults_to_high_when_no_effort_is_configured() -> None:
+    native = bonsai_native()
+
+    session = satyrn_agent.open("scenario.gguf", config=SatyrnConfig(), native=native, think=ThinkMode.HIGH).session()
+
+    assert session.engine.think == ThinkMode.HIGH
+
+
+def test_bonsai_runtime_dflash_on_is_rejected_without_mutating_state() -> None:
+    native = bonsai_native()
+    wrapper = satyrn_agent.open("scenario.gguf", config=SatyrnConfig(), native=native)
+    wrapper.session()
+    previous = wrapper.decode_step
+
+    with pytest.raises(DFlashUnavailable, match="does not support DFlash"):
+        wrapper.controller.set_dflash("on")
+
+    assert wrapper.decode_step is previous
+
+
+def test_builtin_mtp_requires_two_verify_rows() -> None:
+    native = bonsai_native()
+    native.config["mtp_verify_rows"] = 1
+
+    with pytest.raises(ConfigurationError, match="at least two verify rows"):
+        satyrn_agent.open("scenario.gguf", config=SatyrnConfig(), native=native).session()
+
+
+def test_negative_native_verify_rows_is_an_mtp_error() -> None:
+    native = bonsai_native()
+    native.responses["mtp_verify_rows"] = [{"op": "mtp_verify_rows", "value": -1}]
+
+    with pytest.raises(DFlashError, match="negative row count"):
+        satyrn_agent.open("scenario.gguf", config=SatyrnConfig(), native=native).session()
+
+
+def test_native_mtp_metrics_are_exposed_separately_from_host_metrics() -> None:
+    native = bonsai_native()
+    native.responses["mtp_metrics"] = [
+        {
+            "op": "mtp_metrics",
+            "metrics": {
+                "committed_blocks": 4,
+                "drafts_offered": 7,
+                "drafts_accepted": 5,
+                "discarded_tails": 2,
+            },
+        }
+    ]
+    wrapper = satyrn_agent.open("scenario.gguf", config=SatyrnConfig(), native=native)
+
+    wrapper.session()
+
+    metrics = wrapper.mtp_native_metrics
+    assert metrics is not None
+    assert metrics.committed_blocks == 4
+    assert metrics.drafts_offered == 7
+    assert metrics.drafts_accepted == 5
+    assert metrics.discarded_tails == 2
+    assert wrapper.mtp_metrics == MTPMetrics()
+
+
+def test_native_mtp_metrics_are_absent_after_close() -> None:
+    native = bonsai_native()
+    wrapper = satyrn_agent.open("scenario.gguf", config=SatyrnConfig(), native=native)
+    wrapper.session()
+
+    wrapper.close()
+
+    assert wrapper.mtp_native_metrics is None
+
+
+def test_native_mtp_metrics_are_absent_for_a_plain_qwen_session() -> None:
+    wrapper = satyrn_agent.open(
+        "scenario.gguf", config=SatyrnConfig(), native=ScenarioFakeNative({"script": [10], "calls": []})
+    )
+
+    wrapper.session()
+
+    assert wrapper.mtp_native_metrics is None
+
+
+def test_mtp_binding_set_is_split_from_dflash_bindings() -> None:
+    native = ScenarioFakeNative(
+        {
+            "script": [10],
+            "calls": [],
+            "missing": {
+                "ds4_engine_model_variant",
+                "ds4_engine_has_reasoning_effort",
+                "ds4_engine_has_builtin_mtp",
+                "ds4_engine_builtin_mtp_verify_rows",
+                "ds4_session_builtin_mtp_configure",
+                "ds4_session_builtin_mtp_draft",
+                "ds4_session_builtin_mtp_verify",
+                "ds4_session_builtin_mtp_verify_select",
+                "ds4_session_builtin_mtp_verify_commit",
+                "ds4_session_builtin_mtp_metrics",
+            },
+        }
+    )
+    adapter = CtypesDFlashNative(native)
+
+    assert adapter.missing_dflash == ()
+    assert set(adapter.missing_mtp) == {
+        "ds4_engine_has_builtin_mtp",
+        "ds4_engine_builtin_mtp_verify_rows",
+        "ds4_session_builtin_mtp_configure",
+        "ds4_session_builtin_mtp_draft",
+        "ds4_session_builtin_mtp_verify",
+        "ds4_session_builtin_mtp_verify_select",
+        "ds4_session_builtin_mtp_verify_commit",
+        "ds4_session_builtin_mtp_metrics",
+    }
+    assert adapter.missing_reasoning_effort == ("ds4_engine_has_reasoning_effort",)
+    assert adapter.model_variant(0) is None
+
+
+def test_qwen_explicit_effort_requires_the_capability_binding() -> None:
+    native = ScenarioFakeNative({"script": [10], "calls": [], "has_reasoning_effort": False})
+
+    with pytest.raises(ConfigurationError, match="does not support reasoning effort"):
+        satyrn_agent.open(
+            "scenario.gguf",
+            config=SatyrnConfig(reasoning_effort=ReasoningEffort.XHIGH),
+            native=native,
+        ).session()
