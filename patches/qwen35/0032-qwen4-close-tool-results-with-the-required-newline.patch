@@ -1,7 +1,7 @@
 From 4b5a96978349452d365c4545d70311c04488534a Mon Sep 17 00:00:00 2001
 From: Koudai Aono <koxudaxi@gmail.com>
 Date: Sat, 5 Dec 2026 04:42:02 +0900
-Subject: [PATCH 32/46] qwen4: close tool results with the required newline
+Subject: [PATCH 32/47] qwen4: close tool results with the required newline
 
 Emit a newline after compact tool content before the common chat close, matching the Jinja tool-role delimiter for normal, empty, and already-newline-terminated content.
 

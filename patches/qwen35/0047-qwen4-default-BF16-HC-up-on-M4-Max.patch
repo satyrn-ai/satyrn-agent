@@ -1,0 +1,45 @@
+From 043fcdc1ff5d132552c0d1f3c706785a0e676a09 Mon Sep 17 00:00:00 2001
+From: Koudai Aono <koxudaxi@gmail.com>
+Date: Sat, 5 Dec 2026 18:16:40 +0900
+Subject: [PATCH 47/47] qwen4: default BF16 HC up on M4 Max
+
+Enable the exact cached PF8 HC up path by default on M4 Max with NSG=4 after bitwise validation and paired wins at both contexts. Preserve explicit off/on overrides and the existing pair path.
+
+Upstream: not offered, fork only
+
+Retire-when: exact BF16 HC up cache/prefetch is the M4 Max default upstream
+
+Carried-commits: none (authored here)
+---
+ ds4_metal.m                | 2 +-
+ tests/test_qwen4_kernels.c | 4 ++--
+ 2 files changed, 3 insertions(+), 3 deletions(-)
+
+diff --git a/ds4_metal.m b/ds4_metal.m
+index f4081af0..f3131c96 100644
+--- a/ds4_metal.m
++++ b/ds4_metal.m
+@@ -49010,7 +49010,7 @@ int ds4_gpu_qwen4_hc_mix_bf16_enabled(uint32_t weight_type, uint32_t n_embd, uin
+                                      uint32_t n_hc, uint32_t n_tokens) {
+     if (weight_type != 30u || n_embd != 2048u || n_rank != 256u || n_hc != 4u || n_tokens > 3u) return 0;
+     const int override = ds4_gpu_env_bool("DS4_QWEN4_HC_MIX_BF16");
+-    return override >= 0 ? override != 0 : 0;
++    return override >= 0 ? override != 0 : ds4_gpu_device_is_m4_max();
+ }
+ 
+ int ds4_gpu_qwen4_hc_gate_mix_tensor(
+diff --git a/tests/test_qwen4_kernels.c b/tests/test_qwen4_kernels.c
+index 5e498c19..6ebf2bfd 100644
+--- a/tests/test_qwen4_kernels.c
++++ b/tests/test_qwen4_kernels.c
+@@ -2756,8 +2756,8 @@ static void test_hc_bf16_pf(arena_t *a, uint32_t T) {
+     if (T == 2u) setenv("DS4_QWEN4_NO_HC_PAIR", "1", 1);
+     else unsetenv("DS4_QWEN4_NO_HC_PAIR");
+     unsetenv("DS4_QWEN4_HC_MIX_BF16");
+-    require_ok(!ds4_gpu_qwen4_hc_mix_bf16_enabled(30u, E, rank, HC, T),
+-               "HC BF16 PF initial default off");
++    require_ok(ds4_gpu_qwen4_hc_mix_bf16_enabled(30u, E, rank, HC, T) == ds4_gpu_device_is_m4_max(),
++               "HC BF16 PF default follows M4 Max device");
+     const uint32_t nsgs[] = {4u, 8u, 16u};
+     for (uint32_t ni = 0; ni < 3u; ni++) {
+         char text[8];
