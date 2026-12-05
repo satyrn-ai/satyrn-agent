@@ -1,0 +1,65 @@
+From 820af44586e439be9c123df89c14fa5de458abf0 Mon Sep 17 00:00:00 2001
+From: koudai <koudai@Mac-mini-M6.local>
+Date: Sun, 6 Dec 2026 00:05:39 +0900
+Subject: [PATCH 32/32] Document why the Bonsai tiled prefill keeps float
+ operands
+
+---
+ metal/bonsai25.metal | 37 +++++++++++++++++++++++++++++++++++--
+ 1 file changed, 35 insertions(+), 2 deletions(-)
+
+diff --git a/metal/bonsai25.metal b/metal/bonsai25.metal
+index afd0da0a..c6a516e9 100644
+--- a/metal/bonsai25.metal
++++ b/metal/bonsai25.metal
+@@ -123,8 +123,9 @@ void bonsai25_dequantize_pq2_0(device const bonsai25_pq2_0_block128 * block, sho
+     bonsai25_q2_dequantize16((device const uchar *)block, il, reg);
+ }
+ 
+-// All-float operands: the scalar kernel never rounds x, and the recorded
+-// tolerances are relative-to-max, so no fp16 rounding is introduced here.
++// All-float operands keep the scalar kernel's numerics; half operands match
++// what llama.cpp uses for the same PQ2_0 template. The half instantiation is
++// selected by DS4_BONSAI25_TILED_HALF=1 and must still pass the same oracle.
+ template [[host_name("kernel_bonsai25_q2_0_tiled_mm")]]
+ kernel mul_mm_t kernel_mul_mm<
+         float, float4x4, simdgroup_float8x8,
+@@ -139,6 +140,38 @@ kernel mul_mm_t kernel_mul_mm<
+         bonsai25_pq2_0_block128, 8, bonsai25_dequantize_pq2_0,
+         float, float4x4, float, float2x4>;
+ 
++template <typename type4x4>
++void bonsai25_dequantize_q2_0_half(device const bonsai25_q2_0_block64 * block, short il, thread type4x4 & reg) {
++    half4x4 values;
++    const half d = (half)bonsai25_q2_scale((device const uchar *)block);
++    const short base = 16 * il;
++    for (short i = 0; i < 16; i++) {
++        const short j = base + i;
++        const uchar q = (((device const uchar *)block)[2 + (j >> 2)] >> (2 * (j & 3))) & 3;
++        values[i / 4][i % 4] = ((half)q - 1.0h) * d;
++    }
++    reg = (type4x4)values;
++}
++
++template <typename type4x4>
++void bonsai25_dequantize_pq2_0_half(device const bonsai25_pq2_0_block128 * block, short il, thread type4x4 & reg) {
++    bonsai25_dequantize_q2_0_half((device const bonsai25_q2_0_block64 *)block, il, reg);
++}
++
++template [[host_name("kernel_bonsai25_q2_0_tiled_mm_half")]]
++kernel mul_mm_t kernel_mul_mm<
++        half, half4x4, simdgroup_half8x8,
++        half, half2x4, simdgroup_half8x8,
++        bonsai25_q2_0_block64, 4, bonsai25_dequantize_q2_0_half,
++        float, float4x4, float, float2x4>;
++
++template [[host_name("kernel_bonsai25_pq2_0_tiled_mm_half")]]
++kernel mul_mm_t kernel_mul_mm<
++        half, half4x4, simdgroup_half8x8,
++        half, half2x4, simdgroup_half8x8,
++        bonsai25_pq2_0_block128, 8, bonsai25_dequantize_pq2_0_half,
++        float, float4x4, float, float2x4>;
++
+ // Four output rows per threadgroup, up to eight token columns per dispatch.
+ // Each simdgroup owns one output row and each lane walks 32-value half-blocks.
+ kernel void kernel_bonsai25_q2_0(

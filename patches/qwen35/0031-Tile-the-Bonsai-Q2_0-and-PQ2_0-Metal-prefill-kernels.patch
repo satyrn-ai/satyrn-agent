@@ -1,7 +1,7 @@
-From d599e37ca1194beb21ac142bc1fd09775d2fd4a7 Mon Sep 17 00:00:00 2001
+From 764bbd6772367b2bb0283c46ad4d7583197ca5c4 Mon Sep 17 00:00:00 2001
 From: koudai <koudai@Mac-mini-M6.local>
 Date: Sat, 5 Dec 2026 20:48:35 +0900
-Subject: [PATCH 31/31] Tile the Bonsai Q2_0 and PQ2_0 Metal prefill kernels
+Subject: [PATCH 31/32] Tile the Bonsai Q2_0 and PQ2_0 Metal prefill kernels
 
 ---
  ds4.c                       |  10 +++
