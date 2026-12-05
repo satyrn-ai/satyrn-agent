@@ -96,20 +96,33 @@ reasoning effort, native tools, multi-turn, `/mtp`, `/new`, `/switch`, and fork.
 The native `test_bonsai25_mtp_cuda` harness covers supported-state round-trips
 and atomic open-verify refusals with unchanged continued generation.
 
-The native acceptance gate is:
+The native state/error acceptance gate is:
 
 ```bash
 BONSAI25_MTP_MODEL="$BONSAI25_MODEL" \
   tools/ds4-cuda.sh env CUDA_ARCH=sm_86 \
+  .ds4/tree/tests/test_bonsai25_mtp_cuda
+```
+
+The native reference-parity gate uses the same approved model and the checked-in
+reference contract:
+
+```bash
+BONSAI25_MODEL="$BONSAI25_MODEL" \
+BONSAI25_REFERENCE=tests/e2e/bonsai25/reference.json \
+BONSAI25_BACKEND=cuda \
+BONSAI25_MTP_MODE=auto \
+BONSAI25_MTP_DRAFT_TOKENS=3 \
+BONSAI25_MTP_P_MIN=0 \
+  tools/ds4-cuda.sh env CUDA_ARCH=sm_86 \
   .ds4/tree/tests/test_bonsai25_live
 ```
 
-with the consumer `BONSAI25_MTP_MODE=auto`, `BONSAI25_MTP_DRAFT_TOKENS=3` and
-`BONSAI25_MTP_P_MIN=0`. The CUDA sanitizer profile is:
+The CUDA sanitizer profile is:
 
 ```bash
 BONSAI25_MTP_MODEL="$BONSAI25_MODEL" BONSAI25_MTP_SANITIZER=1 \
-  compute-sanitizer --tool memcheck --leak-check=no \
+  tools/ds4-cuda.sh compute-sanitizer --tool memcheck --leak-check=no \
   .ds4/tree/tests/test_bonsai25_mtp_cuda
 ```
 
