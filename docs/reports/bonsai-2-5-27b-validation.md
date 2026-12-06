@@ -2099,10 +2099,10 @@ five-prompt execution they replace kernel for kernel.
 
 Coverage was checked against the wall clock, because CUPTI reports the host
 epoch clock on this system.  In every prompt the control file exists
-`20.6-21.5 s` before the first captured kernel (the model load happens in
-between), the last captured kernel ends `2.2-5.9 ms` before the harness printed
-the prompt's passing result, the disarm follows that line by `109-110 ms`, and
-the process lives a further `326-412 ms` before exiting.  Nothing can start
+`20.47-21.49 s` before the first captured kernel (the model load happens in
+between), the last captured kernel ends `2.18-5.88 ms` before the harness printed
+the prompt's passing result, the disarm follows that line by `109.4-110.0 ms`, and
+the process lives a further `326.2-412.2 ms` before exiting.  Nothing can start
 before the arm, and nothing is still running at the disarm, so no kernel of any
 prompt can be missing from its CSV — unlike the earlier three-segment timeline,
 which had two unobserved gaps and is now supplementary only.
@@ -2233,7 +2233,7 @@ dumps a numbered CSV when the file disappears.  Two behaviours bound what it can
 produce: a session that is still armed at process exit dumps nothing and takes
 the process down with `SIGSEGV` and a 0-byte CSV (`q4-mmvq-trace-armed-nodisarm.*`
 reproduces this), and a single dump large enough to cover the whole five-prompt
-loop crashes inside the tracer's own dump.  Dumps of 14 000-27 000 records
+loop crashes inside the tracer's own dump.  Dumps of 14 034-27 063 records
 succeed; the loop's ~72 000 do not.  The checked-in live harness also carries no
 profiling marker (the marker is an uncommitted stash in the native worktree and
 is not applied).
@@ -2243,12 +2243,13 @@ option: one process per prompt, the control file created before the harness is
 exec'd so the session is armed before CUDA initialisation and before the
 process's first kernel, and `stdbuf -oL` so the harness's per-prompt result line
 is visible when the prompt finishes.  `q4-mmvq-trace-prompt.sh` waits for that
-line, pauses `100 ms` inside the measured `326-412 ms` teardown tail, and
+line, pauses `100 ms` inside the measured `326.2-412.2 ms` teardown tail,
+and
 disarms.  Each of the five prompts is thus covered end to end: armed before its
 first kernel, disarmed after its last one, one nonzero CSV of 14 034-17 750
 records per prompt, well under the demonstrated large-dump limit, and a clean
 tracer and harness exit.  Within a prompt the CSV shows host-side gaps between
-kernel launches (largest `82-88 ms`, in prefill); those are host work inside an
+kernel launches (largest `81.9-87.6 ms`, in prefill); those are host work inside an
 armed session, not unobserved intervals.  The earlier three-segment timeline
 (`4.1 %` in two unobserved gaps) and the MTP-off segment trace are kept only as
 supplementary and debug evidence.  Traces are not used as throughput samples.
