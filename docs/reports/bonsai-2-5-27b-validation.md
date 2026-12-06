@@ -1974,13 +1974,12 @@ threshold.  The scratch instrumentation and trace artifacts are not committed.
 
 Status: **DONE_WITH_CONCERNS.**  The Bonsai Q4_0 projections now dispatch to the
 vendored Q4_0/Q8_1 MMVQ dense-vector product through the real
-`qwen4_graph_gemv` path, a live CUPTI trace shows those launches and no generic
-`qwen4_cuda::matvec`/`matvec_rows` work at all, and all live parity checks are
-exact.  The three-draft decode median rises **13.2 %** to `136.783 tok/s`, but
-**both PrismML targets remain unmet** (`100.39` and `176.71 tok/s`), the MTP-off
-median is unchanged within noise, and the tracer needed externally scheduled
-windows because the checked-in harness carries no profiling marker.  This stage
-is an evidence result for an author decision; no FWHT work was started.
+`qwen4_graph_gemv` path, five complete per-prompt CUPTI sessions show those
+launches and no generic `qwen4_cuda::matvec`/`matvec_rows` work at all, and all
+live parity checks are exact.  The three-draft decode median rises **13.2 %** to
+`136.783 tok/s`, but **both PrismML targets remain unmet** (`100.39` and
+`176.71 tok/s`) and the MTP-off median is unchanged within noise.  This stage is
+an evidence result for an author decision; no FWHT work was started.
 
 Native head `937907042af9643ef64a3906c333750009d24779`
 (`perf(ds4): route Bonsai Q4_0 through MMVQ`), exported as downstream
@@ -2057,7 +2056,11 @@ each exited 0 and reported **5/5 prompts passed, 0 token mismatches, no
 truncation**, worst delta `0.079053` absolute and `0.057912` relative, and the
 unchanged counters `104 drafts_offered / 37 verify_calls / 141 verify_rows /
 4 max_rows / 0 serial_calls` in every MTP-on run (all zero with MTP off).  No
-unexpected serial fallback occurred in any run.
+unexpected serial fallback occurred in any run.  The five complete per-prompt
+traced runs of the next section bring the record to 22 harness executions plus
+one tracer-shutdown reproduction, 95 prompt results, every one passing with zero
+mismatches, no truncation, the same pinned SHA and no serial fallback
+(`q4-mmvq-jsonl-check.txt`).
 
 | Run | Graphs | MTP | Result | Graph log |
 | --- | --- | --- | --- | --- |
@@ -2072,35 +2075,69 @@ excluded), which is why its two arms agree on every counter as well.
 
 #### CUPTI kernel groups
 
-The three-draft `ordinary` trace is `q4-mmvq-trace-on.NNNN.csv` (three
-segments, **72 490** kernel records).  Kernel names are mangled in the CSV and
-were demangled with `c++filt`; launch counts and durations are the captured
-totals.
+Dispatch evidence is **five complete per-prompt CUPTI sessions**, one process
+per prompt, because the checked-in harness carries no profiling marker and no
+single dump can cover the five-prompt loop (see the tracer limitation below).
+Each process arms the tracer before the harness is exec'd and disarms shortly
+after the harness prints its own per-prompt result line, so one process yields
+exactly one arm/disarm session, one complete CSV, and one prompt result, with no
+unobserved interval inside the prompt.  Kernel names are mangled in the CSVs and
+were demangled with `c++filt`.
 
-| Group | Launches | Total |
-| --- | ---: | ---: |
-| `ds4_ptq1_pt_kernel` + `mul_mat_q<(ggml_type)143>` + fixups | 17 572 | 679.655 ms |
-| GDN/conv (`gdn_prep`, `gdn_scan`, `gdn_out`, `conv`, `conv_verify`, `gdn_hist_commit`, `gdn_alpha_beta`) | 12 504 | 164.165 ms |
-| **Q4_0 MMVQ `mul_mat_vec_q<(ggml_type)2, …>`** | **1 616** | **124.019 ms** |
-| other (`transform_block` 2241, `add_kernel` 5462, `swiglu` 2731, `mtp_stage_rows` 202, cuBLAS 960, `indexer_top1` 96, `attn_merge` 16) | 11 708 | 109.886 ms |
-| attention (`attention<256>`, `attn_prep`, `attention_group`) | 1 668 | 98.340 ms |
-| RMSNorm | 5 597 | 58.675 ms |
-| FWHT/Q8 producer `fwht_q8_kernel` | 13 942 | 57.547 ms |
-| output clear/sanitize (`fill_f32` 651, `ds4_mmq_sanitize_f32_kernel` 3616) | 4 267 | 18.166 ms |
-| Q8_1 producers (`quantize_q8_1<false>` 1616, `quantize_mmq_q8_1` 2000) | 3 616 | 13.719 ms |
-| **generic `qwen4_cuda::matvec` / `matvec_rows`** | **0** | **0 ms** |
+| Prompt | Kernels | Captured span | Prompt tokens | Prefill | Decode | Verify calls |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `ordinary` | 16 308 | 457.169 ms | 64 | 252.6 ms | 191.4 ms | 8 |
+| `xhigh` | 14 771 | 461.013 ms | 86 | 278.0 ms | 169.9 ms | 7 |
+| `medium` | 17 750 | 460.375 ms | 48 | 245.0 ms | 201.7 ms | 9 |
+| `native-tool` | 14 034 | 687.411 ms | 318 | 498.0 ms | 176.3 ms | 6 |
+| `multi-turn` | 14 804 | 460.782 ms | 88 | 276.7 ms | 171.1 ms | 7 |
+
+The per-prompt MTP counters sum to exactly the full-loop totals of the smoke and
+benchmark runs (`104 drafts_offered / 37 verify_calls / 141 verify_rows /
+4 max_rows / 0 serial_calls`), so the five single-prompt processes reproduce the
+five-prompt execution they replace kernel for kernel.
+
+Coverage was checked against the wall clock, because CUPTI reports the host
+epoch clock on this system.  In every prompt the control file exists
+`20.6-21.5 s` before the first captured kernel (the model load happens in
+between), the last captured kernel ends `2.2-5.9 ms` before the harness printed
+the prompt's passing result, the disarm follows that line by `109-110 ms`, and
+the process lives a further `326-412 ms` before exiting.  Nothing can start
+before the arm, and nothing is still running at the disarm, so no kernel of any
+prompt can be missing from its CSV — unlike the earlier three-segment timeline,
+which had two unobserved gaps and is now supplementary only.
+
+Union of the five sessions: **77 667 kernels**, 44 distinct demangled names.
+Shares are of the `1389.203 ms` captured kernel time and include each prompt's
+prefill.
+
+| Group | Launches | Total | Share |
+| --- | ---: | ---: | ---: |
+| PTQ1_0 product (`ds4_ptq1_pt_kernel` 14 946, `mul_mat_q<(ggml_type)143>` 2 000, `mul_mat_q_stream_k_fixup` 1 632) | 18 578 | 708.042 ms | 50.97 % |
+| GDN/conv (`gdn_prep`, `gdn_scan`, `gdn_out`, `conv`, `conv_verify`, `gdn_hist_commit`, `gdn_alpha_beta`) | 13 392 | 169.661 ms | 12.21 % |
+| **Q4_0 MMVQ `mul_mat_vec_q<(ggml_type)2, …>`** | **1 704** | **126.843 ms** | **9.13 %** |
+| other (`transform_block` 2 255, `add_kernel` 5 802, `swiglu` 2 901, `mtp_stage_rows` 213, cuBLAS 960, `indexer_top1` 104) | 12 235 | 111.580 ms | 8.03 % |
+| attention (`attention<256>` 805, `attn_prep` 885, `attention_group` 80, `attn_merge` 16) | 1 786 | 108.205 ms | 7.79 % |
+| RMSNorm | 5 948 | 62.266 ms | 4.48 % |
+| FWHT/Q8 producer `fwht_q8_kernel` | 14 946 | 61.947 ms | 4.46 % |
+| output clear/sanitize (`ds4_mmq_sanitize_f32_kernel` 3 704, `fill_f32` 1 670) | 5 374 | 26.812 ms | 1.93 % |
+| Q8_1 producers (`quantize_q8_1<false>` 1 704, `quantize_mmq_q8_1` 2 000) | 3 704 | 13.847 ms | 1.00 % |
+| **generic `qwen4_cuda::matvec` / `matvec_rows`** | **0** | **0 ms** | **0 %** |
 
 `mul_mat_vec_q<(ggml_type)2, …>` is the Q4_0 instantiation the new
 `ds4_mmq_q4_0_dense_vec` dispatches.  Its second template argument is the
 existing switch's destination-column case, which rounds the row count up to a
-supported case, so the captured launches split into `ncols_dst` 1 (792), 2 (72),
-3 (144), 6 (16) and 8 (592) — exactly `8 × 202`, the checkpoint's eight Q4_0
-products times 202 dispatches.  The one Q8_1 producer launch per Q4_0 MMVQ
-launch (`quantize_q8_1<false>` = 1616) and one output-sanitizer launch per
-vector or MMQ product launch (`3616 = 1616 + 2000`) confirm the whole chain, and
-no generic `matvec` or `matvec_rows` launch exists in the window, so the
-previous `matvec<2>`/`matvec_rows<2>` path no longer serves any supported
-Bonsai product.
+supported case, so the union splits into `ncols_dst` 1 (856), 2 (72), 3 (168),
+6 (16) and 8 (592).  Those `1 704` launches are exactly `8 × 213`: the
+checkpoint's eight Q4_0 products times 213 dispatch rounds, `8 × {38, 37, 36,
+64, 38}` per prompt.  The chain is closed by counts that match launch for
+launch: `quantize_q8_1<false>` is `1 704` (one Q8_1 producer per Q4_0 MMVQ
+launch), `ds4_mmq_sanitize_f32_kernel` is `3 704 = 1 704 + 2 000` (one
+output sanitizer per vector-product launch, MMVQ plus the prefill PTQ1_0 MMQ
+launches), and `quantize_mmq_q8_1` is `2 000` (one per prefill MMQ launch).  No
+generic `matvec` or `matvec_rows` kernel exists anywhere in the union, so the
+previous `matvec<2>`/`matvec_rows<2>` path no longer serves any supported Bonsai
+product, in prefill or in decode.
 
 The checkpoint explains where those products live: it declares
 `qwen35.block_count = 65` with `qwen35.nextn_predict_layers = 1`, and its only
@@ -2110,10 +2147,24 @@ quantized tensors are PTQ1_0 and 456 are F32 (`q4-mmvq-gguf-types.txt`).  The
 Q4_0 MMVQ work therefore exists only in the MTP draft block, which is why the
 MTP-off median cannot move and why the MTP-on median does.
 
-A supplementary MTP-off trace (`q4-mmvq-trace-off.NNNN.csv`, four segments,
-84 103 records) contains no Q4_0 product launch of either kind and no generic
-`matvec`, consistent with the draft block never running when MTP is off; it is
-reported as directional only (see the tracer limitation below).
+Splitting each prompt at the end of its last prefill `mul_mat_q<(ggml_type)143>`
+launch isolates decode, where the harness's own `decode_ms` is measured.  Across
+the five decode phases (`1189.972 ms` of span, `851.158 ms` of kernel time) the
+groups are PTQ1_0 `399.151 ms` (46.90 %), **Q4_0 MMVQ `126.843 ms` (14.90 %)**,
+attention `100.952 ms` (11.86 %), GDN `78.375 ms` (9.21 %), FWHT/Q8
+`61.947 ms` (7.28 %), RMSNorm `53.967 ms` (6.34 %), other `23.939 ms` (2.81 %),
+sanitize `3.250 ms` (0.38 %) and Q8_1 producers `2.735 ms` (0.32 %), with no
+generic `matvec` launch.  Durations are CUPTI-measured kernel times under
+tracer overhead and are used for relative shares only, never as throughput.
+
+Two earlier traces remain in the workspace as supplementary evidence and no
+longer support the dispatch conclusion: `q4-mmvq-trace-on.NNNN.csv` (three
+segments, 72 490 records, two unobserved gaps) and the MTP-off
+`q4-mmvq-trace-off.NNNN.csv` (four segments, 84 103 records).  The MTP-off trace
+contains no Q4_0 product launch of either kind and no generic `matvec`,
+consistent with the draft block never running when MTP is off, but it is
+perturbed by CUPTI overhead and is cited only as a directional check; the
+checkpoint's tensor placement explains the same fact independently.
 
 #### Decode and prefill benchmark
 
@@ -2148,10 +2199,10 @@ FP32-activation `matvec_rows<2>`.
 
 #### Next leading relative kernel gap
 
-In the traced three-draft loop the PTQ1_0 product group plus its FWHT/Q8
-producer is **737.2 ms of the 1761.1 ms captured span (41.9 %)** and the single
-largest consumer, an order of magnitude above the new Q4_0 MMVQ group
-(124.0 ms).  The remaining decode gap is therefore dominated by the transformed
+In the five complete decode phases the PTQ1_0 product group plus its FWHT/Q8
+producer is **461.1 ms of the 851.2 ms of decode kernel time (54.2 %)** and the
+single largest consumer, 3.6 times the new Q4_0 MMVQ group (`126.8 ms`,
+14.9 %).  The remaining decode gap is therefore dominated by the transformed
 FWHT/Q8 and PTQ1_0 planar product path, not by Q4_0 work.  **FWHT/Q8 still
 justifies its separate approved approach**; this stage neither implements nor
 starts it.
@@ -2161,33 +2212,46 @@ starts it.
 Stage workspace `.superpowers/sdd/2026-12-06-bonsai-25-q4-mmvq/`:
 
 - `q4-mmvq-smoke-{off,on,on-nographs}.{jsonl,log}` — live smoke runs.
-- `q4-mmvq-trace-run.sh` — externally scheduled CUPTI windows; `MODE=off|on`.
-- `q4-mmvq-trace-{on,off}.{jsonl,log,timeline}`, `q4-mmvq-trace-{on,off}.NNNN.csv`
-  and `q4-mmvq-trace-parse.py` / `q4-mmvq-trace-summary.txt`.
+- `q4-mmvq-trace-prompt.sh` and the five complete
+  `q4-mmvq-trace-prompt-{ordinary,xhigh,medium,native-tool,multi-turn}.{jsonl,log,timeline}`
+  with one `.0001.csv` each; `q4-mmvq-trace-aggregate.py` /
+  `q4-mmvq-trace-complete-summary.txt` are the dispatch evidence of record.
+- `q4-mmvq-trace-run.sh`, `q4-mmvq-trace-{on,off}.{jsonl,log,timeline}`,
+  `q4-mmvq-trace-{on,off}.NNNN.csv` and `q4-mmvq-trace-parse.py` /
+  `q4-mmvq-trace-summary.txt` — supplementary partial-timeline traces.
 - `q4-mmvq-bench.sh`, `q4-mmvq-bench-{off,on}-{0..5}.{jsonl,log}`,
   `q4-mmvq-bench-driver.log`, `q4-mmvq-bench-aggregate.py`,
   `q4-mmvq-bench-summary.txt`.
-- `q4-mmvq-jsonl-check.txt` (all 17 live JSONL runs), `q4-mmvq-gguf-types.py`
-  / `.txt`, `q4-mmvq-rebuild-tests.log`, `q4-mmvq-memcheck-task2.log`,
+- `q4-mmvq-jsonl-check.py` / `.txt` (all 23 live JSONL artifacts),
+  `q4-mmvq-gguf-types.py` / `.txt`, `q4-mmvq-rebuild-tests.log`,
+  `q4-mmvq-memcheck-task2.log`, `q4-mmvq-rebuild-live.log`,
   `cupti_trace2.so` (read-only tracer).
 
 The tracer limitation is real and is reported apart from the CSV and parity
 results.  `cupti_trace2.so` arms on the appearance of `CUPTI_TRACE_CONTROL` and
-dumps a numbered CSV when the file disappears; a session that is still armed at
-process exit dumps nothing, and one dump covering the whole five-prompt loop
-(~72 k records) crashes inside the tracer's own dump (`SIGSEGV`, empty CSV) —
-the known shutdown problem.  The checked-in live harness carries no profiling
-marker (the marker is an uncommitted stash in the native worktree and is not
-applied), so the windows were scheduled from outside against the harness's
-`ds4: memory detail` startup line.  The accepted trace therefore consists of
-three consecutive sessions covering `anchor + 42 ms` to `anchor + 2086 ms` of a
-`1744 ms` loop with two unobserved gaps of `35.3 ms` and `37.0 ms` (**4.1 %** of
-the captured span), and the per-group counts are counts of captured launches.
-The MTP-off trace is additionally perturbed: CUPTI's per-launch and per-dump
-overhead stretches its decode from 1.65 s to 6.37 s, so its four sessions cover
-only 2.77 s of a 7.08 s loop with 10.8 % in gaps; it is cited only for the
-absence of Q4_0 product launches, which the checkpoint's tensor placement
-explains independently.  Traces are not used as throughput samples.
+dumps a numbered CSV when the file disappears.  Two behaviours bound what it can
+produce: a session that is still armed at process exit dumps nothing and takes
+the process down with `SIGSEGV` and a 0-byte CSV (`q4-mmvq-trace-armed-nodisarm.*`
+reproduces this), and a single dump large enough to cover the whole five-prompt
+loop crashes inside the tracer's own dump.  Dumps of 14 000-27 000 records
+succeed; the loop's ~72 000 do not.  The checked-in live harness also carries no
+profiling marker (the marker is an uncommitted stash in the native worktree and
+is not applied).
+
+The dispatch evidence therefore uses the harness's existing `--prompt <id>`
+option: one process per prompt, the control file created before the harness is
+exec'd so the session is armed before CUDA initialisation and before the
+process's first kernel, and `stdbuf -oL` so the harness's per-prompt result line
+is visible when the prompt finishes.  `q4-mmvq-trace-prompt.sh` waits for that
+line, pauses `100 ms` inside the measured `326-412 ms` teardown tail, and
+disarms.  Each of the five prompts is thus covered end to end: armed before its
+first kernel, disarmed after its last one, one nonzero CSV of 14 034-17 750
+records per prompt, well under the demonstrated large-dump limit, and a clean
+tracer and harness exit.  Within a prompt the CSV shows host-side gaps between
+kernel launches (largest `82-88 ms`, in prefill); those are host work inside an
+armed session, not unobserved intervals.  The earlier three-segment timeline
+(`4.1 %` in two unobserved gaps) and the MTP-off segment trace are kept only as
+supplementary and debug evidence.  Traces are not used as throughput samples.
 
 #### Stop decision
 
