@@ -1,0 +1,571 @@
+From 6cd074c5693f6327f7db37d94558d1b2d60b6551 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Roch=C3=A9=20Compaan?= <roche@upfrontsoftware.co.za>
+Date: Sun, 6 Dec 2026 10:18:54 +0200
+Subject: [PATCH 38/38] perf(ds4): pair F32 GDN alpha beta projections
+
+Resolve both F32 GDN projection matrices once and accumulate alpha and
+beta for every decode or verify row in one Qwen4 CUDA launch.  The paired
+entry validates both ranges and tensors, supports scalar tails and
+4-byte-aligned views, and keeps the stock two-product path for other
+types and row counts.  The GDN front and verify front use it for one
+through eight rows; the CUDA suite checks T=1,2,4,8 against independent
+double-precision dots, an odd unaligned shape, zero rows, guards, the
+one-row-versus-multi-row front values, and every refusal case.
+
+Upstream: not offered, fork only
+Native-change: the Qwen4 CUDA GDN front and verify front use one paired F32 alpha/beta projection for 1..8 rows instead of two dense products
+Retire-when: the upstream Qwen4 CUDA GDN projection fuses alpha and beta, or the paired entry no longer measures faster on the pinned Bonsai corpus
+Carried-commits: none (authored here)
+---
+ Makefile                   |   2 +-
+ ds4_gpu.h                  |   8 +
+ ds4_qwen35_cuda.cuh        |   9 +-
+ ds4_qwen4_cuda.cuh         |  12 +-
+ ds4_qwen4_gdn_f32.cuh      | 112 +++++++++++++
+ tests/test_bonsai25_cuda.c | 325 +++++++++++++++++++++++++++++++++++++
+ 6 files changed, 463 insertions(+), 5 deletions(-)
+ create mode 100644 ds4_qwen4_gdn_f32.cuh
+
+diff --git a/Makefile b/Makefile
+index b8ca68d2..1db11ce6 100644
+--- a/Makefile
++++ b/Makefile
+@@ -1215,7 +1215,7 @@ tests/test_dflash_live: tests/test_dflash_live.o $(CORE_OBJS)
+ 
+ ds4.o ds4_cpu.o ds4_cpu_test_hooks.o ds4_cuda_test_hooks.o ds4_metal.o ds4_cuda.o ds4_rocm.o tests/test_qwen4_cuda.o tests/test_qwen4_kernels.o tests/test_qwen4_ngram_state.o: ds4_qwen4_vision.h
+ 
+-ds4_cuda.o: ds4_cuda.cu ds4_gpu.h ds4_residency.h ds4_gpu_copy.h ds4_gpu_tp.h ds4_gpu_mgpu.h ds4_linux_memory.h ds4_deepseek41_gpu.h ds4_deepseek41_cuda.cuh ds4_glm53_vision_gpu.cuh ds4_deepseek4_vision_gpu.cuh ds4_qwen4_cuda.cuh ds4_qwen35_cuda.cuh ds4_bonsai25_cuda.cuh ds4_image.h ds4_iq2_tables_cuda.inc cuda/mmq/ds4_mmq.h
++ds4_cuda.o: ds4_cuda.cu ds4_gpu.h ds4_residency.h ds4_gpu_copy.h ds4_gpu_tp.h ds4_gpu_mgpu.h ds4_linux_memory.h ds4_deepseek41_gpu.h ds4_deepseek41_cuda.cuh ds4_glm53_vision_gpu.cuh ds4_deepseek4_vision_gpu.cuh ds4_qwen4_cuda.cuh ds4_qwen4_gdn_f32.cuh ds4_qwen35_cuda.cuh ds4_bonsai25_cuda.cuh ds4_image.h ds4_iq2_tables_cuda.inc cuda/mmq/ds4_mmq.h
+ 	$(NVCC) $(NVCCFLAGS) -c -o $@ ds4_cuda.cu
+ 
+ # Vendored mmq pieces (see cuda/mmq/VENDOR.md).  ds4_mmq.cu transitively
+diff --git a/ds4_gpu.h b/ds4_gpu.h
+index ab43e10e..5b947333 100644
+--- a/ds4_gpu.h
++++ b/ds4_gpu.h
+@@ -3783,6 +3783,14 @@ int ds4_gpu_qwen4_gdn_front_tensor(
+         uint32_t weight_type, uint32_t n_tokens, uint32_t n_k_head, uint32_t n_v_head, uint32_t head_dim,
+         uint32_t conv_kernel, uint32_t in_dim, ds4_gpu_tensor *snap_state, uint32_t snap_tok,
+         ds4_gpu_tensor *snap2_state, uint32_t snap2_tok);
++/* Paired F32 GDN alpha/beta projection: resolve both [n_tokens][in_dim]
++ * activation matrices once and accumulate both dots in one launch.  Returns
++ * 1 on success and 0 on refusal or launch failure. */
++int ds4_gpu_qwen4_gdn_alpha_beta_f32_tensor(
++        ds4_gpu_tensor *ga, ds4_gpu_tensor *gb, const ds4_gpu_tensor *mixed,
++        const void *model_map, uint64_t model_size,
++        uint64_t alpha_offset, uint64_t beta_offset,
++        uint32_t n_tokens, uint32_t in_dim, uint32_t n_v_head);
+ /* qwen35 verify without write-back (Metal only, DFlash).  The front is
+  * ds4_gpu_qwen4_gdn_front_tensor without snapshots, except that the conv
+  * history is left as it was and each row's pre-conv input goes to
+diff --git a/ds4_qwen35_cuda.cuh b/ds4_qwen35_cuda.cuh
+index acb1bb65..f895caec 100644
+--- a/ds4_qwen35_cuda.cuh
++++ b/ds4_qwen35_cuda.cuh
+@@ -163,8 +163,13 @@ extern "C" int ds4_gpu_qwen35_gdn_front_verify_tensor(
+         !tensor(qkv, (uint64_t)T * C * 4) || !tensor(saved_rows, (uint64_t)T * C * 4) ||
+         !tensor(state, hb)) return 0;
+     const char *w = weight(map, size, co, C * CK * 4);
+-    if (!w || !ds4_gpu_qwen4_dense_mm_tensor(ga, mixed, map, size, ao, type, T, K, Hv) ||
+-              !ds4_gpu_qwen4_dense_mm_tensor(gb, mixed, map, size, bo, type, T, K, Hv)) return 0;
++    if (!w) return 0;
++    /* Pair the two F32 projections; keep the stock pair for other types and
++     * row counts. */
++    if (type == 0 && T <= 8) {
++        if (!ds4_gpu_qwen4_gdn_alpha_beta_f32_tensor(ga, gb, mixed, map, size, ao, bo, T, K, Hv)) return 0;
++    } else if (!ds4_gpu_qwen4_dense_mm_tensor(ga, mixed, map, size, ao, type, T, K, Hv) ||
++               !ds4_gpu_qwen4_dense_mm_tensor(gb, mixed, map, size, bo, type, T, K, Hv)) return 0;
+     conv_verify<<<(C + 255) / 256, 256, 0, cuda_decode_stream()>>>(
+         (float *)qkv->ptr, (const float *)state->ptr, (const float *)w, T, (unsigned)C, CK,
+         (float *)saved_rows->ptr);
+diff --git a/ds4_qwen4_cuda.cuh b/ds4_qwen4_cuda.cuh
+index fc77040c..a65ce412 100644
+--- a/ds4_qwen4_cuda.cuh
++++ b/ds4_qwen4_cuda.cuh
+@@ -2289,6 +2289,8 @@ extern "C" int ds4_gpu_qwen4_moe_mm_down_tensor(ds4_gpu_tensor *out, const ds4_g
+     return qwen4_moe_mm(out,x,lists,counts,map,size,off,0,type,NE,T,NS,NO,K,M,cap,true);
+ }
+ 
++#include "ds4_qwen4_gdn_f32.cuh"
++
+ extern "C" int ds4_gpu_qwen4_gdn_front_tensor(ds4_gpu_tensor *qkv, ds4_gpu_tensor *state,
+         const ds4_gpu_tensor *mixed, ds4_gpu_tensor *ga, ds4_gpu_tensor *gb,
+         const void *map, uint64_t size, uint64_t co, uint64_t ao, uint64_t bo, uint64_t so, uint64_t dto,
+@@ -2300,8 +2302,14 @@ extern "C" int ds4_gpu_qwen4_gdn_front_tensor(ds4_gpu_tensor *qkv, ds4_gpu_tenso
+         !tensor(qkv,(uint64_t)T*C*4) || !tensor(state,hb) ||
+         (snap && (st >= T || !tensor(snap,hb))) || (snap2 && (st2 >= T || !tensor(snap2,hb)))) return 0;
+     const char *w = weight(map,size,co,C*CK*4);
+-    if (!w || !ds4_gpu_qwen4_dense_mm_tensor(ga,mixed,map,size,ao,type,T,K,Hv) ||
+-              !ds4_gpu_qwen4_dense_mm_tensor(gb,mixed,map,size,bo,type,T,K,Hv)) return 0;
++    if (!w) return 0;
++    /* The paired F32 entry replaces the two small dense products on the
++     * decode/verify row path.  Other types and unsupported row counts keep
++     * the stock pair. */
++    if (type == 0 && T <= 8) {
++        if (!ds4_gpu_qwen4_gdn_alpha_beta_f32_tensor(ga,gb,mixed,map,size,ao,bo,T,K,Hv)) return 0;
++    } else if (!ds4_gpu_qwen4_dense_mm_tensor(ga,mixed,map,size,ao,type,T,K,Hv) ||
++               !ds4_gpu_qwen4_dense_mm_tensor(gb,mixed,map,size,bo,type,T,K,Hv)) return 0;
+     conv<<<(C+255)/256,256,0,cuda_decode_stream()>>>((float *)qkv->ptr,(float *)state->ptr,(const float *)w,
+         T,C,CK,true,snap ? (float *)snap->ptr : NULL,st,snap2 ? (float *)snap2->ptr : NULL,st2);
+     return launched() && ds4_gpu_qwen4_gdn_prep_tensor(qkv,ga,gb,map,size,so,dto,T,Hk,Hv,D);
+diff --git a/ds4_qwen4_gdn_f32.cuh b/ds4_qwen4_gdn_f32.cuh
+new file mode 100644
+index 00000000..fef3dd5a
+--- /dev/null
++++ b/ds4_qwen4_gdn_f32.cuh
+@@ -0,0 +1,112 @@
++/* Paired F32 GDN alpha/beta projection.
++ *
++ * The stock GDN front projects the same activation row through two
++ * independent F32 weight matrices with two dense products.  This module
++ * resolves both matrices once and accumulates both dot products for every
++ * token row in one launch, so the activation is read once and the launch
++ * count is halved on the decode path. */
++#ifndef DS4_QWEN4_GDN_F32_CUH
++#define DS4_QWEN4_GDN_F32_CUH
++
++namespace {
++
++/* One block owns one value head.  Every row of that head is independent, so
++ * the thread mapping and reduction order do not depend on T: a row produces
++ * the same bytes whether it is launched alone or with seven verify rows. */
++template<unsigned ROWS>
++__global__ void gdn_alpha_beta_f32_kernel(float *ga, float *gb, const float *x,
++        const float *wa, const float *wb, unsigned T, unsigned K, unsigned Hv) {
++    const unsigned h = blockIdx.x, tid = threadIdx.x;
++    const float *arow = wa + (uint64_t)h * K, *brow = wb + (uint64_t)h * K;
++    float acc[2 * ROWS];
++    #pragma unroll
++    for (unsigned j = 0; j < 2 * ROWS; j++) acc[j] = 0.0f;
++
++    /* A float4 activation read is valid only when every row starts on a
++     * 16-byte boundary.  The odd/tail and offset cases fall back to scalar
++     * loads, which are also 4-byte aligned by the entry's checks. */
++    const bool vec = !(K & 3u) && !((uintptr_t)x & 15) &&
++                     !((uintptr_t)arow & 15) && !((uintptr_t)brow & 15);
++    if (vec) {
++        for (unsigned i = tid * 4; i < K; i += blockDim.x * 4) {
++            const float4 av = *(const float4 *)(arow + i);
++            const float4 bv = *(const float4 *)(brow + i);
++            #pragma unroll
++            for (unsigned t = 0; t < ROWS; t++) if (t < T) {
++                const float4 xv = *(const float4 *)(x + (uint64_t)t * K + i);
++                acc[t] += xv.x * av.x; acc[t] += xv.y * av.y;
++                acc[t] += xv.z * av.z; acc[t] += xv.w * av.w;
++                acc[ROWS + t] += xv.x * bv.x; acc[ROWS + t] += xv.y * bv.y;
++                acc[ROWS + t] += xv.z * bv.z; acc[ROWS + t] += xv.w * bv.w;
++            }
++        }
++    } else {
++        for (unsigned i = tid; i < K; i += blockDim.x) {
++            const float av = arow[i], bv = brow[i];
++            #pragma unroll
++            for (unsigned t = 0; t < ROWS; t++) if (t < T) {
++                const float xv = x[(uint64_t)t * K + i];
++                acc[t] += xv * av;
++                acc[ROWS + t] += xv * bv;
++            }
++        }
++    }
++
++    __shared__ float partial[8][2 * ROWS];
++    const unsigned lane = tid & 31, warp = tid >> 5;
++    #pragma unroll
++    for (unsigned j = 0; j < 2 * ROWS; j++) {
++        #pragma unroll
++        for (int d = 16; d; d >>= 1) acc[j] += __shfl_down_sync(0xffffffff, acc[j], d);
++    }
++    if (!lane)
++        for (unsigned j = 0; j < 2 * ROWS; j++) partial[warp][j] = acc[j];
++    __syncthreads();
++    if (tid < 2u * T) {
++        float total = 0.0f;
++        /* Alpha occupies the first ROWS accumulators and beta the second
++         * ROWS, so the beta slot is ROWS + row even when T is not a power
++         * of two. */
++        const unsigned slot = tid < T ? tid : ROWS + (tid - T);
++        #pragma unroll
++        for (unsigned w = 0; w < 8; w++) total += partial[w][slot];
++        if (tid < T) ga[(uint64_t)tid * Hv + h] = total;
++        else gb[(uint64_t)(tid - T) * Hv + h] = total;
++    }
++}
++
++} // namespace
++
++extern "C" int ds4_gpu_qwen4_gdn_alpha_beta_f32_tensor(
++        ds4_gpu_tensor *ga, ds4_gpu_tensor *gb, const ds4_gpu_tensor *mixed,
++        const void *map, uint64_t size, uint64_t alpha_offset, uint64_t beta_offset,
++        uint32_t T, uint32_t K, uint32_t Hv) {
++    using namespace qwen4_cuda;
++    if (!T || !K || !Hv || T > 8 || !tensor(ga, (uint64_t)T * Hv * 4) ||
++        !tensor(gb, (uint64_t)T * Hv * 4) || !tensor(mixed, (uint64_t)T * K * 4) ||
++        ((alpha_offset | beta_offset) & 3u) ||
++        ((uintptr_t)ga->ptr | (uintptr_t)gb->ptr | (uintptr_t)mixed->ptr) & 3u) return 0;
++    /* Reject a product that cannot be expressed as a weight byte range
++     * before multiplying it. */
++    if (Hv > UINT64_MAX / 4u / K) return 0;
++    const uint64_t bytes = (uint64_t)K * Hv * 4;
++    const char *wa = weight(map, size, alpha_offset, bytes);
++    const char *wb = weight(map, size, beta_offset, bytes);
++    if (!wa || !wb) return 0;
++    const cudaStream_t stream = cuda_decode_stream();
++    if (T <= 1) gdn_alpha_beta_f32_kernel<1><<<Hv, 256, 0, stream>>>(
++        (float *)ga->ptr, (float *)gb->ptr, (const float *)mixed->ptr,
++        (const float *)wa, (const float *)wb, T, K, Hv);
++    else if (T <= 2) gdn_alpha_beta_f32_kernel<2><<<Hv, 256, 0, stream>>>(
++        (float *)ga->ptr, (float *)gb->ptr, (const float *)mixed->ptr,
++        (const float *)wa, (const float *)wb, T, K, Hv);
++    else if (T <= 4) gdn_alpha_beta_f32_kernel<4><<<Hv, 256, 0, stream>>>(
++        (float *)ga->ptr, (float *)gb->ptr, (const float *)mixed->ptr,
++        (const float *)wa, (const float *)wb, T, K, Hv);
++    else gdn_alpha_beta_f32_kernel<8><<<Hv, 256, 0, stream>>>(
++        (float *)ga->ptr, (float *)gb->ptr, (const float *)mixed->ptr,
++        (const float *)wa, (const float *)wb, T, K, Hv);
++    return launched();
++}
++
++#endif
+diff --git a/tests/test_bonsai25_cuda.c b/tests/test_bonsai25_cuda.c
+index cd0fc7fe..6b50bb3e 100644
+--- a/tests/test_bonsai25_cuda.c
++++ b/tests/test_bonsai25_cuda.c
+@@ -1381,6 +1381,329 @@ static void check_mtp_ops(void) {
+     q35_arena_free(&arena);
+ }
+ 
++/* ------------------------------------------------------------------ */
++/* Paired F32 GDN alpha/beta projection                                */
++/* ------------------------------------------------------------------ */
++
++enum { GDN_AB_GUARD = 64 };
++
++static void fill_signed_random(float *p, uint64_t n) {
++    for (uint64_t i = 0; i < n; i++) p[i] = 2.0f * q35_random_uniform() - 1.0f;
++}
++
++static void gdn_ab_ref(const float *x, const float *w, uint32_t T, uint32_t K, uint32_t Hv,
++                       double *out) {
++    for (uint32_t t = 0; t < T; t++)
++        for (uint32_t h = 0; h < Hv; h++) {
++            double sum = 0.0;
++            for (uint32_t k = 0; k < K; k++) sum += (double)x[(uint64_t)t * K + k] * w[(uint64_t)h * K + k];
++            out[(uint64_t)t * Hv + h] = sum;
++        }
++}
++
++/* Read the whole allocation and prove the bytes outside the view are the
++ * sentinel the caller wrote. */
++static void gdn_ab_check_guards(const char *what, ds4_gpu_tensor *base, uint64_t total,
++                                uint64_t lead, uint64_t bytes) {
++    uint8_t *got = q35_alloc(total);
++    q35_require(ds4_gpu_tensor_read(base, 0, got, total) != 0, what);
++    for (uint64_t i = 0; i < total; i++) {
++        const int guard = i < lead || i >= lead + bytes;
++        if (guard && got[i] != 0x5a) {
++            fprintf(stderr, "bonsai cuda: %s guard byte %llu changed to 0x%02x\n", what,
++                    (unsigned long long)i, got[i]);
++            exit(1);
++        }
++    }
++    free(got);
++}
++
++static ds4_gpu_tensor *gdn_ab_guarded(uint64_t bytes, ds4_gpu_tensor **base) {
++    const uint64_t total = GDN_AB_GUARD + bytes + GDN_AB_GUARD;
++    uint8_t *buf = q35_alloc(total);
++    memset(buf, 0x5a, total);
++    *base = q35_upload_raw(buf, total);
++    free(buf);
++    q35_require(*base != NULL, "GDN alpha/beta guarded allocation");
++    ds4_gpu_tensor *view = ds4_gpu_tensor_view(*base, GDN_AB_GUARD, bytes);
++    q35_require(view != NULL, "GDN alpha/beta guarded view");
++    return view;
++}
++
++static void check_gdn_alpha_beta_pair(void) {
++    enum { K = 5120, Hv = 48 };
++    const uint64_t wbytes = (uint64_t)K * Hv * sizeof(float), outbytes = (uint64_t)Hv * sizeof(float);
++    q35_arena arena;
++    q35_arena_init(&arena, 4u << 20);
++    float *alpha = q35_alloc(wbytes), *beta = q35_alloc(wbytes);
++    float *x = q35_alloc((uint64_t)8 * K * sizeof(float));
++    fill_signed_random(alpha, (uint64_t)K * Hv);
++    fill_signed_random(beta, (uint64_t)K * Hv);
++    fill_signed_random(x, (uint64_t)8 * K);
++    const uint64_t alpha_off = q35_arena_add(&arena, alpha, wbytes);
++    const uint64_t beta_off = q35_arena_add(&arena, beta, wbytes);
++    q35_arena_bind(&arena);
++
++    const uint32_t row_counts[] = {1, 2, 4, 8};
++    for (size_t r = 0; r < sizeof(row_counts) / sizeof(row_counts[0]); r++) {
++        const uint32_t T = row_counts[r];
++        const uint64_t ob = (uint64_t)T * Hv * sizeof(float);
++        ds4_gpu_tensor *gmixed = q35_upload(x, (uint64_t)T * K);
++        ds4_gpu_tensor *ga_base = NULL, *gb_base = NULL;
++        ds4_gpu_tensor *ga = gdn_ab_guarded(ob, &ga_base), *gb = gdn_ab_guarded(ob, &gb_base);
++        q35_require(ds4_gpu_qwen4_gdn_alpha_beta_f32_tensor(
++                        ga, gb, gmixed, arena.base, arena.size, alpha_off, beta_off, T, K, Hv) != 0,
++                    "paired F32 GDN projection launch");
++        double *want = q35_alloc((uint64_t)2 * T * Hv * sizeof(double));
++        gdn_ab_ref(x, alpha, T, K, Hv, want);
++        gdn_ab_ref(x, beta, T, K, Hv, want + (uint64_t)T * Hv);
++        q35_check_tensor("paired F32 GDN alpha", ga, want, (uint64_t)T * Hv, 1e-5);
++        q35_check_tensor("paired F32 GDN beta", gb, want + (uint64_t)T * Hv, (uint64_t)T * Hv, 1e-5);
++        gdn_ab_check_guards("paired F32 GDN alpha", ga_base, GDN_AB_GUARD + ob + GDN_AB_GUARD,
++                            GDN_AB_GUARD, ob);
++        gdn_ab_check_guards("paired F32 GDN beta", gb_base, GDN_AB_GUARD + ob + GDN_AB_GUARD,
++                            GDN_AB_GUARD, ob);
++        /* The two outputs are independent even where the weights happen to
++         * share a sign. */
++        float *gav = q35_alloc(ob), *gbv = q35_alloc(ob);
++        q35_require(ds4_gpu_tensor_read(ga, 0, gav, ob) && ds4_gpu_tensor_read(gb, 0, gbv, ob),
++                    "paired F32 GDN independent-output read");
++        q35_require(memcmp(gav, gbv, ob) != 0, "paired F32 GDN wrote one output twice");
++        free(gav); free(gbv); free(want);
++        ds4_gpu_tensor_free(ga); ds4_gpu_tensor_free(gb);
++        ds4_gpu_tensor_free(ga_base); ds4_gpu_tensor_free(gb_base);
++        ds4_gpu_tensor_free(gmixed);
++    }
++
++    /* A zero activation row contributes exactly zero to both outputs. */
++    memset(x + K, 0, (size_t)K * sizeof(float));
++    {
++        const uint32_t T = 4;
++        const uint64_t ob = (uint64_t)T * Hv * sizeof(float);
++        ds4_gpu_tensor *gmixed = q35_upload(x, (uint64_t)T * K);
++        ds4_gpu_tensor *ga_base = NULL, *gb_base = NULL;
++        ds4_gpu_tensor *ga = gdn_ab_guarded(ob, &ga_base), *gb = gdn_ab_guarded(ob, &gb_base);
++        q35_require(ds4_gpu_qwen4_gdn_alpha_beta_f32_tensor(
++                        ga, gb, gmixed, arena.base, arena.size, alpha_off, beta_off, T, K, Hv) != 0,
++                    "paired F32 GDN zero-row launch");
++        float *gav = q35_alloc(ob), *gbv = q35_alloc(ob);
++        q35_require(ds4_gpu_tensor_read(ga, 0, gav, ob) && ds4_gpu_tensor_read(gb, 0, gbv, ob),
++                    "paired F32 GDN zero-row read");
++        for (uint32_t h = 0; h < Hv; h++) {
++            q35_require(gav[Hv + h] == 0.0f, "paired F32 GDN alpha zero row");
++            q35_require(gbv[Hv + h] == 0.0f, "paired F32 GDN beta zero row");
++        }
++        free(gav); free(gbv);
++        ds4_gpu_tensor_free(ga); ds4_gpu_tensor_free(gb);
++        ds4_gpu_tensor_free(ga_base); ds4_gpu_tensor_free(gb_base);
++        ds4_gpu_tensor_free(gmixed);
++    }
++
++    /* Odd K, five heads, and a 16-byte-unaligned map/view offset: the scalar
++     * path must cover the tail without touching the guard. */
++    {
++        enum { OK = 127, OH = 5, OT = 3 };
++        const uint64_t owb = (uint64_t)OK * OH * sizeof(float), oob = (uint64_t)OT * OH * sizeof(float);
++        q35_arena odd;
++        q35_arena_init(&odd, 1u << 20);
++        uint8_t pad[4] = {0, 0, 0, 0};
++        q35_arena_add(&odd, pad, sizeof(pad));
++        float *oa = q35_alloc(owb), *ob_w = q35_alloc(owb), *ox = q35_alloc((uint64_t)OT * OK * sizeof(float));
++        fill_signed_random(oa, (uint64_t)OK * OH);
++        fill_signed_random(ob_w, (uint64_t)OK * OH);
++        fill_signed_random(ox, (uint64_t)OT * OK);
++        const uint64_t oa_off = q35_arena_add(&odd, oa, owb);
++        const uint64_t ob_off = q35_arena_add(&odd, ob_w, owb);
++        q35_arena_bind(&odd);
++        const uint64_t xbytes = (uint64_t)OT * OK * sizeof(float);
++        uint8_t *xbuf = q35_alloc(4 + xbytes);
++        memset(xbuf, 0x5a, 4 + xbytes);
++        memcpy(xbuf + 4, ox, (size_t)xbytes);
++        ds4_gpu_tensor *gmixed_base = q35_upload_raw(xbuf, 4 + xbytes);
++        ds4_gpu_tensor *gmixed = ds4_gpu_tensor_view(gmixed_base, 4, xbytes);
++        uint8_t *obuf = q35_alloc(4 + oob + GDN_AB_GUARD);
++        memset(obuf, 0x5a, 4 + oob + GDN_AB_GUARD);
++        ds4_gpu_tensor *ga_base = q35_upload_raw(obuf, 4 + oob + GDN_AB_GUARD);
++        ds4_gpu_tensor *gb_base = NULL;
++        ds4_gpu_tensor *ga = ds4_gpu_tensor_view(ga_base, 4, oob);
++        ds4_gpu_tensor *gb = gdn_ab_guarded(oob, &gb_base);
++        q35_require(ga && gb && gmixed && ga_base && gmixed_base, "paired F32 GDN odd views");
++        q35_require(ds4_gpu_qwen4_gdn_alpha_beta_f32_tensor(
++                        ga, gb, gmixed, odd.base, odd.size, oa_off, ob_off, OT, OK, OH) != 0,
++                    "paired F32 GDN odd/tail launch");
++        double *want = q35_alloc((uint64_t)2 * OT * OH * sizeof(double));
++        gdn_ab_ref(ox, oa, OT, OK, OH, want);
++        gdn_ab_ref(ox, ob_w, OT, OK, OH, want + (uint64_t)OT * OH);
++        q35_check_tensor("paired F32 GDN odd alpha", ga, want, (uint64_t)OT * OH, 1e-5);
++        q35_check_tensor("paired F32 GDN odd beta", gb, want + (uint64_t)OT * OH, (uint64_t)OT * OH, 1e-5);
++        uint8_t *gbuf = q35_alloc(4 + oob + GDN_AB_GUARD);
++        q35_require(ds4_gpu_tensor_read(ga_base, 0, gbuf, 4 + oob + GDN_AB_GUARD), "odd guard read");
++        for (uint64_t i = 0; i < 4 + oob + GDN_AB_GUARD; i++)
++            if ((i < 4 || i >= 4 + oob) && gbuf[i] != 0x5a) {
++                fprintf(stderr, "bonsai cuda: odd alpha guard byte %llu changed\n",
++                        (unsigned long long)i);
++                exit(1);
++            }
++        gdn_ab_check_guards("paired F32 GDN odd beta", gb_base,
++                            GDN_AB_GUARD + oob + GDN_AB_GUARD, GDN_AB_GUARD, oob);
++        free(gbuf); free(want); free(obuf); free(xbuf); free(ox); free(ob_w); free(oa);
++        ds4_gpu_tensor_free(gb); ds4_gpu_tensor_free(gb_base);
++        ds4_gpu_tensor_free(ga); ds4_gpu_tensor_free(ga_base);
++        ds4_gpu_tensor_free(gmixed); ds4_gpu_tensor_free(gmixed_base);
++        /* The model map is cudaHostRegister'd by ds4_gpu_set_model_map;
++         * freeing it while still bound makes a later unrelated cudaMemcpy
++         * fail under compute-sanitizer.  Keep test maps alive. */
++    }
++
++    /* Refusals: every malformed range must fail closed. */
++    {
++        const uint32_t T = 1;
++        const uint64_t ob = outbytes;
++        ds4_gpu_tensor *gmixed = q35_upload(x, K);
++        ds4_gpu_tensor *ga_base = NULL, *gb_base = NULL;
++        ds4_gpu_tensor *ga = gdn_ab_guarded(ob, &ga_base), *gb = gdn_ab_guarded(ob, &gb_base);
++        ds4_gpu_tensor *short_out = ds4_gpu_tensor_view(ga_base, GDN_AB_GUARD, ob - 4);
++        ds4_gpu_tensor *short_in = ds4_gpu_tensor_view(gmixed, 0, (uint64_t)K * sizeof(float) - 4);
++        q35_require(ds4_gpu_qwen4_gdn_alpha_beta_f32_tensor(
++                        NULL, gb, gmixed, arena.base, arena.size, alpha_off, beta_off, T, K, Hv) == 0,
++                    "paired F32 GDN null alpha output");
++        q35_require(ds4_gpu_qwen4_gdn_alpha_beta_f32_tensor(
++                        ga, NULL, gmixed, arena.base, arena.size, alpha_off, beta_off, T, K, Hv) == 0,
++                    "paired F32 GDN null beta output");
++        q35_require(ds4_gpu_qwen4_gdn_alpha_beta_f32_tensor(
++                        ga, gb, NULL, arena.base, arena.size, alpha_off, beta_off, T, K, Hv) == 0,
++                    "paired F32 GDN null input");
++        q35_require(ds4_gpu_qwen4_gdn_alpha_beta_f32_tensor(
++                        ga, gb, gmixed, arena.base, arena.size, alpha_off, beta_off, 0, K, Hv) == 0,
++                    "paired F32 GDN zero T");
++        q35_require(ds4_gpu_qwen4_gdn_alpha_beta_f32_tensor(
++                        ga, gb, gmixed, arena.base, arena.size, alpha_off, beta_off, T, 0, Hv) == 0,
++                    "paired F32 GDN zero K");
++        q35_require(ds4_gpu_qwen4_gdn_alpha_beta_f32_tensor(
++                        ga, gb, gmixed, arena.base, arena.size, alpha_off, beta_off, T, K, 0) == 0,
++                    "paired F32 GDN zero Hv");
++        q35_require(ds4_gpu_qwen4_gdn_alpha_beta_f32_tensor(
++                        ga, gb, gmixed, arena.base, arena.size, alpha_off, beta_off, 9, K, Hv) == 0,
++                    "paired F32 GDN nine rows");
++        q35_require(ds4_gpu_qwen4_gdn_alpha_beta_f32_tensor(
++                        short_out, gb, gmixed, arena.base, arena.size, alpha_off, beta_off, T, K, Hv) == 0,
++                    "paired F32 GDN short alpha output");
++        q35_require(ds4_gpu_qwen4_gdn_alpha_beta_f32_tensor(
++                        ga, short_out, gmixed, arena.base, arena.size, alpha_off, beta_off, T, K, Hv) == 0,
++                    "paired F32 GDN short beta output");
++        q35_require(ds4_gpu_qwen4_gdn_alpha_beta_f32_tensor(
++                        ga, gb, short_in, arena.base, arena.size, alpha_off, beta_off, T, K, Hv) == 0,
++                    "paired F32 GDN short input");
++        q35_require(ds4_gpu_qwen4_gdn_alpha_beta_f32_tensor(
++                        ga, gb, gmixed, arena.base, alpha_off + wbytes - 4, alpha_off, beta_off,
++                        T, K, Hv) == 0,
++                    "paired F32 GDN truncated alpha weights");
++        q35_require(ds4_gpu_qwen4_gdn_alpha_beta_f32_tensor(
++                        ga, gb, gmixed, arena.base, beta_off + wbytes - 4, alpha_off, beta_off,
++                        T, K, Hv) == 0,
++                    "paired F32 GDN truncated beta weights");
++        q35_require(ds4_gpu_qwen4_gdn_alpha_beta_f32_tensor(
++                        ga, gb, gmixed, arena.base, UINT64_MAX, UINT64_MAX - 8, beta_off,
++                        T, K, Hv) == 0,
++                    "paired F32 GDN overflowing weight range");
++        q35_require(ds4_gpu_qwen4_gdn_alpha_beta_f32_tensor(
++                        ga, gb, gmixed, arena.base, UINT64_MAX, alpha_off, UINT64_MAX - 8,
++                        T, K, Hv) == 0,
++                    "paired F32 GDN overflowing beta range");
++        ds4_gpu_tensor_free(short_out); ds4_gpu_tensor_free(short_in);
++        ds4_gpu_tensor_free(ga); ds4_gpu_tensor_free(gb);
++        ds4_gpu_tensor_free(ga_base); ds4_gpu_tensor_free(gb_base);
++        ds4_gpu_tensor_free(gmixed);
++    }
++    free(x); free(beta); free(alpha);
++}
++
++/* The F32 front must use the paired entry for one through eight rows and
++ * produce the same row values a one-row launch produces. */
++static void check_gdn_front_f32(void) {
++    enum { Hk = 16, Hv = 48, D = 128, E = 5120, CK = 4, T = 4 };
++    const uint32_t C = (2u * Hk + Hv) * D;
++    q35_arena arena;
++    q35_arena_init(&arena, 4u << 20);
++    float *conv = q35_alloc((uint64_t)C * CK * sizeof(float));
++    float *ssm_a = q35_alloc((uint64_t)Hv * sizeof(float));
++    float *dt = q35_alloc((uint64_t)Hv * sizeof(float));
++    float *alpha = q35_alloc((uint64_t)Hv * E * sizeof(float));
++    float *beta = q35_alloc((uint64_t)Hv * E * sizeof(float));
++    float *x = q35_alloc((uint64_t)T * E * sizeof(float));
++    float *qkv = q35_alloc((uint64_t)T * C * sizeof(float));
++    float *state = q35_alloc((uint64_t)(CK - 1) * C * sizeof(float));
++    fill_signed_random(conv, (uint64_t)C * CK);
++    fill_signed_random(ssm_a, Hv);
++    fill_signed_random(dt, Hv);
++    fill_signed_random(alpha, (uint64_t)Hv * E);
++    fill_signed_random(beta, (uint64_t)Hv * E);
++    fill_signed_random(x, (uint64_t)T * E);
++    fill_signed_random(qkv, (uint64_t)T * C);
++    fill_signed_random(state, (uint64_t)(CK - 1) * C);
++    const uint64_t conv_off = q35_arena_add(&arena, conv, (uint64_t)C * CK * sizeof(float));
++    const uint64_t a_off = q35_arena_add(&arena, ssm_a, (uint64_t)Hv * sizeof(float));
++    const uint64_t dt_off = q35_arena_add(&arena, dt, (uint64_t)Hv * sizeof(float));
++    const uint64_t alpha_off = q35_arena_add(&arena, alpha, (uint64_t)Hv * E * sizeof(float));
++    const uint64_t beta_off = q35_arena_add(&arena, beta, (uint64_t)Hv * E * sizeof(float));
++    q35_arena_bind(&arena);
++
++    const uint64_t ob = (uint64_t)T * Hv * sizeof(float);
++    ds4_gpu_tensor *gmixed = q35_upload(x, (uint64_t)T * E);
++    ds4_gpu_tensor *gqkv = q35_upload(qkv, (uint64_t)T * C);
++    ds4_gpu_tensor *gstate = q35_upload(state, (uint64_t)(CK - 1) * C);
++    ds4_gpu_tensor *ga_base = NULL, *gb_base = NULL;
++    ds4_gpu_tensor *ga = gdn_ab_guarded(ob, &ga_base), *gb = gdn_ab_guarded(ob, &gb_base);
++    q35_require(ds4_gpu_qwen4_gdn_front_tensor(
++                    gqkv, gstate, gmixed, ga, gb, arena.base, arena.size, conv_off, alpha_off, beta_off,
++                    a_off, dt_off, 0u, T, Hk, Hv, D, CK, E, NULL, 0u, NULL, 0u) != 0,
++                "F32 GDN front with paired projection");
++    gdn_ab_check_guards("F32 GDN front alpha", ga_base, GDN_AB_GUARD + ob + GDN_AB_GUARD,
++                        GDN_AB_GUARD, ob);
++    gdn_ab_check_guards("F32 GDN front beta", gb_base, GDN_AB_GUARD + ob + GDN_AB_GUARD,
++                        GDN_AB_GUARD, ob);
++    float *multi_a = q35_alloc(ob), *multi_b = q35_alloc(ob);
++    q35_require(ds4_gpu_tensor_read(ga, 0, multi_a, ob) && ds4_gpu_tensor_read(gb, 0, multi_b, ob),
++                "F32 GDN front multi-row read");
++    for (uint32_t t = 0; t < T; t++) {
++        const uint64_t row = (uint64_t)Hv * sizeof(float);
++        ds4_gpu_tensor *m = ds4_gpu_tensor_view(gmixed, (uint64_t)t * E * sizeof(float),
++                                                (uint64_t)E * sizeof(float));
++        ds4_gpu_tensor *q = q35_upload(qkv + (uint64_t)t * C, C);
++        ds4_gpu_tensor *s = q35_upload(state, (uint64_t)(CK - 1) * C);
++        ds4_gpu_tensor *a1_base = NULL, *b1_base = NULL;
++        ds4_gpu_tensor *a1 = gdn_ab_guarded(row, &a1_base), *b1 = gdn_ab_guarded(row, &b1_base);
++        q35_require(m && q && s, "F32 GDN front one-row inputs");
++        q35_require(ds4_gpu_qwen4_gdn_front_tensor(
++                        q, s, m, a1, b1, arena.base, arena.size, conv_off, alpha_off, beta_off,
++                        a_off, dt_off, 0u, 1u, Hk, Hv, D, CK, E, NULL, 0u, NULL, 0u) != 0,
++                    "F32 GDN front one-row projection");
++        float got_a[64], got_b[64];
++        q35_require(Hv <= 64, "F32 GDN front test head count");
++        q35_require(ds4_gpu_tensor_read(a1, 0, got_a, row) && ds4_gpu_tensor_read(b1, 0, got_b, row),
++                    "F32 GDN front one-row read");
++        for (uint32_t h = 0; h < Hv; h++) {
++            q35_require(got_a[h] == multi_a[(uint64_t)t * Hv + h],
++                        "F32 GDN front alpha one-row vs multi-row");
++            q35_require(got_b[h] == multi_b[(uint64_t)t * Hv + h],
++                        "F32 GDN front beta one-row vs multi-row");
++        }
++        gdn_ab_check_guards("F32 GDN front one-row alpha", a1_base,
++                            GDN_AB_GUARD + row + GDN_AB_GUARD, GDN_AB_GUARD, row);
++        gdn_ab_check_guards("F32 GDN front one-row beta", b1_base,
++                            GDN_AB_GUARD + row + GDN_AB_GUARD, GDN_AB_GUARD, row);
++        ds4_gpu_tensor_free(a1); ds4_gpu_tensor_free(b1);
++        ds4_gpu_tensor_free(a1_base); ds4_gpu_tensor_free(b1_base);
++        ds4_gpu_tensor_free(m); ds4_gpu_tensor_free(q); ds4_gpu_tensor_free(s);
++    }
++    printf("  F32 GDN front: paired alpha/beta, T=1..4 rows match one-row launches\n");
++    free(multi_a); free(multi_b);
++    ds4_gpu_tensor_free(ga); ds4_gpu_tensor_free(gb);
++    ds4_gpu_tensor_free(ga_base); ds4_gpu_tensor_free(gb_base);
++    ds4_gpu_tensor_free(gstate); ds4_gpu_tensor_free(gqkv); ds4_gpu_tensor_free(gmixed);
++    free(state); free(qkv); free(x); free(beta); free(alpha); free(dt); free(ssm_a); free(conv);
++}
++
+ static void check_gdn_permutation(void) {
+     const uint32_t width = BONSAI_V, block = BONSAI_BLOCK, rows = 2;
+     float *x = q35_alloc((uint64_t)rows * width * sizeof(float));
+@@ -1457,6 +1780,8 @@ int main(void) {
+     check_ptq1_0_grid_before_resolution();
+     check_graph();
+     check_ptq1_0_graph();
++    check_gdn_alpha_beta_pair();
++    check_gdn_front_f32();
+     check_gdn_permutation();
+     check_mtp_ops();
+     q35_cleanup();
