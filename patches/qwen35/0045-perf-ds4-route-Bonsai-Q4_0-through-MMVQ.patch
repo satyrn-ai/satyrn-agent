@@ -1,0 +1,644 @@
+From 937907042af9643ef64a3906c333750009d24779 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Roch=C3=A9=20Compaan?= <roche@upfrontsoftware.co.za>
+Date: Sun, 6 Dec 2026 19:18:18 +0200
+Subject: [PATCH 45/45] perf(ds4): route Bonsai Q4_0 through MMVQ
+
+Bonsai 2.5's Q4_0 projections are ordinary 18-byte rows with no folded
+transform, and the graph was serving them with the generic 128-lane
+matvec_rows<2> over dequantized weights and FP32 activations.  The vendored
+MMQ module already carries the Q4_0/Q8_1 vector dot PrismML uses for that
+work, so ds4_mmq_q4_0_dense_vec instantiates the existing dense-vector
+implementation for GGML_TYPE_Q4_0 exactly as its Q8_0 and PTQ1_0 neighbours
+do, and ds4_gpu_bonsai25_q4_0_mm_supported/_mm_tensor add the Bonsai entry:
+1 through 8 rows, a nonzero in_dim that is at most INT_MAX and a whole
+number of 256-value groups, and DS4_CUDA_MMQ not disabled.  The tensor entry
+checks the pointers, the T*K input and T*M output views, the (K/32)*18 row
+bytes and the complete weight range in uint64_t before narrowing, then
+resolves the rows through the model map and dispatches once on the decode
+stream; a failed attempt is reported and never retried over the same output.
+
+qwen4_graph_gemv selects the entry only for a Bonsai graph, a Q4_0 weight
+with no folded transform, and a shape the support query accepts.  Every
+other product - other weight types, widths without the 256-value alignment,
+more than eight rows, other model families, and DS4_CUDA_MMQ=0 - keeps the
+generic qwen4_gemv_rows path, as do prefill, graph keys and verify modes.
+
+The green Bonsai CUDA suite gains an independent host oracle that packs the
+Q4_0 rows and applies the Q8_1 group contract itself: amax/127 with roundf
+codes, an fp16 stored scale, and the stored half2's exact float group sum
+that the vector dot subtracts eight times.  It covers K=5120 and 10240,
+M=5 and 67, T=1,2,3,4,5,8, an all-zero group, signed values, exact half-way
+rounding inputs, guard bytes, and a repeated call after a changed Q8_1 code
+that must move the affected rows while the untouched token keeps its own.
+Generic-Qwen K=5120 and K=96 cases pin the FP32 activation path at its
+established exact bounds, DS4_CUDA_MMQ=0 must withdraw the query and refuse
+the entry before a launch, and T=0, T=9, K=0, M=0, an unaligned width, a
+short weight map and one-float-short views must all leave the guard bytes
+alone.  The focused binary is memcheck-clean, the Bonsai CUDA, host and MTP
+suites and the Qwen3.5 host, oracle, quant, recurrent and attention suites
+pass, and the full static gate and ds4-check pass.
+
+Upstream: not offered, fork only
+Native-change: Bonsai Q4_0 projections with no folded transform and 1..8 rows of a 256-aligned width dispatch to the vendored Q4_0/Q8_1 MMVQ dense-vector product instead of the generic FP32-activation matvec
+Retire-when: upstream routes narrow Q4_0 dense products through an equivalent Q8_1 activation MMVQ entry keyed by model variant, or the Bonsai decode batch is expressed entirely as a CUDA graph
+Carried-commits: none (authored here)
+---
+ cuda/mmq/ds4_mmq.cu        |   7 +
+ cuda/mmq/ds4_mmq.h         |  14 ++
+ ds4.c                      |  17 ++
+ ds4_bonsai25_cuda.cuh      |  36 ++++
+ ds4_gpu.h                  |  16 ++
+ tests/test_bonsai25_cuda.c | 428 +++++++++++++++++++++++++++++++++++++
+ 6 files changed, 518 insertions(+)
+
+diff --git a/cuda/mmq/ds4_mmq.cu b/cuda/mmq/ds4_mmq.cu
+index 521738f9..bd7085ba 100644
+--- a/cuda/mmq/ds4_mmq.cu
++++ b/cuda/mmq/ds4_mmq.cu
+@@ -5752,6 +5752,13 @@ extern "C" int ds4_mmq_q8_0_dense_vec(
+         "ds4_mmq_q8_0_dense_vec", W, X, out, M, N, K, stream);
+ }
+ 
++extern "C" int ds4_mmq_q4_0_dense_vec(
++        const void * W, const float * X, float * out,
++        int M, int N, int K, cudaStream_t stream) {
++    return ds4_mmq_dense_vec_impl<GGML_TYPE_Q4_0>(
++        "ds4_mmq_q4_0_dense_vec", W, X, out, M, N, K, stream);
++}
++
+ extern "C" uint32_t ds4_mmq_ptq1_0_grid_rows(int nrows_x, int rows_per_cta) {
+     return ds4_ptq1_pt_grid_rows(nrows_x, rows_per_cta);
+ }
+diff --git a/cuda/mmq/ds4_mmq.h b/cuda/mmq/ds4_mmq.h
+index 8e3b0dbe..688fb931 100644
+--- a/cuda/mmq/ds4_mmq.h
++++ b/cuda/mmq/ds4_mmq.h
+@@ -883,6 +883,20 @@ int ds4_mmq_q8_0_dense_vec(
+     int           K,
+     cudaStream_t  stream);
+ 
++// Same contract as ds4_mmq_q8_0_dense_vec for ordinary Q4_0 rows (an fp16
++// block scale and 16 nibble bytes per 32 values): the activation is quantized
++// to Q8_1 by the shared producer and the product is the Q4_0/Q8_1 vector dot.
++// Returns 0 on success, non-zero on validation or launch failure.
++
++int ds4_mmq_q4_0_dense_vec(
++    const void  * W_q4_0,
++    const float * X_f32,
++    float       * out_f32,
++    int           M,
++    int           N,
++    int           K,
++    cudaStream_t  stream);
++
+ // Host geometry for the planar PTQ1_0 path. Kept unsigned so accepted row
+ // counts near INT_MAX cannot overflow the ceiling division.
+ uint32_t ds4_mmq_ptq1_0_grid_rows(int nrows_x, int rows_per_cta);
+diff --git a/ds4.c b/ds4.c
+index 69e0fd6d..b45b6828 100644
+--- a/ds4.c
++++ b/ds4.c
+@@ -61172,6 +61172,23 @@ static bool qwen4_graph_gemv(const ds4_qwen4_gpu_graph *g, ds4_gpu_tensor *out,
+         if (!bonsai25_graph_transform(g, w, x, n_tok)) return false;
+         x = g->bonsai_xform;
+     }
++    /* A Bonsai Q4_0 row carries no folded transform, so the projections that
++     * read it can go straight to the ordinary Q4_0/Q8_1 MMVQ product for the
++     * narrow rows it serves.  The support query keeps every other shape, every
++     * other weight type, every non-Bonsai graph and DS4_CUDA_MMQ=0 on the
++     * generic path below; once the MMVQ entry starts, a failed launch is
++     * reported instead of running the old product over the same output. */
++    if (g->bonsai_signs && !w->bonsai_transform && w->type == DS4_TENSOR_Q4_0 &&
++        w->ndim >= 2 && w->dim[0] <= UINT32_MAX && w->dim[1] <= UINT32_MAX &&
++        ds4_gpu_bonsai25_q4_0_mm_supported(n_tok, (uint32_t)w->dim[0])) {
++        if (ds4_gpu_bonsai25_q4_0_mm_tensor(out, x, m->map, m->size, w->abs_offset, n_tok,
++                                            (uint32_t)w->dim[0], (uint32_t)w->dim[1])) {
++            return true;
++        }
++        fprintf(stderr, "ds4: Bonsai 2.5 Q4_0 MMVQ projection failed for %.*s (%u rows of %" PRIu64 " values)\n",
++                (int)w->name.len, w->name.ptr, n_tok, w->dim[0]);
++        return false;
++    }
+     return qwen4_gemv_rows(out, m, w, x, n_tok, 0u, g->qwen35_verify_now);
+ }
+ 
+diff --git a/ds4_bonsai25_cuda.cuh b/ds4_bonsai25_cuda.cuh
+index a20f6361..c1050027 100644
+--- a/ds4_bonsai25_cuda.cuh
++++ b/ds4_bonsai25_cuda.cuh
+@@ -416,6 +416,42 @@ static bool bonsai25_mmq_enabled(void) {
+     return !mmq || mmq[0] != '0';
+ }
+ 
++/* An ordinary Bonsai Q4_0 projection carries no folded transform: the weight
++ * row is 32 values of an fp16 block scale and 16 nibble bytes, and the
++ * activation is read as it stands.  The MMQ module owns the Q8_1 quantization,
++ * the scratch and the product, so this entry only proves the shape and the
++ * model-map range and then dispatches once.  The support query launches
++ * nothing; it reports the 1..8 rows and the 256-value width alignment the
++ * Q4_0/Q8_1 vector path accepts, and the existing MMQ switch. */
++extern "C" int ds4_gpu_bonsai25_q4_0_mm_supported(uint32_t n_tokens, uint32_t in_dim) {
++    using namespace bonsai25_cuda;
++    if (!n_tokens || n_tokens > (uint32_t)MATVEC_TOKENS) return 0;
++    if (!in_dim || in_dim > (uint32_t)INT_MAX || (in_dim % 256u) != 0u) return 0;
++    return bonsai25_mmq_enabled() ? 1 : 0;
++}
++
++extern "C" int ds4_gpu_bonsai25_q4_0_mm_tensor(ds4_gpu_tensor *out, const ds4_gpu_tensor *x,
++        const void *map, uint64_t size, uint64_t off, uint32_t T, uint32_t K, uint32_t M) {
++    using namespace bonsai25_cuda;
++    if (!out || !x || !out->ptr || !x->ptr || !map) return 0;
++    if (!ds4_gpu_bonsai25_q4_0_mm_supported(T, K)) return 0;
++    if (!M || M > (uint32_t)INT_MAX) return 0;
++    const uint64_t x_floats = (uint64_t)T * K, o_floats = (uint64_t)T * M;
++    if (x_floats / K != T || o_floats / M != T) return 0;
++    if (x_floats > UINT64_MAX / sizeof(float) || o_floats > UINT64_MAX / sizeof(float)) return 0;
++    if (!tensor_ok(x, x_floats * sizeof(float)) || !tensor_ok(out, o_floats * sizeof(float))) return 0;
++    const uint64_t row_bytes = (uint64_t)(K / 32u) * 18u;
++    const uint64_t weight_bytes = row_bytes * M;
++    if (row_bytes && weight_bytes / row_bytes != M) return 0;
++    if (!weight_bytes || off > size || weight_bytes > size - off) return 0;
++    const char *w = cuda_resolve_weight_ptr(map, off, weight_bytes, 0, "Bonsai Q4_0 weights");
++    if (!w) return 0;
++    /* One attempt only: the old product must not run after a failed launch,
++     * because it would write the same output a second time. */
++    return ds4_mmq_q4_0_dense_vec(w, (const float *)x->ptr, (float *)out->ptr,
++                                  (int)M, (int)T, (int)K, cuda_decode_stream()) == 0 ? 1 : 0;
++}
++
+ extern "C" int ds4_gpu_bonsai25_ptq1_0_fwht_mm_supported(uint32_t T, uint32_t K, uint32_t block) {
+     if (!T || !K || T > (uint32_t)INT_MAX || K > (uint32_t)INT_MAX) return 0;
+     if (!bonsai25_mmq_enabled()) return 0;
+diff --git a/ds4_gpu.h b/ds4_gpu.h
+index 1a352df5..bc018a5c 100644
+--- a/ds4_gpu.h
++++ b/ds4_gpu.h
+@@ -3875,6 +3875,22 @@ int ds4_gpu_bonsai25_ptq1_0_mm_tensor(
+         const void *model_map, uint64_t model_size, uint64_t weight_offset,
+         uint32_t n_tokens, uint32_t in_dim, uint32_t out_rows);
+ 
++/* Bonsai 2.5 Q4_0 projection over the ordinary 18-byte Q4_0 rows at
++ * weight_offset.  Unlike the folded weights above it reads x directly (the
++ * tensor carries no Bonsai transform) and quantizes it to Q8_1 inside the MMQ
++ * module, so the stored values are Q8_1 codes times the Q4_0 block scales.
++ * The support query reports whether the shape can take that entry - 1 through
++ * 8 rows, an in_dim that is nonzero, at most INT_MAX and a whole number of
++ * 256-value groups, and DS4_CUDA_MMQ not disabled - and launches nothing; the
++ * tensor entry returns 1 on successfully queued work and 0 on refusal or
++ * failure, having validated every dimension, view and model-map range before
++ * the launch. */
++int ds4_gpu_bonsai25_q4_0_mm_supported(uint32_t n_tokens, uint32_t in_dim);
++int ds4_gpu_bonsai25_q4_0_mm_tensor(
++        ds4_gpu_tensor *out, const ds4_gpu_tensor *x,
++        const void *model_map, uint64_t model_size, uint64_t weight_offset,
++        uint32_t n_tokens, uint32_t in_dim, uint32_t out_rows);
++
+ /* Bonsai 2.5 fused forward stage: the transform of the input row and the
+  * planar Q8 production in one launch, then the PTQ1_0 product over those
+  * codes.  It serves the shapes the planar product already serves - 1..8
+diff --git a/tests/test_bonsai25_cuda.c b/tests/test_bonsai25_cuda.c
+index 9ccdd380..e099ea5c 100644
+--- a/tests/test_bonsai25_cuda.c
++++ b/tests/test_bonsai25_cuda.c
+@@ -2978,6 +2978,421 @@ static void check_gdn_decode_graph(void) {
+     free(norm); free(beta); free(alpha); free(dt); free(ssm_a); free(conv);
+ }
+ 
++/* ------------------------------------------------------------------ */
++/* The Bonsai Q4_0 / Q8_1 MMVQ production path                        */
++/* ------------------------------------------------------------------ */
++
++/* Ordinary Q4_0 rows: 32 values per block, an fp16 block scale and 16 nibble
++ * bytes, value (code - 8) * d.  The fixture packs the rows itself and the
++ * reference decodes them again, so no part of this section calls the kernel's
++ * codec or the MMQ quantizer. */
++#define Q4_0_BLOCK 32u
++#define Q4_0_BLOCK_BYTES 18u
++
++static void q4_0_fill_rows(unsigned char *dst, uint32_t rows, uint32_t cols) {
++    const uint32_t blocks = cols / Q4_0_BLOCK;
++    for (uint32_t r = 0; r < rows; r++) {
++        for (uint32_t b = 0; b < blocks; b++) {
++            unsigned char *block = dst + (size_t)(r * blocks + b) * Q4_0_BLOCK_BYTES;
++            const float d = ldexpf(1.0f, (int)((r + b) % 5u) - 8);
++            const uint16_t dh = q35_float_to_half(d);
++            memcpy(block, &dh, sizeof(dh));
++            memset(block + 2, 0, Q4_0_BLOCK / 2u);
++            for (unsigned j = 0; j < Q4_0_BLOCK; j++) {
++                /* The LCG's low four bits repeat every sixteen draws, so a
++                 * row would otherwise repeat the last row's nibbles. */
++                const unsigned q = (q35_random() >> 16) & 0x0fu;
++                block[2u + j % 16u] |= (unsigned char)(q << (4u * (j / 16u)));
++            }
++        }
++    }
++}
++
++static int q4_0_code(const unsigned char *block, unsigned j) {
++    return (int)((block[2u + j % 16u] >> (4u * (j / 16u))) & 0x0fu) - 8;
++}
++
++static double q4_0_block_scale(const unsigned char *block) {
++    uint16_t dh;
++    memcpy(&dh, block, sizeof(dh));
++    return (double)q35_half_to_float(dh);
++}
++
++/* The Q8_1 activation contract the MMQ producer applies: one scale per
++ * 32-value group, amax / 127, roundf codes, an all-zero group whose codes and
++ * scale are zero, and the stored half2 whose second half is the group's exact
++ * float sum, not the sum of its codes.  The Q4_0 vector dot reads that half as
++ * the -8 correction (`sumi*d - 8*sum`, vecdotq.cuh), so the reference converts
++ * both stored halves and computes the same two terms. */
++static void q8_1_group(const float *x, int32_t q[Q4_0_BLOCK], double *d_scale, double *sum) {
++    float amax = 0.0f, total = 0.0f;
++    for (unsigned j = 0; j < Q4_0_BLOCK; j++) {
++        amax = fmaxf(amax, fabsf(x[j]));
++        total += x[j];
++    }
++    const float d = amax / 127.0f;
++    for (unsigned j = 0; j < Q4_0_BLOCK; j++)
++        q[j] = amax == 0.0f ? 0 : (int32_t)roundf(x[j] / d);
++    *d_scale = (double)q35_half_to_float(q35_float_to_half(d));
++    *sum = (double)q35_half_to_float(q35_float_to_half(total));
++}
++
++/* The Q4_0/Q8_1 product: the integer dot of the raw nibbles against the Q8_1
++ * codes, scaled by the stored Q4_0 and Q8_1 scales, minus the stored group sum
++ * times eight, accumulated in double.  The expansion of that pair of terms is
++ * the signed-nibble product sum_k (q_k - 8) * d_w * x_k; the device keeps the
++ * exact float sum so the -8 correction carries no quantization error, and the
++ * fixture keeps every group an exact multiple of its scale so both forms
++ * agree.  `absolute` receives the sum of the absolute per-group terms, the
++ * magnitude the tolerance scales with, so a cancelling output is still bounded
++ * by the rounding of its own terms. */
++static void q4_0_q8_1_product_ref(const unsigned char *packed, const float *x,
++                                  double *out, double *absolute,
++                                  uint32_t rows, uint32_t cols) {
++    const uint32_t blocks = cols / Q4_0_BLOCK;
++    for (uint32_t r = 0; r < rows; r++) {
++        const unsigned char *row = packed + (size_t)r * blocks * Q4_0_BLOCK_BYTES;
++        double acc = 0.0, magnitude = 0.0;
++        for (uint32_t b = 0; b < blocks; b++) {
++            int32_t codes[Q4_0_BLOCK];
++            double dq, dsum;
++            q8_1_group(x + (size_t)b * Q4_0_BLOCK, codes, &dq, &dsum);
++            const unsigned char *block = row + (size_t)b * Q4_0_BLOCK_BYTES;
++            int64_t raw_dot = 0;
++            for (unsigned j = 0; j < Q4_0_BLOCK; j++)
++                raw_dot += (int64_t)(q4_0_code(block, j) + 8) * (int64_t)codes[j];
++            const double term = q4_0_block_scale(block) * (dq * (double)raw_dot - 8.0 * dsum);
++            acc += term;
++            magnitude += fabs(term);
++        }
++        out[r] = acc;
++        absolute[r] = magnitude;
++    }
++}
++
++/* One token's activation row.  Group 0 is the all-zero group the Q8_1 contract
++ * has to reproduce.  Group 1 holds exact half-way rounding inputs over an exact
++ * 1.0 scale - its peak 127.0 makes amax/127 exactly one - arranged as positive
++ * and negative pairs whose half-way parts cancel, with the last slot left zero,
++ * so the group's exact float sum still equals its scale times its code sum.
++ * The remaining groups hold signed integer codes in power-of-two scaled
++ * groups: the device's fast-math division reproduces those codes exactly, both
++ * stored halves stay inside the fp16 range, and the double reference sees the
++ * same group sum. */
++static void q4_0_fill_activation_row(float *row, uint32_t cols) {
++    memset(row, 0, (size_t)cols * sizeof(float));
++    for (uint32_t b = 1; b < cols / Q4_0_BLOCK; b++) {
++        float *x = row + (size_t)b * Q4_0_BLOCK;
++        if (b == 1) {
++            x[0] = 127.0f;
++            for (unsigned m = 0; m < 15u; m++) {
++                x[1u + 2u * m] = (float)m + 0.5f;
++                x[2u + 2u * m] = -((float)m + 0.5f);
++            }
++            continue;
++        }
++        const float d = ldexpf(1.0f, (int)(b % 5u) - 8);
++        for (unsigned j = 0; j < Q4_0_BLOCK; j++)
++            x[j] = (float)((int)(q35_random() % 241u) - 120) * d;
++        x[b % Q4_0_BLOCK] = (b & 1u) ? -127.0f * d : 127.0f * d;
++    }
++}
++
++static void q4_0_check_oracle(const char *what, const ds4_gpu_tensor *out,
++                              const double *expect, const double *absolute, uint64_t count) {
++    float *got = q35_stage(count * sizeof(float));
++    q35_require(ds4_gpu_tensor_read(out, 0, got, count * sizeof(float)) != 0,
++                "read the Q4_0 MMVQ product");
++    for (uint64_t i = 0; i < count; i++) {
++        q35_require(isfinite(expect[i]) && isfinite(absolute[i]),
++                    "the Q4_0 oracle stays finite (an fp16 group sum must not overflow)");
++        const double bound = 3e-5 * fmax(1.0, absolute[i]);
++        if (!(fabs((double)got[i] - expect[i]) <= bound)) {
++            fprintf(stderr, "bonsai cuda: %s element %llu got %.9g want %.9g "
++                            "(bound %g, magnitude %g)\n", what, (unsigned long long)i,
++                    (double)got[i], expect[i], bound, absolute[i]);
++            exit(1);
++        }
++    }
++}
++
++static void q4_0_mmvq_case(uint32_t cols, uint32_t rows, uint32_t tokens) {
++    char what[96];
++    snprintf(what, sizeof(what), "Q4_0 MMVQ K=%u M=%u T=%u", cols, rows, tokens);
++    const uint64_t row_bytes = (uint64_t)(cols / Q4_0_BLOCK) * Q4_0_BLOCK_BYTES;
++    const uint64_t weight_bytes = row_bytes * rows;
++    const uint64_t in_floats = (uint64_t)tokens * cols, out_floats = (uint64_t)tokens * rows;
++    const uint64_t in_bytes = in_floats * sizeof(float), out_bytes = out_floats * sizeof(float);
++    unsigned char *packed = q35_alloc(weight_bytes);
++    float *x = q35_alloc(in_bytes);
++    double *expect = q35_alloc(out_floats * sizeof(double));
++    double *absolute = q35_alloc(out_floats * sizeof(double));
++
++    q4_0_fill_rows(packed, rows, cols);
++    for (uint32_t t = 0; t < tokens; t++) q4_0_fill_activation_row(x + (uint64_t)t * cols, cols);
++    for (uint32_t t = 0; t < tokens; t++)
++        q4_0_q8_1_product_ref(packed, x + (uint64_t)t * cols,
++                              expect + (uint64_t)t * rows, absolute + (uint64_t)t * rows,
++                              rows, cols);
++
++    q35_arena arena;
++    q35_arena_init(&arena, weight_bytes);
++    const uint64_t off = q35_arena_add(&arena, packed, weight_bytes);
++    q35_arena_bind(&arena);
++
++    ds4_gpu_tensor *gx_base = NULL, *go_base = NULL;
++    ds4_gpu_tensor *gx = gdn_ab_guarded(in_bytes, &gx_base);
++    ds4_gpu_tensor *go = gdn_ab_guarded(out_bytes, &go_base);
++    q35_require(ds4_gpu_tensor_write(gx, 0, x, in_bytes) != 0, what);
++    q35_require(ds4_gpu_bonsai25_q4_0_mm_tensor(go, gx, arena.base, arena.size, off,
++                                                tokens, cols, rows),
++                what);
++    q4_0_check_oracle(what, go, expect, absolute, out_floats);
++    gdn_ab_check_guards(what, go_base, GDN_AB_GUARD + out_bytes + GDN_AB_GUARD,
++                        GDN_AB_GUARD, out_bytes);
++
++    /* A changed activation whose Q8_1 code differs must move at least one row
++     * of its token, leave the other tokens and the guard floats alone, and
++     * match a freshly computed oracle rather than the stale product.  Group 2
++     * is one of the random groups, so its scale is the power of two the row
++     * filler used for it. */
++    float *before = q35_stage(out_bytes);
++    q35_require(ds4_gpu_tensor_read(go, 0, before, out_bytes) != 0, what);
++    const uint32_t group = 2u, k = group * Q4_0_BLOCK + 3u;
++    const float d = ldexpf(1.0f, (int)(group % 5u) - 8);
++    const int old_code = (int)roundf(x[k] / d);
++    const int new_code = old_code >= 0 ? -90 : 90;
++    x[k] = (float)new_code * d;
++    q35_require(new_code != old_code && (int)roundf(x[k] / d) == new_code,
++                "the mutation changes one Q8_1 code");
++    q4_0_q8_1_product_ref(packed, x, expect, absolute, rows, cols);
++    q35_require(ds4_gpu_tensor_write(gx, 0, x, (uint64_t)cols * sizeof(float)) != 0, what);
++    q35_require(ds4_gpu_bonsai25_q4_0_mm_tensor(go, gx, arena.base, arena.size, off,
++                                                tokens, cols, rows),
++                what);
++    q4_0_check_oracle(what, go, expect, absolute, out_floats);
++    gdn_ab_check_guards(what, go_base, GDN_AB_GUARD + out_bytes + GDN_AB_GUARD,
++                        GDN_AB_GUARD, out_bytes);
++    float *after = q35_stage(out_bytes);
++    q35_require(ds4_gpu_tensor_read(go, 0, after, out_bytes) != 0, what);
++    bool moved = false;
++    for (uint32_t r = 0; r < rows; r++) moved = moved || after[r] != before[r];
++    q35_require(moved, "the changed Q8_1 code changes the affected output rows");
++    for (uint32_t t = 1; t < tokens; t++)
++        for (uint32_t r = 0; r < rows; r++)
++            q35_require(after[(uint64_t)t * rows + r] == before[(uint64_t)t * rows + r],
++                        "an unchanged token keeps its Q4_0 product rows");
++
++    ds4_gpu_tensor_free(go);
++    ds4_gpu_tensor_free(go_base);
++    ds4_gpu_tensor_free(gx);
++    ds4_gpu_tensor_free(gx_base);
++    q35_arena_free(&arena);
++    free(absolute);
++    free(expect);
++    free(x);
++    free(packed);
++}
++
++/* The generic Qwen Q4_0 entry keeps FP32 activations.  A Q8_1 activation would
++ * move the result by roughly 0.4% of the accumulation, orders of magnitude
++ * beyond both bounds the existing Qwen suites use for an exact float
++ * activation: 5e-5 absolute on a short reduction, and float epsilon against
++ * the accumulation for a long one. */
++static void q4_0_generic_fp32_case(uint32_t cols, uint32_t rows, uint32_t tokens) {
++    char what[96];
++    snprintf(what, sizeof(what), "generic Q4_0 FP32 K=%u M=%u T=%u", cols, rows, tokens);
++    const uint64_t row_bytes = (uint64_t)(cols / Q4_0_BLOCK) * Q4_0_BLOCK_BYTES;
++    const uint64_t weight_bytes = row_bytes * rows;
++    const uint64_t in_floats = (uint64_t)tokens * cols, out_floats = (uint64_t)tokens * rows;
++    unsigned char *packed = q35_alloc(weight_bytes);
++    float *x = q35_alloc(in_floats * sizeof(float));
++    double *expect = q35_alloc(out_floats * sizeof(double));
++    double *magnitude = q35_alloc(out_floats * sizeof(double));
++
++    q4_0_fill_rows(packed, rows, cols);
++    for (uint64_t i = 0; i < in_floats; i++) x[i] = q35_random_uniform();
++    for (uint32_t t = 0; t < tokens; t++) {
++        for (uint32_t r = 0; r < rows; r++) {
++            const unsigned char *row = packed + (size_t)r * (cols / Q4_0_BLOCK) * Q4_0_BLOCK_BYTES;
++            double acc = 0.0, sum = 0.0;
++            for (uint32_t k = 0; k < cols; k++) {
++                const double w = q4_0_block_scale(row + (size_t)(k / Q4_0_BLOCK) * Q4_0_BLOCK_BYTES) *
++                                 (double)q4_0_code(row + (size_t)(k / Q4_0_BLOCK) * Q4_0_BLOCK_BYTES,
++                                                   k % Q4_0_BLOCK);
++                acc += (double)x[(uint64_t)t * cols + k] * w;
++                sum += fabs((double)x[(uint64_t)t * cols + k] * w);
++            }
++            expect[(uint64_t)t * rows + r] = acc;
++            magnitude[(uint64_t)t * rows + r] = sum;
++        }
++    }
++
++    q35_arena arena;
++    q35_arena_init(&arena, weight_bytes);
++    const uint64_t off = q35_arena_add(&arena, packed, weight_bytes);
++    q35_arena_bind(&arena);
++    ds4_gpu_tensor *gx = q35_upload(x, in_floats);
++    ds4_gpu_tensor *go = ds4_gpu_tensor_alloc(out_floats * sizeof(float));
++    q35_require(go != NULL, what);
++    q35_require(ds4_gpu_qwen4_dense_mm_tensor(go, gx, arena.base, arena.size, off, 2u,
++                                              tokens, cols, rows),
++                what);
++    if (cols > 512u) {
++        float *got = q35_stage(out_floats * sizeof(float));
++        q35_require(ds4_gpu_tensor_read(go, 0, got, out_floats * sizeof(float)) != 0, what);
++        for (uint64_t i = 0; i < out_floats; i++) {
++            const double bound = 1e-6 * (1.0 + magnitude[i]);
++            if (!(fabs((double)got[i] - expect[i]) <= bound)) {
++                fprintf(stderr, "bonsai cuda: %s element %llu got %.9g want %.9g "
++                                "(bound %g, magnitude %g)\n", what, (unsigned long long)i,
++                        (double)got[i], expect[i], bound, magnitude[i]);
++                exit(1);
++            }
++        }
++    } else {
++        q35_check_tensor(what, go, expect, out_floats, 5e-5);
++    }
++
++    ds4_gpu_tensor_free(go);
++    ds4_gpu_tensor_free(gx);
++    q35_arena_free(&arena);
++    free(magnitude);
++    free(expect);
++    free(x);
++    free(packed);
++}
++
++static void q4_0_refusals(void) {
++    const uint32_t cols = 512, rows = 2, tokens = 1;
++    const uint64_t row_bytes = (uint64_t)(cols / Q4_0_BLOCK) * Q4_0_BLOCK_BYTES;
++    const uint64_t weight_bytes = row_bytes * rows;
++    const uint64_t in_bytes = (uint64_t)tokens * cols * sizeof(float);
++    const uint64_t out_bytes = (uint64_t)tokens * rows * sizeof(float);
++    unsigned char *packed = q35_alloc(weight_bytes);
++    float *x = q35_alloc(in_bytes);
++    q4_0_fill_rows(packed, rows, cols);
++    q4_0_fill_activation_row(x, cols);
++
++    q35_arena arena;
++    q35_arena_init(&arena, weight_bytes);
++    const uint64_t off = q35_arena_add(&arena, packed, weight_bytes);
++    q35_arena_bind(&arena);
++
++    ds4_gpu_tensor *gx_base = NULL, *go_base = NULL;
++    ds4_gpu_tensor *gx = gdn_ab_guarded(in_bytes, &gx_base);
++    ds4_gpu_tensor *go = gdn_ab_guarded(out_bytes, &go_base);
++    q35_require(ds4_gpu_tensor_write(gx, 0, x, in_bytes) != 0, "upload refusal activations");
++    /* One float short of a full activation row, and one short of a full output. */
++    ds4_gpu_tensor *gx_short = ds4_gpu_tensor_view(gx_base, GDN_AB_GUARD, in_bytes - sizeof(float));
++    ds4_gpu_tensor *go_short = ds4_gpu_tensor_view(go_base, GDN_AB_GUARD, out_bytes - sizeof(float));
++    q35_require(gx_short && go_short, "Q4_0 refusal views");
++    q35_require(ds4_gpu_bonsai25_q4_0_mm_tensor(go, gx, arena.base, arena.size, off,
++                                                tokens, cols, rows),
++                "the accepted Q4_0 baseline projection");
++
++#define Q4_0_REFUSED(call, what) q35_require(!(call), what)
++    Q4_0_REFUSED(ds4_gpu_bonsai25_q4_0_mm_tensor(NULL, gx, arena.base, arena.size, off,
++                                                 tokens, cols, rows),
++                 "a null Q4_0 destination is refused");
++    Q4_0_REFUSED(ds4_gpu_bonsai25_q4_0_mm_tensor(go, NULL, arena.base, arena.size, off,
++                                                 tokens, cols, rows),
++                 "a null Q4_0 input is refused");
++    Q4_0_REFUSED(ds4_gpu_bonsai25_q4_0_mm_tensor(go, gx, NULL, arena.size, off,
++                                                 tokens, cols, rows),
++                 "a null Q4_0 model map is refused");
++    Q4_0_REFUSED(ds4_gpu_bonsai25_q4_0_mm_tensor(go, gx, arena.base, arena.size, off,
++                                                 0, cols, rows),
++                 "zero Q4_0 tokens are refused");
++    Q4_0_REFUSED(ds4_gpu_bonsai25_q4_0_mm_tensor(go, gx, arena.base, arena.size, off,
++                                                 9, cols, rows),
++                 "nine Q4_0 tokens are refused");
++    Q4_0_REFUSED(ds4_gpu_bonsai25_q4_0_mm_tensor(go, gx, arena.base, arena.size, off,
++                                                 tokens, 0, rows),
++                 "a zero Q4_0 input width is refused");
++    Q4_0_REFUSED(ds4_gpu_bonsai25_q4_0_mm_tensor(go, gx, arena.base, arena.size, off,
++                                                 tokens, 96, rows),
++                 "an unaligned narrow Q4_0 width is refused");
++    Q4_0_REFUSED(ds4_gpu_bonsai25_q4_0_mm_tensor(go, gx, arena.base, arena.size, off,
++                                                 tokens, cols, 0),
++                 "zero Q4_0 output rows are refused");
++    Q4_0_REFUSED(ds4_gpu_bonsai25_q4_0_mm_tensor(go, gx, arena.base, arena.size - 1, off,
++                                                 tokens, cols, rows),
++                 "a short Q4_0 weight map is refused");
++    Q4_0_REFUSED(ds4_gpu_bonsai25_q4_0_mm_tensor(go, gx_short, arena.base, arena.size, off,
++                                                 tokens, cols, rows),
++                 "a Q4_0 input one float short is refused");
++    Q4_0_REFUSED(ds4_gpu_bonsai25_q4_0_mm_tensor(go_short, gx, arena.base, arena.size, off,
++                                                 tokens, cols, rows),
++                 "a Q4_0 output one float short is refused");
++#undef Q4_0_REFUSED
++    /* The accepted baseline wrote the output view only: every guard byte around
++     * both the activation and the output still holds its sentinel. */
++    gdn_ab_check_guards("Q4_0 refusal input guards", gx_base,
++                        GDN_AB_GUARD + in_bytes + GDN_AB_GUARD, GDN_AB_GUARD, in_bytes);
++    gdn_ab_check_guards("Q4_0 refusal output guards", go_base,
++                        GDN_AB_GUARD + out_bytes + GDN_AB_GUARD, GDN_AB_GUARD, out_bytes);
++
++    ds4_gpu_tensor_free(go_short);
++    ds4_gpu_tensor_free(gx_short);
++    ds4_gpu_tensor_free(go);
++    ds4_gpu_tensor_free(go_base);
++    ds4_gpu_tensor_free(gx);
++    ds4_gpu_tensor_free(gx_base);
++    q35_arena_free(&arena);
++    free(x);
++    free(packed);
++}
++
++/* DS4_CUDA_MMQ=0 is the existing MMQ switch: it must withdraw the support
++ * query and refuse the Bonsai entry before anything is launched, and the
++ * generic Q4_0 product the graph then uses must stay exactly the FP32 one. */
++static void q4_0_mmq_opt_out(void) {
++    const char *saved = getenv("DS4_CUDA_MMQ");
++    char saved_value[16] = {0};
++    if (saved) snprintf(saved_value, sizeof(saved_value), "%s", saved);
++    const uint32_t cols = 512, rows = 3, tokens = 2;
++    const uint64_t row_bytes = (uint64_t)(cols / Q4_0_BLOCK) * Q4_0_BLOCK_BYTES;
++    const uint64_t weight_bytes = row_bytes * rows;
++    const uint64_t in_bytes = (uint64_t)tokens * cols * sizeof(float);
++    const uint64_t out_bytes = (uint64_t)tokens * rows * sizeof(float);
++    unsigned char *packed = q35_alloc(weight_bytes);
++    float *x = q35_alloc(in_bytes);
++    q4_0_fill_rows(packed, rows, cols);
++    for (uint32_t t = 0; t < tokens; t++) q4_0_fill_activation_row(x + (uint64_t)t * cols, cols);
++
++    q35_arena arena;
++    q35_arena_init(&arena, weight_bytes);
++    const uint64_t off = q35_arena_add(&arena, packed, weight_bytes);
++    q35_arena_bind(&arena);
++    ds4_gpu_tensor *gx_base = NULL, *go_base = NULL;
++    ds4_gpu_tensor *gx = gdn_ab_guarded(in_bytes, &gx_base);
++    ds4_gpu_tensor *go = gdn_ab_guarded(out_bytes, &go_base);
++    q35_require(ds4_gpu_tensor_write(gx, 0, x, in_bytes) != 0, "upload opt-out activations");
++
++    setenv("DS4_CUDA_MMQ", "0", 1);
++    q35_require(!ds4_gpu_bonsai25_q4_0_mm_supported(tokens, cols),
++                "DS4_CUDA_MMQ=0 withdraws the Q4_0 MMVQ support query");
++    q35_require(!ds4_gpu_bonsai25_q4_0_mm_tensor(go, gx, arena.base, arena.size, off,
++                                                 tokens, cols, rows),
++                "DS4_CUDA_MMQ=0 refuses the Bonsai Q4_0 MMVQ entry before launch");
++    gdn_ab_check_guards("Q4_0 opt-out output guards", go_base,
++                        GDN_AB_GUARD + out_bytes + GDN_AB_GUARD, GDN_AB_GUARD, out_bytes);
++    if (saved) setenv("DS4_CUDA_MMQ", saved_value, 1); else unsetenv("DS4_CUDA_MMQ");
++    q35_require(ds4_gpu_bonsai25_q4_0_mm_supported(tokens, cols),
++                "restoring the environment re-enables the Q4_0 MMVQ support query");
++    q4_0_generic_fp32_case(5120, 5, 3);
++
++    ds4_gpu_tensor_free(go);
++    ds4_gpu_tensor_free(go_base);
++    ds4_gpu_tensor_free(gx);
++    ds4_gpu_tensor_free(gx_base);
++    q35_arena_free(&arena);
++    free(x);
++    free(packed);
++    printf("bonsai cuda: Q4_0 MMVQ, opt-out and generic FP32 fallbacks pass\n");
++}
++
+ int main(void) {
+     q35_init();
+     /* A gate result only counts when it came from the GPU the gate names, so
+@@ -3019,6 +3434,19 @@ int main(void) {
+     check_ptq1_0_fwht_nonfinite();
+     check_ptq1_0_fwht_refusals();
+     check_gdn_decode_graph();
++    /* Last, after every fixture whose RNG draw order is part of an existing
++     * expected sequence. */
++    {
++        const uint32_t ks[] = {5120, 10240}, ms[] = {5, 67}, ts[] = {1, 2, 3, 4, 5, 8};
++        for (size_t a = 0; a < sizeof(ks) / sizeof(ks[0]); a++)
++            for (size_t b = 0; b < sizeof(ms) / sizeof(ms[0]); b++)
++                for (size_t c = 0; c < sizeof(ts) / sizeof(ts[0]); c++)
++                    q4_0_mmvq_case(ks[a], ms[b], ts[c]);
++    }
++    q4_0_generic_fp32_case(5120, 5, 3);
++    q4_0_generic_fp32_case(96, 5, 3);
++    q4_0_refusals();
++    q4_0_mmq_opt_out();
+     q35_cleanup();
+     printf("all Bonsai 2.5 CUDA tests passed\n");
+     return 0;
