@@ -1976,7 +1976,11 @@ Status: **DONE_WITH_CONCERNS.**  The Bonsai Q4_0 projections now dispatch to the
 vendored Q4_0/Q8_1 MMVQ dense-vector product through the real
 `qwen4_graph_gemv` path, five complete per-prompt CUPTI sessions show those
 launches and no generic `qwen4_cuda::matvec`/`matvec_rows` work at all, and all
-live parity checks are exact.  The three-draft decode median rises **13.2 %** to
+live parity checks are exact.  In the like-for-like 30-round decode window the
+Q4_0 product time falls from `33.559 ms` to `9.072 ms` (**-24.487 ms, -72.97 %**,
+single-trace CUPTI, directional) for `+0.738 ms` of new auxiliary kernels, which
+leaves the Q4_0 line `2.311 ms` behind PrismML in the stage's measured basis
+instead of `26.799 ms`.  The three-draft decode median rises **13.2 %** to
 `136.783 tok/s`, but **both PrismML targets remain unmet** (`100.39` and
 `176.71 tok/s`) and the MTP-off median is unchanged within noise.  This stage is
 an evidence result for an author decision; no FWHT work was started.
@@ -2094,8 +2098,10 @@ were demangled with `c++filt`.
 
 The per-prompt MTP counters sum to exactly the full-loop totals of the smoke and
 benchmark runs (`104 drafts_offered / 37 verify_calls / 141 verify_rows /
-4 max_rows / 0 serial_calls`), so the five single-prompt processes reproduce the
-five-prompt execution they replace kernel for kernel.
+4 max_rows / 0 serial_calls`).  That is counter equivalence, not literal kernel
+identity: each process repeats process startup and model initialization, so the
+five captures are five complete per-prompt captures of the same prompt workloads
+with identical MTP counters.
 
 Coverage was checked against the wall clock, because CUPTI reports the host
 epoch clock on this system.  In every prompt the control file exists
@@ -2127,18 +2133,21 @@ prefill.
 
 `mul_mat_vec_q<(ggml_type)2, …>` is the Q4_0 instantiation the new
 `ds4_mmq_q4_0_dense_vec` dispatches.  Its second template argument is the
-existing switch's destination-column case, which rounds the row count up to a
-supported case, so the union splits into `ncols_dst` 1 (856), 2 (72), 3 (168),
-6 (16) and 8 (592).  Those `1 704` launches are exactly `8 × 213`: the
-checkpoint's eight Q4_0 products times 213 dispatch rounds, `8 × {38, 37, 36,
-64, 38}` per prompt.  The chain is closed by counts that match launch for
-launch: `quantize_q8_1<false>` is `1 704` (one Q8_1 producer per Q4_0 MMVQ
-launch), `ds4_mmq_sanitize_f32_kernel` is `3 704 = 1 704 + 2 000` (one
-output sanitizer per vector-product launch, MMVQ plus the prefill PTQ1_0 MMQ
-launches), and `quantize_mmq_q8_1` is `2 000` (one per prefill MMQ launch).  No
-generic `matvec` or `matvec_rows` kernel exists anywhere in the union, so the
-previous `matvec<2>`/`matvec_rows<2>` path no longer serves any supported Bonsai
-product, in prefill or in decode.
+existing switch's destination-column case and equals the number of rows in the
+pass exactly (cases 1-8, `cuda/mmq/mmvq.cu:817-897`), so the union splits into
+`ncols_dst` 1 (856), 2 (72), 3 (168), 6 (16) and 8 (592).  Those `1 704`
+launches are exactly `8 × 213`: the checkpoint's eight Q4_0 products times 213
+dispatch rounds, `8 × {38, 37, 36, 64, 38}` per prompt.  The 6- and 8-column
+launches (`16 + 592 = 608`) are the draft-head catch-up chunks the prefill
+forward launches, and the 1-3 column launches (`856 + 72 + 168 = 1 096`) are the
+timed decode rounds; both are separated below.  The chain is closed by counts
+that match launch for launch: `quantize_q8_1<false>` is `1 704` (one Q8_1
+producer per Q4_0 MMVQ launch), `ds4_mmq_sanitize_f32_kernel` is
+`3 704 = 1 704 + 2 000` (one output sanitizer per vector-product launch, MMVQ
+plus the prefill PTQ1_0 MMQ launches), and `quantize_mmq_q8_1` is `2 000` (one
+per prefill MMQ launch).  No generic `matvec` or `matvec_rows` kernel exists
+anywhere in the union, so the previous `matvec<2>`/`matvec_rows<2>` path no
+longer serves any supported Bonsai product, in prefill or in decode.
 
 The checkpoint explains where those products live: it declares
 `qwen35.block_count = 65` with `qwen35.nextn_predict_layers = 1`, and its only
@@ -2148,15 +2157,52 @@ quantized tensors are PTQ1_0 and 456 are F32 (`q4-mmvq-gguf-types.txt`).  The
 Q4_0 MMVQ work therefore exists only in the MTP draft block, which is why the
 MTP-off median cannot move and why the MTP-on median does.
 
-Splitting each prompt at the end of its last prefill `mul_mat_q<(ggml_type)143>`
-launch isolates decode, where the harness's own `decode_ms` is measured.  Across
-the five decode phases (`1189.972 ms` of span, `851.158 ms` of kernel time) the
-groups are PTQ1_0 `399.151 ms` (46.90 %), **Q4_0 MMVQ `126.843 ms` (14.90 %)**,
-attention `100.952 ms` (11.86 %), GDN `78.375 ms` (9.21 %), FWHT/Q8
+Splitting each prompt at the end of its last target-prefill
+`mul_mat_q<(ggml_type)143>` launch yields a **post-prefill** window, not the
+harness's timed decode.  With MTP on, the prefill forward ends by launching the
+draft-head catch-up (`builtin_mtp_catch_up_rows`, `ds4.c`), which walks the
+prompt through the nextn block in `DS4_BUILTIN_MTP_ROWS = 8`-row chunks and
+therefore costs `8 × ceil(prompt_tokens / 8)` Q4_0 launches: 64, 88, 48, 320 and
+88 for the five prompts, the trailing partial chunk explaining the 6-column
+launches.  Everything after that catch-up is the harness's timed decode, and
+`q4-mmvq-trace-aggregate.py` derives the boundary as "the first post-prefill
+Q4_0 launch narrower than `max_rows + 1` columns", checks that the wider chunks
+form a leading block, and checks the resulting span against the harness's own
+`decode_ms`:
+
+| Prompt | Tokens | Catch-up launches | Catch-up | Decode Q4_0 launches | Decode Q4_0 | Decode span | `decode_ms` | Diff |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `ordinary` | 64 | 64 | 8.922 ms | 240 | 9.071514 ms | 191.192 ms | 191.4 ms | -0.208 ms |
+| `xhigh` | 86 | 88 | 11.990 ms | 208 | 8.090913 ms | 169.721 ms | 169.9 ms | -0.179 ms |
+| `medium` | 48 | 48 | 6.687 ms | 240 | 9.120801 ms | 201.501 ms | 201.7 ms | -0.199 ms |
+| `native-tool` | 318 | 320 | 44.801 ms | 192 | 7.603929 ms | 176.104 ms | 176.3 ms | -0.196 ms |
+| `multi-turn` | 88 | 88 | 12.295 ms | 216 | 8.260676 ms | 170.951 ms | 171.1 ms | -0.149 ms |
+
+The traced span counts from the first decode Q4_0 launch.  The harness's timer
+starts `0.149-0.208 ms` earlier, on its host-side `argmax` anchor, and the last
+captured kernel ends `0.005-0.006 ms` before the timer stops, so the traced
+window lies wholly inside the timed one.
+
+**Post-prefill coverage** (includes the draft-head catch-up and each prompt's
+whole recorded tail): `1189.972 ms` of span and `851.158 ms` of kernel time, of
+which the catch-up is `608` Q4_0 launches / `84.695 ms`.  Its groups are PTQ1_0
+`399.151 ms` (46.90 %), **Q4_0 MMVQ `126.843 ms` (14.90 %)** — catch-up plus
+decode — attention `100.952 ms` (11.86 %), GDN `78.375 ms` (9.21 %), FWHT/Q8
 `61.947 ms` (7.28 %), RMSNorm `53.967 ms` (6.34 %), other `23.939 ms` (2.81 %),
-sanitize `3.250 ms` (0.38 %) and Q8_1 producers `2.735 ms` (0.32 %), with no
-generic `matvec` launch.  Durations are CUPTI-measured kernel times under
-tracer overhead and are used for relative shares only, never as throughput.
+sanitize `3.250 ms` (0.38 %) and Q8_1 producers `2.735 ms` (0.32 %).
+
+**Timed decode** (the five windows above, `909.469 ms` of span and `750.234 ms`
+of kernel time): PTQ1_0 `397.478 ms` (52.98 %), attention `92.738 ms` (12.36 %),
+GDN `78.375 ms` (10.45 %), FWHT/Q8 `61.927 ms` (8.25 %), RMSNorm `52.339 ms`
+(6.98 %), **Q4_0 MMVQ `42.148 ms` (5.62 %)** over `1 096` launches, other
+`21.535 ms` (2.87 %), sanitize `2.086 ms` (0.28 %) and Q8_1 producers
+`1.608 ms` (0.21 %), with no generic `matvec` launch.  Window-start boundaries
+leave the Q8_1 producer that precedes each window's first Q4_0 launch outside
+that total and keep the PTQ1_0 vector products' own sanitizers inside the
+sanitize total.  Durations are
+CUPTI-measured kernel times under tracer overhead and are used for relative
+shares only, never as throughput.  These shares are a DS4-internal census, not a
+PrismML-relative measurement.
 
 Two earlier traces remain in the workspace as supplementary evidence and no
 longer support the dispatch conclusion: `q4-mmvq-trace-on.NNNN.csv` (three
@@ -2166,6 +2212,44 @@ contains no Q4_0 product launch of either kind and no generic `matvec`,
 consistent with the draft block never running when MTP is off, but it is
 perturbed by CUPTI overhead and is cited only as a directional check; the
 checkpoint's tensor placement explains the same fact independently.
+
+#### Measured Q4_0 product-time change
+
+The stage spec asks for the measured Q4_0 kernel-time change, so it is derived
+from the existing raw CSVs only — no GPU rerun.  `q4-mmvq-q4-compare.py`
+(read-only, deterministic) reads the Task 5 decode trace
+`.superpowers/sdd/2026-12-06-bonsai-25-decode-parity/task-5-trace-on.0001.csv`
+as the before side and this stage's `q4-mmvq-trace-prompt-ordinary.0001.csv`
+timed decode window as the after side, and writes
+`q4-mmvq-q4-compare.txt`.  The Task 5 workspace and its ledger were not
+modified.
+
+The two windows are like-for-like: 240 Q4_0 launches each, in nine launch
+clusters of sizes `[24, 32, 32, 32, 32, 24, 32, 24, 8]` (30 rounds of eight
+launches), with the same destination-column widths per round — the generic
+`matvec_rows<2u, 4u>` covers three or four rows in one kernel while MMVQ
+switches on the exact count, which is why the after census shows `3`.  The Task
+5 trace holds no 5-8 column launch, so it needs no catch-up exclusion.
+
+| Window | Launches | Total | Per launch |
+| --- | ---: | ---: | ---: |
+| before: generic `matvec<2u>` (192) + `matvec_rows<2u, 2u>` (24) + `matvec_rows<2u, 4u>` (24) | 240 | **33.558737 ms** | 139.828 us |
+| after: Q4_0 MMVQ `ncols_dst` 1 (192) + 2 (24) + 3 (24) | 240 | **9.071514 ms** | 37.798 us |
+
+That is a **24.487223 ms reduction (72.968 %)** of Q4_0 product time in the
+matched decode windows.  The new path adds two auxiliary kernels per launch,
+which the generic FP32-activation path did not run (the Task 5 trace contains
+none of either): the Q8_1 producer `quantize_q8_1<false>` at 240 launches /
+**0.352742 ms** and the output sanitizer `ds4_mmq_sanitize_f32_kernel` at 240
+launches / **0.384808 ms**, i.e. `0.737550 ms` of new cost reported separately
+and not netted into the product time (product plus auxiliary: `9.809064 ms`,
+`-70.770 %`).
+
+Caveats: both inputs are single CUPTI traces under tracer overhead, so this is a
+directional kernel-time comparison and never a throughput sample; it covers the
+`ordinary` prompt because that is the only prompt whose 30-round decode window
+matches a Task 5 decode window launch for launch; and the two traces come from
+different builds, so only the Q4_0 product lines are compared.
 
 #### Decode and prefill benchmark
 
@@ -2198,15 +2282,51 @@ the three-draft median gains 16.0 tok/s because the draft block's eight
 projections now run the Q8_1-activation MMVQ product instead of the generic
 FP32-activation `matvec_rows<2>`.
 
-#### Next leading relative kernel gap
+#### Remaining gap against PrismML
 
-In the five complete decode phases the PTQ1_0 product group plus its FWHT/Q8
-producer is **461.1 ms of the 851.2 ms of decode kernel time (54.2 %)** and the
-single largest consumer, 3.6 times the new Q4_0 MMVQ group (`126.8 ms`,
-14.9 %).  The remaining decode gap is therefore dominated by the transformed
-FWHT/Q8 and PTQ1_0 planar product path, not by Q4_0 work.  **FWHT/Q8 still
-justifies its separate approved approach**; this stage neither implements nor
-starts it.
+The only PrismML-relative measurement this wave can re-derive is end-to-end
+throughput.  Expressed per generated token, the medians and targets of the
+benchmark table are:
+
+| MTP | Median | ms/token | Target | ms/token | Gap |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| off | 73.006 tok/s | 13.698 | 100.39 tok/s | 9.961 | 3.736 ms/token (27.3 %) |
+| on, three drafts | 136.783 tok/s | 7.311 | 176.71 tok/s | 5.659 | 1.652 ms/token (22.6 %) |
+
+Against that gap the measured Q4_0 MMVQ group is small: `9.071514 ms` over the
+`ordinary` window's 24 generated tokens is `0.378 ms/token`, i.e. 4.74 % of the
+window's `7.975 ms/token` (the harness's own `191.4 ms` `decode_ms`), and the two
+auxiliary kernels add `0.031 ms/token`.  Removing the entire Q4_0 group and its
+auxiliary kernels would take the `ordinary` window from `191.4 ms` to
+`181.591 ms`, i.e. from 125.4 to `132.2 tok/s`, still **25.2 % short** of
+`176.71 tok/s`; the group can close at most **24.7 %** of the measured
+`1.652 ms/token` three-draft gap.  So the remaining PrismML gap is not a Q4_0
+deficit.
+
+The one kernel-level PrismML comparison available is the stage's measured basis
+(`docs/specs/2026-12-06-bonsai-25-q4-mmvq-design.md:15-42`): grouped CUPTI
+activity for the same `ordinary` three-draft prompt, DS4 against the pinned
+`PrismML-Eng/llama.cpp` reference.  Its Q4_0 product line was `33.559 ms`
+against PrismML's `6.760 ms`, a `26.799 ms` deficit; this stage measures
+`9.072 ms` for that line in the matched window, so **`2.311 ms` of the measured
+Q4_0 kernel-time gap remains, `91.4 %` of it closed**, plus `0.738 ms` of new
+auxiliary kernels reported separately.  The same basis measured the other groups
+before this stage as PTQ1_0 products `86.132 ms` vs `96.772 ms` (**DS4 already
+ahead**), FWHT/Q8 production `13.553 ms` vs `6.116 ms`, RMSNorm `11.426 ms` vs
+`7.903 ms` and attention/position `13.988 ms` vs `2.935 ms`, with totals
+`179.472 ms` vs `136.871 ms`.  Two consequences follow, and neither is a
+PrismML-relative claim about internal shares:
+
+- the largest DS4-internal group, the PTQ1_0 product at `52.98 %` of decode
+  kernel time, is the group that basis measures as *faster* than PrismML, which
+  is exactly why its internal share cannot stand in for a PrismML-relative gap;
+- with the Q4_0 line now `2.311 ms` behind instead of `26.799 ms`, the same
+  basis ranks attention/position and FWHT/Q8 production ahead of Q4_0 as
+  measured kernel-time deficits.
+
+**FWHT/Q8 therefore remains a credible — not proven-dominant — next candidate.**
+Proving it, or the attention/position line, needs a new measured stage against
+the pinned PrismML reference; this stage neither implements nor starts one.
 
 #### Artifacts and tracer limitation
 
@@ -2216,7 +2336,13 @@ Stage workspace `.superpowers/sdd/2026-12-06-bonsai-25-q4-mmvq/`:
 - `q4-mmvq-trace-prompt.sh` and the five complete
   `q4-mmvq-trace-prompt-{ordinary,xhigh,medium,native-tool,multi-turn}.{jsonl,log,timeline}`
   with one `.0001.csv` each; `q4-mmvq-trace-aggregate.py` /
-  `q4-mmvq-trace-complete-summary.txt` are the dispatch evidence of record.
+  `q4-mmvq-trace-complete-summary.txt` are the dispatch evidence of record
+  (`q4-mmvq-trace-complete-summary-superseded.txt` keeps the earlier text that
+  still labelled the post-prefill window as decode).
+- `q4-mmvq-q4-compare.py` / `q4-mmvq-q4-compare.txt` — the read-only
+  before/after Q4_0 product-time comparison against the Task 5 baseline trace
+  `.superpowers/sdd/2026-12-06-bonsai-25-decode-parity/task-5-trace-on.0001.csv`
+  (read-only; that workspace and its ledger were not modified).
 - `q4-mmvq-trace-run.sh`, `q4-mmvq-trace-{on,off}.{jsonl,log,timeline}`,
   `q4-mmvq-trace-{on,off}.NNNN.csv` and `q4-mmvq-trace-parse.py` /
   `q4-mmvq-trace-summary.txt` — supplementary partial-timeline traces.
@@ -2257,8 +2383,14 @@ supplementary and debug evidence.  Traces are not used as throughput samples.
 #### Stop decision
 
 The Q4_0 MMVQ stage is complete and the live dispatch, parity and throughput
-evidence above is the source of record.  Both PrismML decode targets remain
-unmet and the leading residual group is the transformed FWHT/Q8 plus PTQ1_0
-product path, so the next candidate is a separately designed FWHT/Q8 stage; it
-is not started here, and no additional kernel work, stack merge or broad
-reconstruction follows from this section without an author decision.
+evidence above is the source of record.  The measured Q4_0 product time fell
+`24.487 ms` (`72.97 %`) in the matched decode windows, and the Q4_0 line of the
+stage's measured PrismML basis is now `2.311 ms` behind instead of `26.799 ms`,
+so the Q4_0 work has landed.  Both PrismML decode targets nevertheless remain
+unmet and the remaining end-to-end gap is `1.652 ms/token` with three drafts;
+the measured Q4_0 group can close at most `24.7 %` of that gap, and the same
+basis ranks attention/position and FWHT/Q8 production ahead of Q4_0 as
+kernel-time deficits.  A separately designed FWHT/Q8 stage therefore remains the
+credible next candidate for an author decision; it is not started here, and no
+additional kernel work, stack merge or broad reconstruction follows from this
+section without that decision.
