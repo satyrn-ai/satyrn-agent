@@ -1,7 +1,7 @@
 From 786752cbe5cbf06d748c2ce7d450a247f7f27386 Mon Sep 17 00:00:00 2001
 From: Koudai Aono <koxudaxi@gmail.com>
 Date: Wed, 7 Oct 2026 06:49:14 +0900
-Subject: [PATCH 06/39] qwen35: the DFlash drafter
+Subject: [PATCH 06/40] qwen35: the DFlash drafter
 
 Loads a DFlash2 drafter, captures the target's features, keeps the drafter's K/V rings, runs its block graph and lattice walk, and saves its ring in the payload.
 
