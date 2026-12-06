@@ -2063,7 +2063,7 @@ unexpected serial fallback occurred in any run.
 | --- | --- | --- | --- | --- |
 | `q4-mmvq-smoke-off` | default | off | 5/5, 0 mismatches | 48 captures, 5424 replays |
 | `q4-mmvq-smoke-on` | default | 3 drafts | 5/5, 0 mismatches | 0 captures, 0 replays |
-| `q4-mmvq-smoke-on-nographs` | `DS4_CUDA_DECODE_GRAPHS=0` | 3 drafts | 5/5, 0 mismatches | disabled notice only |
+| `q4-mmvq-smoke-on-nographs` | `DS4_CUDA_DECODE_GRAPHS=0` | 3 drafts | 5/5, 0 mismatches | 0 captures, 0 replays; only the backend diagnostics line |
 
 Every prompt's selected and generated token ids are identical across the three
 smoke runs, so graphs-on and graphs-off three-draft decode agree exactly; the
