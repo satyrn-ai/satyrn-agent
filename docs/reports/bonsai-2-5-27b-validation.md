@@ -1969,3 +1969,231 @@ threshold.  The scratch instrumentation and trace artifacts are not committed.
   host/idle time is still 20.4 ms above the 12 ms threshold.  Task 5 completes
   the qualified graph stage and stops for an author decision rather than
   claiming the performance goal or adding another stage.
+
+### Bonsai Q4_0 MMVQ stage: production dispatch, live parity, three-draft throughput
+
+Status: **DONE_WITH_CONCERNS.**  The Bonsai Q4_0 projections now dispatch to the
+vendored Q4_0/Q8_1 MMVQ dense-vector product through the real
+`qwen4_graph_gemv` path, a live CUPTI trace shows those launches and no generic
+`qwen4_cuda::matvec`/`matvec_rows` work at all, and all live parity checks are
+exact.  The three-draft decode median rises **13.2 %** to `136.783 tok/s`, but
+**both PrismML targets remain unmet** (`100.39` and `176.71 tok/s`), the MTP-off
+median is unchanged within noise, and the tracer needed externally scheduled
+windows because the checked-in harness carries no profiling marker.  This stage
+is an evidence result for an author decision; no FWHT work was started.
+
+Native head `937907042af9643ef64a3906c333750009d24779`
+(`perf(ds4): route Bonsai Q4_0 through MMVQ`), exported as downstream
+`fcc212c83141ad791fafc6918aabae7c6d460e5d`
+(`perf(ds4): export Bonsai Q4_0 MMVQ products`), which regenerates the series as
+45 patches and adds
+`patches/qwen35/0045-perf-ds4-route-Bonsai-Q4_0-through-MMVQ.patch`.  The
+validation base for this stage is downstream
+`ff9556b11878cf4814d7c6eb0a3261bfe90fde12`.  The native commit carries
+`Upstream: not offered, fork only`, `Native-change:`, `Retire-when:` and
+`Carried-commits: none (authored here)`.
+
+#### Implemented surface
+
+`ds4_mmq_q4_0_dense_vec` instantiates the existing
+`ds4_mmq_dense_vec_impl` for `GGML_TYPE_Q4_0` beside its Q8_0 and PTQ1_0
+neighbours, so it reuses the module's Q8_1 producer, scratch, `mul_mat_vec_q`
+dispatch, output clear and finite-output sanitizer unchanged.
+`ds4_gpu_bonsai25_q4_0_mm_supported(n_tokens, in_dim)` launches nothing and
+reports `1 <= n_tokens <= 8`, `0 < in_dim <= INT_MAX`, `in_dim % 256 == 0` and
+the pre-existing `DS4_CUDA_MMQ` switch.  `ds4_gpu_bonsai25_q4_0_mm_tensor`
+validates every pointer, view size, Q4_0 row size and the complete weight range
+in `uint64_t`, then resolves the rows through the model map and calls the product
+once on the decode stream; a refused or failed attempt returns `0` and is never
+retried over the same output.  `qwen4_graph_gemv` selects the entry only for a
+Bonsai graph, a `DS4_TENSOR_Q4_0` weight with no folded transform and a shape the
+support query accepts, and returns `false` with one narrow diagnostic instead of
+falling back.  Prefill, `T > 8`, `K % 256 != 0`, other weight types, other model
+families, `DS4_CUDA_MMQ=0`, graph keys and verify modes keep their previous path.
+
+#### Independent numerical, fallback, mutation, guard and memory gates
+
+`tests/test_bonsai25_cuda.c` pins the new entry against a host oracle that packs
+Q4_0 rows and applies the Q8_1 group contract itself (`amax/127` codes, an fp16
+stored scale, and the stored `half2`'s exact float group sum that the vector dot
+subtracts eight times), over `K ∈ {5120, 10240}`, `M ∈ {5, 67}` and
+`T ∈ {1, 2, 3, 4, 5, 8}`.  It covers an all-zero group, signed values, exact
+half-way rounding inputs, 16 guard floats on each side of every output, a
+repeated call after a changed Q8_1 code (affected rows must move, the untouched
+token's rows stay bit-identical), `DS4_CUDA_MMQ=0` withdrawing the query and
+refusing before a launch, the generic FP32 product at its established bounds,
+and refusal without a write for `T=0`, `T=9`, `K=0`, `M=0`, the unaligned width
+`K=96`, a one-byte-short weight map, one-float-short views and null
+pointers/map.  The oracle models the unchanged MMVQ arithmetic
+(`d_w * (d_a * raw_dot - 8 * sum_x)`) rather than the simplified
+`d_w * d_a * Σ(q-8) · q8` form, because the activation quantization residual on
+the `-8` offset is 0.8 % at `K=5120/M=5/T=1`; the stage's binding behavioral
+gate is the live pinned-reference parity below.
+
+Re-run on the same native head for this stage:
+
+```bash
+tools/ds4-cuda.sh make -C .ds4/tree CUDA_ARCH=sm_86 tests/test_bonsai25_cuda   # 0
+.ds4/tree/tests/test_bonsai25_cuda                                            # 0, all Bonsai 2.5 CUDA tests pass
+tools/ds4-cuda.sh compute-sanitizer --tool memcheck \
+  .ds4/tree/tests/test_bonsai25_cuda                                          # 0, ERROR SUMMARY: 0 errors
+```
+
+The RED/GREEN pair, the related Bonsai and Qwen3.5 native suites, `ds4-check`
+and the full static gate were recorded on the same native head in the stage
+workspace: `q4-mmvq-red.log` (undefined references to the two new entries),
+`q4-mmvq-green.log`, `native-suites-postcommit.log`, `ds4-check.log`,
+`static-gate.log`.  This stage's re-runs are `q4-mmvq-rebuild-tests.log`,
+`q4-mmvq-memcheck-task2.log` and `static-gate-task2.log` (23 hooks passed).
+
+#### Live parity and dispatch
+
+The pinned artifact is `/tmp/bonsai25-decode-parity-PTQ1_0.gguf`, size
+`6232818944` bytes, SHA-256
+`e0fc5f3d47b9c926d52677d303b19df356a2376614b3e1cb9973865fc04ca431`, on
+`NVIDIA GeForce RTX 3090`, `sm_86`, context 4096, three drafts, `p_min = 0`.
+Seventeen live executions (three smoke, one traced per mode, twelve benchmark)
+each exited 0 and reported **5/5 prompts passed, 0 token mismatches, no
+truncation**, worst delta `0.079053` absolute and `0.057912` relative, and the
+unchanged counters `104 drafts_offered / 37 verify_calls / 141 verify_rows /
+4 max_rows / 0 serial_calls` in every MTP-on run (all zero with MTP off).  No
+unexpected serial fallback occurred in any run.
+
+| Run | Graphs | MTP | Result | Graph log |
+| --- | --- | --- | --- | --- |
+| `q4-mmvq-smoke-off` | default | off | 5/5, 0 mismatches | 48 captures, 5424 replays |
+| `q4-mmvq-smoke-on` | default | 3 drafts | 5/5, 0 mismatches | 0 captures, 0 replays |
+| `q4-mmvq-smoke-on-nographs` | `DS4_CUDA_DECODE_GRAPHS=0` | 3 drafts | 5/5, 0 mismatches | disabled notice only |
+
+Every prompt's selected and generated token ids are identical across the three
+smoke runs, so graphs-on and graphs-off three-draft decode agree exactly; the
+three-draft arm captures no eligible island (the verify/no-write-back path is
+excluded), which is why its two arms agree on every counter as well.
+
+#### CUPTI kernel groups
+
+The three-draft `ordinary` trace is `q4-mmvq-trace-on.NNNN.csv` (three
+segments, **72 490** kernel records).  Kernel names are mangled in the CSV and
+were demangled with `c++filt`; launch counts and durations are the captured
+totals.
+
+| Group | Launches | Total |
+| --- | ---: | ---: |
+| `ds4_ptq1_pt_kernel` + `mul_mat_q<(ggml_type)143>` + fixups | 17 572 | 679.655 ms |
+| GDN/conv (`gdn_prep`, `gdn_scan`, `gdn_out`, `conv`, `conv_verify`, `gdn_hist_commit`, `gdn_alpha_beta`) | 12 504 | 164.165 ms |
+| **Q4_0 MMVQ `mul_mat_vec_q<(ggml_type)2, …>`** | **1 616** | **124.019 ms** |
+| other (`transform_block` 2241, `add_kernel` 5462, `swiglu` 2731, `mtp_stage_rows` 202, cuBLAS 960, `indexer_top1` 96, `attn_merge` 16) | 11 708 | 109.886 ms |
+| attention (`attention<256>`, `attn_prep`, `attention_group`) | 1 668 | 98.340 ms |
+| RMSNorm | 5 597 | 58.675 ms |
+| FWHT/Q8 producer `fwht_q8_kernel` | 13 942 | 57.547 ms |
+| output clear/sanitize (`fill_f32` 651, `ds4_mmq_sanitize_f32_kernel` 3616) | 4 267 | 18.166 ms |
+| Q8_1 producers (`quantize_q8_1<false>` 1616, `quantize_mmq_q8_1` 2000) | 3 616 | 13.719 ms |
+| **generic `qwen4_cuda::matvec` / `matvec_rows`** | **0** | **0 ms** |
+
+`mul_mat_vec_q<(ggml_type)2, …>` is the Q4_0 instantiation the new
+`ds4_mmq_q4_0_dense_vec` dispatches.  Its second template argument is the
+existing switch's destination-column case, which rounds the row count up to a
+supported case, so the captured launches split into `ncols_dst` 1 (792), 2 (72),
+3 (144), 6 (16) and 8 (592) — exactly `8 × 202`, the checkpoint's eight Q4_0
+products times 202 dispatches.  The one Q8_1 producer launch per Q4_0 MMVQ
+launch (`quantize_q8_1<false>` = 1616) and one output-sanitizer launch per
+vector or MMQ product launch (`3616 = 1616 + 2000`) confirm the whole chain, and
+no generic `matvec` or `matvec_rows` launch exists in the window, so the
+previous `matvec<2>`/`matvec_rows<2>` path no longer serves any supported
+Bonsai product.
+
+The checkpoint explains where those products live: it declares
+`qwen35.block_count = 65` with `qwen35.nextn_predict_layers = 1`, and its only
+Q4_0 tensors are the eight in `blk.64` (`attn_q`, `attn_k`, `attn_v`,
+`attn_output`, `ffn_gate`, `ffn_up`, `ffn_down`, `nextn.eh_proj`); the other 402
+quantized tensors are PTQ1_0 and 456 are F32 (`q4-mmvq-gguf-types.txt`).  The
+Q4_0 MMVQ work therefore exists only in the MTP draft block, which is why the
+MTP-off median cannot move and why the MTP-on median does.
+
+A supplementary MTP-off trace (`q4-mmvq-trace-off.NNNN.csv`, four segments,
+84 103 records) contains no Q4_0 product launch of either kind and no generic
+`matvec`, consistent with the draft block never running when MTP is off; it is
+reported as directional only (see the tracer limitation below).
+
+#### Decode and prefill benchmark
+
+One warmup plus five measured executions per mode
+(`q4-mmvq-bench-<mode>-<pass>.jsonl`, pass 0 excluded), graphs at their default,
+three drafts when enabled, rates computed as total generated tokens over total
+decode time and total prompt tokens over total prefill time per execution.
+
+| MTP | Decode tok/s, median (range) | Prefill tok/s, median | Task 5 median | Delta |
+| --- | ---: | ---: | ---: | --- |
+| off | **73.006** (72.824-73.282) | 856.37 | 73.390 | -0.384 (-0.5 %) |
+| on, three drafts | **136.783** (136.178-137.331) | 719.99 | 120.797 | +15.986 (+13.2 %) |
+
+Raw measured decode rates: off `72.984, 73.282, 73.006, 72.824, 73.135`; three
+drafts `136.908, 136.364, 137.331, 136.178, 136.783`.  Warmups reported
+`72.895` and `135.900 tok/s`.  Per-prompt counters repeat exactly in all twelve
+executions (`ordinary 23/8/31/4/0`, `xhigh 20/7/27/4/0`,
+`medium 23/9/32/4/0`, `native-tool 18/6/24/4/0`, `multi-turn 20/7/27/4/0` as
+`drafts_offered/verify_calls/verify_rows/max_rows/serial_calls`), every prompt
+passes, no run truncates and no run falls back to serial decode.
+
+| MTP | Median | PrismML target | Gap | Gap to target |
+| --- | ---: | ---: | ---: | ---: |
+| off | 73.006 | 100.39 | 27.384 tok/s | 27.3 % |
+| on, three drafts | 136.783 | 176.71 | 39.927 tok/s | 22.6 % |
+
+**Both PrismML targets remain unmet.**  The MTP-off median is unchanged within
+run-to-run spread (-0.5 %), as expected from the checkpoint's Q4_0 placement;
+the three-draft median gains 16.0 tok/s because the draft block's eight
+projections now run the Q8_1-activation MMVQ product instead of the generic
+FP32-activation `matvec_rows<2>`.
+
+#### Next leading relative kernel gap
+
+In the traced three-draft loop the PTQ1_0 product group plus its FWHT/Q8
+producer is **737.2 ms of the 1761.1 ms captured span (41.9 %)** and the single
+largest consumer, an order of magnitude above the new Q4_0 MMVQ group
+(124.0 ms).  The remaining decode gap is therefore dominated by the transformed
+FWHT/Q8 and PTQ1_0 planar product path, not by Q4_0 work.  **FWHT/Q8 still
+justifies its separate approved approach**; this stage neither implements nor
+starts it.
+
+#### Artifacts and tracer limitation
+
+Stage workspace `.superpowers/sdd/2026-12-06-bonsai-25-q4-mmvq/`:
+
+- `q4-mmvq-smoke-{off,on,on-nographs}.{jsonl,log}` — live smoke runs.
+- `q4-mmvq-trace-run.sh` — externally scheduled CUPTI windows; `MODE=off|on`.
+- `q4-mmvq-trace-{on,off}.{jsonl,log,timeline}`, `q4-mmvq-trace-{on,off}.NNNN.csv`
+  and `q4-mmvq-trace-parse.py` / `q4-mmvq-trace-summary.txt`.
+- `q4-mmvq-bench.sh`, `q4-mmvq-bench-{off,on}-{0..5}.{jsonl,log}`,
+  `q4-mmvq-bench-driver.log`, `q4-mmvq-bench-aggregate.py`,
+  `q4-mmvq-bench-summary.txt`.
+- `q4-mmvq-jsonl-check.txt` (all 17 live JSONL runs), `q4-mmvq-gguf-types.py`
+  / `.txt`, `q4-mmvq-rebuild-tests.log`, `q4-mmvq-memcheck-task2.log`,
+  `cupti_trace2.so` (read-only tracer).
+
+The tracer limitation is real and is reported apart from the CSV and parity
+results.  `cupti_trace2.so` arms on the appearance of `CUPTI_TRACE_CONTROL` and
+dumps a numbered CSV when the file disappears; a session that is still armed at
+process exit dumps nothing, and one dump covering the whole five-prompt loop
+(~72 k records) crashes inside the tracer's own dump (`SIGSEGV`, empty CSV) —
+the known shutdown problem.  The checked-in live harness carries no profiling
+marker (the marker is an uncommitted stash in the native worktree and is not
+applied), so the windows were scheduled from outside against the harness's
+`ds4: memory detail` startup line.  The accepted trace therefore consists of
+three consecutive sessions covering `anchor + 42 ms` to `anchor + 2086 ms` of a
+`1744 ms` loop with two unobserved gaps of `35.3 ms` and `37.0 ms` (**4.1 %** of
+the captured span), and the per-group counts are counts of captured launches.
+The MTP-off trace is additionally perturbed: CUPTI's per-launch and per-dump
+overhead stretches its decode from 1.65 s to 6.37 s, so its four sessions cover
+only 2.77 s of a 7.08 s loop with 10.8 % in gaps; it is cited only for the
+absence of Q4_0 product launches, which the checkpoint's tensor placement
+explains independently.  Traces are not used as throughput samples.
+
+#### Stop decision
+
+The Q4_0 MMVQ stage is complete and the live dispatch, parity and throughput
+evidence above is the source of record.  Both PrismML decode targets remain
+unmet and the leading residual group is the transformed FWHT/Q8 plus PTQ1_0
+product path, so the next candidate is a separately designed FWHT/Q8 stage; it
+is not started here, and no additional kernel work, stack merge or broad
+reconstruction follows from this section without an author decision.
