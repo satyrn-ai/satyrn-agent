@@ -182,9 +182,10 @@ common series must apply on its own to the pinned upstream tree. Model
 directories apply in directory-name order, and each model series starts at the
 previous model's tip; it need not apply directly to the pin or to common.
 Numbered `format-patch` filenames define order within each directory, and
-numbering restarts in each directory. The `[PATCH n/m]` text in subjects is not
-authoritative. No series file is needed because directory order and filename
-order are deterministic and patches are never interleaved.
+numbering restarts in each directory. Exported subjects use `[PATCH n]` without
+a total. Their mbox `From` separators omit local commit IDs. No series file is
+needed because directory order and filename order are deterministic and patches
+are never interleaved.
 
 The chosen alternative is a real reusable base, not an ownership-only split of
 an interleaved series. An interleaved split would need a manifest and could

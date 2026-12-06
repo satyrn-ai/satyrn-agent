@@ -109,6 +109,18 @@ _export_patches_dirty() {
     return 1
 }
 
+# Normalize generated mail headers without tying patch bytes to the series
+# total or to local commit IDs. Keep the mbox separator and patch number.
+_export_normalize_patch() {
+    local patch="$1" normalized="$1.normalized"
+    sed -e '1s/^From [0-9a-f]\{40\} /From /' \
+        -e '1,/^$/s/^Subject: \[PATCH \([0-9][0-9]*\)\/[0-9][0-9]*\]/Subject: [PATCH \1]/' \
+        "$patch" > "$normalized" ||
+        ds4_die "failed to normalize exported patch $patch"
+    mv "$normalized" "$patch" ||
+        ds4_die "failed to replace exported patch $patch"
+}
+
 main() {
     local force=0 positional=()
     while [[ $# -gt 0 ]]; do
@@ -201,9 +213,15 @@ main() {
     check="$work/check"
     mkdir -p "$candidate" || ds4_die "cannot create candidate directory"
 
-    git -C "$DS4_TREE_DIR" format-patch --quiet --start-number 1 --no-signature \
-        "$base..$head" --output-directory "$candidate" ||
+    git -C "$DS4_TREE_DIR" format-patch --quiet --numbered --start-number 1 \
+        --no-signature "$base..$head" --output-directory "$candidate" ||
         ds4_die "failed to generate export candidate"
+
+    local patch_file
+    ds4_patch_files "$candidate"
+    for patch_file in "${DS4_PATCH_FILES[@]}"; do
+        _export_normalize_patch "$patch_file"
+    done
 
     ds4_clone_at_pin "$check"
 
