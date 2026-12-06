@@ -15,7 +15,8 @@ also removes local commit IDs from the exported files.
 
 - Keep the existing numbered filenames, such as `0001-topic.patch`.
 - Change each subject prefix from `[PATCH N/M]` to `[PATCH N]`.
-- Replace each `From <commit-id>` header with 40 zeroes.
+- Remove the commit ID from each mbox `From` separator. Keep the separator
+  and its fixed date.
 - Leave earlier patch files byte-identical when a new commit extends the series.
 - Preserve the existing export transaction and `git am` round-trip check.
 
@@ -43,11 +44,14 @@ also removes local commit IDs from the exported files.
 `git format-patch --no-numbered` removes the complete sequence number and
 produces `[PATCH]`. This does not meet the requested `[PATCH N]` format.
 
-### Normalize generated headers and zero commit IDs
+### Normalize generated headers and omit commit IDs
 
-Generate candidates with `--zero-commit`. Then remove only `/M` from the first
-`Subject: [PATCH N/M]` line in each candidate. This keeps the requested patch
-number and removes local commit IDs. This is the selected approach.
+Generate candidates with Git's standard headers. Then remove the commit ID
+from the first mbox `From` line and remove only `/M` from the first
+`Subject: [PATCH N/M]` line in each candidate. The resulting separator is
+`From Mon Sep 17 00:00:00 2001`. This keeps the requested patch number, omits
+local commit IDs, and preserves the conventional message boundary. This is the
+selected approach.
 
 ### Preserve old patch files and generate only the tail
 
@@ -63,7 +67,7 @@ documentation to describe the new default format.
 Add a regression test that exports a series, appends a commit, and exports it
 again. The test must prove these behaviors:
 
-1. Every source ID contains 40 zeroes.
+1. Every mbox `From` line omits the source ID and retains the fixed date.
 2. Every subject uses `[PATCH N]` without a total.
 3. The earlier patch files remain byte-identical after the second export.
 4. The new patch uses the next filename and subject number.
