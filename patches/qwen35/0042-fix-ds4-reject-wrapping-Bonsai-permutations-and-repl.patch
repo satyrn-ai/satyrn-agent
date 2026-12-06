@@ -1,0 +1,278 @@
+From 28dbcc2832b02517b193be857e0edbdb52e0c207 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Roch=C3=A9=20Compaan?= <roche@upfrontsoftware.co.za>
+Date: Sun, 6 Dec 2026 14:06:05 +0200
+Subject: [PATCH 42/42] fix(ds4): reject wrapping Bonsai permutations and
+ replay fresh activations
+
+The Bonsai value-head permutation was validated by multiplying its three
+uint32_t factors into a uint64.  Three factors reach 2^96, so the product can
+wrap modulo 2^64 and equal the row width while the position index it implies
+runs far past the row: 4 * 1073872904 * 4294443040 is 2^64 + 1024, and
+position 4 then reads source 524320 of a 1024-value row.  The shared
+validator in bonsai25_fwht.cuh now divides stage by stage, so every
+intermediate is bounded by the width, and the public fused entry, the public
+standalone transform entry and the low-level fused launcher all call it.  The
+double reference hardens its own size_t product the same way.  The suite
+asserts the exact wrapping triple is refused through the fused tensor entry,
+the standalone transform entry and the fused Q8 producer, and it checks the
+predicate directly before any malformed launch could run.
+
+The fused graph-count test captured with one activation and replayed with
+only the output changed, which proved repeatability but not that the captured
+stage reads fresh input through a long-lived graph.  It now uploads a
+different activation after instantiation, takes the eager result for that
+input, and requires the replay to equal it, so a stale activation pointer or
+a pool buffer that is not reused would fail.
+
+Valid permutations and the emitted arithmetic are unchanged, so the
+five-prompt parity and measured throughput still apply.
+
+Upstream: not offered, fork only
+Native-change: the Bonsai permutation validator divides its three factors instead of multiplying them, and the fused graph test replays a freshly uploaded activation
+Retire-when: upstream mmq grows a fused normalized-Hadamard-plus-Q8 activation producer, or the Bonsai transform is expressed as a graph linear layer
+Carried-commits: none (authored here)
+---
+ cuda/mmq/bonsai25_fwht.cuh    | 16 ++++++++++++
+ cuda/mmq/ds4_bonsai25_fwht.cu |  5 +---
+ ds4_bonsai25_cuda.cuh         |  6 ++---
+ tests/bonsai25_test.c         | 14 ++++++++++-
+ tests/test_bonsai25_cuda.c    | 25 ++++++++++++++++++-
+ tests/test_cuda_q8_0_gemv.cu  | 47 ++++++++++++++++++++++++++++++-----
+ 6 files changed, 97 insertions(+), 16 deletions(-)
+
+diff --git a/cuda/mmq/bonsai25_fwht.cuh b/cuda/mmq/bonsai25_fwht.cuh
+index 37d0de87..20c905d4 100644
+--- a/cuda/mmq/bonsai25_fwht.cuh
++++ b/cuda/mmq/bonsai25_fwht.cuh
+@@ -48,6 +48,22 @@ __device__ __forceinline__ unsigned source_index(unsigned o,
+     return d + hd * (rp * nk + kn);
+ }
+ 
++/* A permutation triple covers the transform width exactly when hd * nk * rep ==
++ * width; the kernels and the double reference assume it.  Divide stage by
++ * stage instead of multiplying: three uint32_t factors reach 2^96, and a
++ * product wrapped modulo 2^64 can equal the width while the position index the
++ * triple implies runs far past the row.  Every intermediate here is bounded by
++ * the width, so no step can overflow.  One shared check keeps the public
++ * wrappers and the low-level launcher on the same predicate. */
++__host__ __device__ __forceinline__ bool permutation_covers(unsigned hd,
++        unsigned nk, unsigned rep, uint64_t width) {
++    if (!hd || !nk || !rep) return false;
++    if (width % hd) return false;
++    const uint64_t rest = width / hd;
++    if (rest % nk) return false;
++    return rest / nk == rep;
++}
++
+ /* One Sylvester stage set over shared memory.  A stage adds and subtracts
+  * adjacent halves of a block, the forward direction walks the stages from the
+  * narrowest block to the widest and the inverse walks them back, which is the
+diff --git a/cuda/mmq/ds4_bonsai25_fwht.cu b/cuda/mmq/ds4_bonsai25_fwht.cu
+index 1ce5bd49..0989cdc3 100644
+--- a/cuda/mmq/ds4_bonsai25_fwht.cu
++++ b/cuda/mmq/ds4_bonsai25_fwht.cu
+@@ -44,10 +44,7 @@ bool fwht_geometry(int N, int K, uint32_t block) {
+ 
+ bool fwht_mapped(int N, int K, uint32_t block, uint32_t hd, uint32_t nk, uint32_t rep) {
+     if (!fwht_geometry(N, K, block)) return false;
+-    if (hd || nk || rep) {
+-        if (!hd || !nk || !rep) return false;
+-        if ((uint64_t) hd * nk * rep != (uint64_t) K) return false;
+-    }
++    if ((hd || nk || rep) && !permutation_covers(hd, nk, rep, (uint64_t) K)) return false;
+     return true;
+ }
+ 
+diff --git a/ds4_bonsai25_cuda.cuh b/ds4_bonsai25_cuda.cuh
+index 0ff15ca4..a20f6361 100644
+--- a/ds4_bonsai25_cuda.cuh
++++ b/ds4_bonsai25_cuda.cuh
+@@ -294,8 +294,7 @@ extern "C" int ds4_gpu_bonsai25_transform_rows_tensor(ds4_gpu_tensor *out, const
+     if ((uint64_t)sign_offset + width < width) return 0;
+     if (!tensor_ok(signs, ((uint64_t)sign_offset + width) * sizeof(float))) return 0;
+     if (perm_hd || perm_nk || perm_rep) {
+-        if (!perm_hd || !perm_nk || !perm_rep) return 0;
+-        if ((uint64_t)perm_hd * perm_nk * perm_rep != width) return 0;
++        if (!ds4_bonsai25_fwht::permutation_covers(perm_hd, perm_nk, perm_rep, width)) return 0;
+         /* the permutation reads across the whole row, so it cannot run in place */
+         if (out->ptr == x->ptr) return 0;
+     }
+@@ -438,8 +437,7 @@ extern "C" int ds4_gpu_bonsai25_ptq1_0_fwht_mm_tensor(ds4_gpu_tensor *out, const
+     if ((uint64_t)sign_offset + K > UINT32_MAX) return 0;
+     if (!tensor_ok(signs, ((uint64_t)sign_offset + K) * sizeof(float))) return 0;
+     if (perm_hd || perm_nk || perm_rep) {
+-        if (!perm_hd || !perm_nk || !perm_rep) return 0;
+-        if ((uint64_t)perm_hd * perm_nk * perm_rep != K) return 0;
++        if (!ds4_bonsai25_fwht::permutation_covers(perm_hd, perm_nk, perm_rep, K)) return 0;
+     }
+     /* The fused grid and the product's planar tile must both fit before the
+      * resolver can register pages or mutate the model range cache. */
+diff --git a/tests/bonsai25_test.c b/tests/bonsai25_test.c
+index f457560c..9d74d2cf 100644
+--- a/tests/bonsai25_test.c
++++ b/tests/bonsai25_test.c
+@@ -270,6 +270,18 @@ bool bonsai25_ptq1_0_q8_product_ref(const uint8_t *packed, const float *x, doubl
+     return ptq1_0_q8_product_ref(packed, x, y, rows, k);
+ }
+ 
++/* The permutation triple must cover the row width exactly.  Divide stage by
++ * stage instead of multiplying: three size_t factors can exceed 64 bits, and a
++ * wrapped product must not pass this validation while the index it implies
++ * runs past the row. */
++static bool permutation_covers_ref(size_t hd, size_t nk, size_t rep, size_t width) {
++    if (!hd || !nk || !rep) return false;
++    if (width % hd) return false;
++    const size_t rest = width / hd;
++    if (rest % nk) return false;
++    return rest / nk == rep;
++}
++
+ /* The fused stage: transform, planar Q8_1 encode, product.  The transform is
+  * the double reference above, so a butterfly or sign-order mistake cannot
+  * agree with itself; the encode keeps the codes as integers and their
+@@ -282,7 +294,7 @@ bool bonsai25_ptq1_0_fused_q8_product_ref(const uint8_t *packed, const float *x,
+     if (!packed || !x || !signs || !y || rows == 0 || k == 0 || block == 0) return false;
+     if (k % block != 0 || block < 2u || (block & (block - 1u)) != 0) return false;
+     if ((perm_hd || perm_nk || perm_rep) &&
+-        (!perm_hd || !perm_nk || !perm_rep || perm_hd * perm_nk * perm_rep != k)) return false;
++        !permutation_covers_ref(perm_hd, perm_nk, perm_rep, k)) return false;
+     if (k % 32u != 0 || k > SIZE_MAX / sizeof(double)) return false;
+     double *row = malloc(k * sizeof(double));
+     double *codes = malloc(k * sizeof(double));
+diff --git a/tests/test_bonsai25_cuda.c b/tests/test_bonsai25_cuda.c
+index 3e04cb79..c0051a88 100644
+--- a/tests/test_bonsai25_cuda.c
++++ b/tests/test_bonsai25_cuda.c
+@@ -2480,7 +2480,10 @@ static void check_ptq1_0_fwht_refusals(void) {
+     ds4_gpu_tensor *go_base = NULL;
+     ds4_gpu_tensor *go = gdn_ab_guarded(out_bytes, &go_base);
+     ds4_gpu_tensor *small = ds4_gpu_tensor_alloc(2);
+-    q35_require(gx && gs && gs_short && gx_short && go && small, "fused refusal buffers");
++    ds4_gpu_tensor *gwide = ds4_gpu_tensor_alloc((uint64_t)tokens * cols * sizeof(float));
++    ds4_gpu_tensor *gplanar = ds4_gpu_tensor_alloc((uint64_t)tokens * planar_row_bytes(cols));
++    q35_require(gx && gs && gs_short && gx_short && go && small && gwide && gplanar,
++                "fused refusal buffers");
+     q35_require(ds4_gpu_bonsai25_ptq1_0_fwht_mm_tensor(go, gx, gs, PLANAR_SIGN_PAD,
+                                                        arena.base, arena.size, off, tokens, cols,
+                                                        out_rows, BONSAI_BLOCK, 0, 0, 0),
+@@ -2556,10 +2559,30 @@ static void check_ptq1_0_fwht_refusals(void) {
+                                                        arena.base, arena.size, off, tokens, cols,
+                                                        out_rows, BONSAI_BLOCK, 32, 16, 3),
+                  "a fused permutation that does not cover the row is refused");
++    /* Three uint32_t factors can exceed 64 bits: 4 * 1073872904 * 4294443040
++     * wraps to 2^64 + 1024, so a product check accepts the triple while the
++     * position it implies (o = 4 reads 524320) leaves a 1024-value row.  The
++     * shared validator divides instead, and every public entry that applies the
++     * permutation refuses the encoded triple before a launch. */
++    FWHT_REFUSED(ds4_gpu_bonsai25_ptq1_0_fwht_mm_tensor(go, gx, gs, PLANAR_SIGN_PAD,
++                                                       arena.base, arena.size, off, tokens, cols,
++                                                       out_rows, BONSAI_BLOCK, 4,
++                                                       1073872904, 4294443040),
++                 "a fused permutation whose product wraps 64 bits is refused");
++    FWHT_REFUSED(ds4_gpu_bonsai25_transform_rows_tensor(gwide, gx, gs, PLANAR_SIGN_PAD, tokens,
++                                                       cols, BONSAI_BLOCK, 4,
++                                                       1073872904, 4294443040, 0),
++                 "a standalone permutation whose product wraps 64 bits is refused");
++    FWHT_REFUSED(ds4_gpu_bonsai25_test_fwht_q8_tensor(gplanar, gx, gs, PLANAR_SIGN_PAD, tokens,
++                                                      cols, BONSAI_BLOCK, 4,
++                                                      1073872904, 4294443040),
++                 "the fused Q8 producer refuses a permutation whose product wraps 64 bits");
+ #undef FWHT_REFUSED
+     gdn_ab_check_guards("fused refusal guards", go_base,
+                         GDN_AB_GUARD + out_bytes + GDN_AB_GUARD, GDN_AB_GUARD, out_bytes);
+ 
++    ds4_gpu_tensor_free(gplanar);
++    ds4_gpu_tensor_free(gwide);
+     ds4_gpu_tensor_free(small);
+     ds4_gpu_tensor_free(go);
+     ds4_gpu_tensor_free(go_base);
+diff --git a/tests/test_cuda_q8_0_gemv.cu b/tests/test_cuda_q8_0_gemv.cu
+index 7d150f44..d8781973 100644
+--- a/tests/test_cuda_q8_0_gemv.cu
++++ b/tests/test_cuda_q8_0_gemv.cu
+@@ -13,6 +13,7 @@
+  * separate sanitize launch. */
+ #include "ds4_gpu.h"
+ #include "cuda/mmq/ds4_mmq.h"
++#include "cuda/mmq/bonsai25_fwht.cuh"
+ #include <cuda_fp16.h>
+ #include <cuda_runtime.h>
+ #include <cmath>
+@@ -124,6 +125,19 @@ static void same(const std::vector<float> &want, const std::vector<float> &got,
+ int main(int argc, char **argv) {
+     (void)argv;
+     CHECK(argc == 1);
++    /* The production permutation validator: three uint32_t factors can exceed
++     * 64 bits.  This exact triple wraps to 2^64 + 1024, so a product check
++     * accepts it although the position it implies for o = 4 is 524320, far
++     * outside a 1024-value row.  The predicate is checked before any malformed
++     * launch so the RED run cannot read past the row. */
++    {
++        using ds4_bonsai25_fwht::permutation_covers;
++        CHECK(!permutation_covers(4u, 1073872904u, 4294443040u, 1024u));
++        CHECK(permutation_covers(32u, 16u, 2u, 1024u));
++        CHECK(permutation_covers(4u, 256u, 1u, 1024u));
++        CHECK(!permutation_covers(4u, 128u, 3u, 1024u));
++        CHECK(!permutation_covers(4u, 256u, 0u, 1024u));
++    }
+     CHECK(ds4_gpu_init());
+     int dev = 0;
+     cudaDeviceProp prop;
+@@ -310,7 +324,8 @@ int main(int argc, char **argv) {
+      * launch, then the PTQ product, so a capture holds two kernel nodes and the
+      * unfused planar path's one memset.  The transformed activation must reach
+      * the product: the fused rows differ from the untransformed product of the
+-     * same activations, and every captured replay is finite and repeatable. */
++     * same activations, and a replay after a fresh activation upload must equal
++     * a new eager launch on that activation, not the captured output. */
+     {
+         const int M = 16384, K = 1024;
+         uint8_t *w = make_ptq1_weights(M, K);
+@@ -361,14 +376,34 @@ int main(int argc, char **argv) {
+                 exit(1);
+             }
+             CUDA_CHECK(cudaGraphInstantiate(&exec, graph, 0));
++            /* A captured replay must read the activation buffer's current
++             * contents, not the capture's, and it must reuse its pool buffer
++             * under a long-lived graph.  After instantiation upload a different
++             * row, take the eager result for that input, then replay: the
++             * captured stage sees the same pointer with fresh data. */
++            std::vector<float> x2((size_t)N * K);
++            for (float &v : x2) v = uniform(-2.0f, -0.5f);
++            CUDA_CHECK(cudaMemcpy(b.x, x2.data(), x2.size() * sizeof(float), cudaMemcpyHostToDevice));
++            CHECK(ds4_mmq_ptq1_0_dense_vec_fwht(w, b.x, signs, b.out, M, N, K,
++                                                0, 1024, 0, 0, 0, s) == 0);
++            CUDA_CHECK(cudaStreamSynchronize(s));
++            const std::vector<float> fresh = result(b, M, N);
++            size_t changed = 0;
++            for (size_t i = 0; i < fresh.size(); i++)
++                changed += memcmp(&got[i], &fresh[i], 4) != 0;
++            if (!changed) {
++                fprintf(stderr, "ptq1_0 fused gemv: M %d K %d N %d fresh activations repeated the captured output\n",
++                        M, K, N);
++                exit(1);
++            }
+             CUDA_CHECK(cudaMemset(b.out, 0xa5, (size_t)M * N * sizeof(float)));
+             CUDA_CHECK(cudaGraphLaunch(exec, s));
+             CUDA_CHECK(cudaStreamSynchronize(s));
+             const std::vector<float> replay = result(b, M, N);
+-            for (size_t i = 0; i < got.size(); i++) {
+-                if (memcmp(&got[i], &replay[i], 4)) {
+-                    fprintf(stderr, "ptq1_0 fused gemv: M %d K %d N %d replay col %zu row %zu: %.9g vs %.9g\n",
+-                            M, K, N, i / (size_t)M, i % (size_t)M, replay[i], got[i]);
++            for (size_t i = 0; i < fresh.size(); i++) {
++                if (memcmp(&fresh[i], &replay[i], 4)) {
++                    fprintf(stderr, "ptq1_0 fused gemv: M %d K %d N %d fresh-activation replay col %zu row %zu: %.9g vs %.9g\n",
++                            M, K, N, i / (size_t)M, i % (size_t)M, replay[i], fresh[i]);
+                     exit(1);
+                 }
+             }
+@@ -378,7 +413,7 @@ int main(int argc, char **argv) {
+         CUDA_CHECK(cudaFree(signs));
+         CUDA_CHECK(cudaFree(w));
+         printf("ptq1_0 fused gemv: M %d K %d, N 1..8 captured in a CUDA graph, 2 kernels "
+-               "(fused FWHT/Q8, PTQ product) and 1 memset, replay finite and repeatable\n", M, K);
++               "(fused FWHT/Q8, PTQ product) and 1 memset, replay follows a fresh activation upload\n", M, K);
+     }
+ 
+     CUDA_CHECK(cudaStreamDestroy(s));
