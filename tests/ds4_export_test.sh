@@ -114,6 +114,105 @@ test_export_common_renumbers_real_range() {
     _run_sync --common-only
 }
 
+test_export_omits_source_ids_and_patch_totals() {
+    _export_fixture "$TMP_ROOT/exp-headers-upstream" "$TMP_ROOT/exp-headers-patches" \
+        "$TMP_ROOT/exp-headers-cache" "$TMP_ROOT/exp-headers-tree" \
+        "$TMP_ROOT/exp-headers-exportdir"
+
+    _run_sync --common-only
+    _run_export
+
+    ds4_patch_files "$DS4_PATCHES_DIR/common"
+    assert_eq "1" "${#DS4_PATCH_FILES[@]}" "single-patch export count"
+    local patch="${DS4_PATCH_FILES[0]}"
+    local first_line subject author
+    IFS= read -r first_line < "$patch"
+    assert_eq "From Mon Sep 17 00:00:00 2001" "$first_line" \
+        "mbox separator omits source commit ID"
+    subject="$(grep -m 1 '^Subject: ' "$patch")"
+    assert_eq "Subject: [PATCH 1] add common" "$subject" \
+        "single-patch subject keeps its number without a total"
+    author="$(grep -m 1 '^From: ' "$patch")"
+    assert_eq "From: ds4 test <ds4-test@example.com>" "$author" \
+        "author header remains unchanged"
+}
+
+test_export_appending_preserves_existing_patch_bytes() {
+    _export_fixture "$TMP_ROOT/exp-append-upstream" "$TMP_ROOT/exp-append-patches" \
+        "$TMP_ROOT/exp-append-cache" "$TMP_ROOT/exp-append-tree" \
+        "$TMP_ROOT/exp-append-exportdir"
+
+    _run_sync --common-only
+    local n
+    for n in 1 2 3 4 5 6 7 8; do
+        printf 'common-%s\n' "$n" >> "$DS4_TREE_DIR/notes.txt"
+        git -C "$DS4_TREE_DIR" add notes.txt
+        git -C "$DS4_TREE_DIR" commit -qm "common edit $n"
+    done
+    _run_export
+
+    local before="$TMP_ROOT/exp-append-before"
+    _snapshot_dir "$DS4_PATCHES_DIR/common" "$before"
+
+    printf 'common-b\n' >> "$DS4_TREE_DIR/notes.txt"
+    git -C "$DS4_TREE_DIR" add notes.txt
+    local long_subject body_from body_subject
+    long_subject="common edit b with a deliberately long subject that keeps enough words before continuation-token to fold"
+    body_from="From 0123456789012345678901234567890123456789 body separator"
+    body_subject="Subject: [PATCH 99/100] body subject"
+    git -C "$DS4_TREE_DIR" commit -qm "$long_subject" \
+        -m "$body_from" -m "$body_subject"
+    _run_export
+
+    local old_patch name
+    for old_patch in "$before"/*.patch; do
+        name="$(basename "$old_patch")"
+        if ! cmp -s "$old_patch" "$DS4_PATCHES_DIR/common/$name"; then
+            printf '  FAIL: earlier patch changed after append: %s\n' "$name" >&2
+            return 1
+        fi
+    done
+
+    ds4_patch_files "$DS4_PATCHES_DIR/common"
+    assert_eq "10" "${#DS4_PATCH_FILES[@]}" "appended export patch count"
+    local new_patch="${DS4_PATCH_FILES[9]}" new_subject
+    case "$(basename "$new_patch")" in
+        0010-*.patch) : ;;
+        *)
+            printf '  FAIL: appended patch did not use filename 0010\n' >&2
+            return 1
+            ;;
+    esac
+    new_subject="$(grep -m 1 '^Subject: ' "$new_patch")"
+    case "$new_subject" in
+        "Subject: [PATCH 10] common edit b"*) : ;;
+        *)
+            printf '  FAIL: appended subject did not use [PATCH 10]: %s\n' \
+                "$new_subject" >&2
+            return 1
+            ;;
+    esac
+    case "$new_subject" in
+        *[0-9]/[0-9]*)
+            printf '  FAIL: appended subject retained a patch total: %s\n' \
+                "$new_subject" >&2
+            return 1
+            ;;
+    esac
+    grep -q '^ .*continuation-token' "$new_patch" || {
+        printf '  FAIL: folded subject continuation changed\n' >&2
+        return 1
+    }
+    grep -Fqx "$body_from" "$new_patch" || {
+        printf '  FAIL: header-like From body line changed\n' >&2
+        return 1
+    }
+    grep -Fqx "$body_subject" "$new_patch" || {
+        printf '  FAIL: header-like Subject body line changed\n' >&2
+        return 1
+    }
+}
+
 test_export_empty_model_list_fails_cleanly() {
     local upstream="$TMP_ROOT/exp-empty-models-upstream"
     local patches="$TMP_ROOT/exp-empty-models-patches"
@@ -589,6 +688,8 @@ test_export_help_prints_usage_without_changes() {
 # shellcheck disable=SC2034
 DS4_MODULE_TESTS=(
     test_export_common_renumbers_real_range
+    test_export_omits_source_ids_and_patch_totals
+    test_export_appending_preserves_existing_patch_bytes
     test_export_empty_model_list_fails_cleanly
     test_export_model_uses_previous_model_tip
     test_export_rejects_merge_commit
