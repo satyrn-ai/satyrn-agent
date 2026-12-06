@@ -1828,8 +1828,8 @@ MMA and replay phases.  This is a production boundary, not a test-only seam:
 the mode switch is the diagnostic environment variable the forward already
 reads per call.
 
-RED on parent `51a6e318` before the guard (the replay log was already present
-from the same follow-up; it is diagnostic only):
+RED on parent `51a6e318` before the guard (the diagnostic replay line was added
+first; it changes no graph state or kernel selection):
 
 ```
 default warm captures=0 replays=0
@@ -1959,7 +1959,9 @@ threshold.  The scratch instrumentation and trace artifacts are not committed.
 
 - **MTP-on scope.** The three-draft target never issues an eligible
   write-back GDN forward in this harness, so the enabled A/B arm measures the
-  eager path.  The graph benefit is confined to MTP-off decode in this stage.
+  eager path.  The fix also refuses ordinary short forwards there because
+  MTP-on sets their verify kernel mode to MMA, which the brief excludes.  The
+  graph benefit is confined to MTP-off decode in this stage.
 - **Single-trace idle.** The CUPTI runs are single traces with profiler
   overhead; the 9.6 ms idle reduction is directional, not an absolute timing
   guarantee.
