@@ -1291,3 +1291,149 @@ committed.
   `/tmp/PTQ-copy.gguf` hashed to `44126b007eba0ffb4925181612435626e7728aa194b8281ba6384236c6bdaa84`,
   which is no recorded packing target, so the harness refused to run and no
   further live claim is made from this worktree until the pinned file is restored.
+
+### Decode-parity Task 3: PTQ1_0 planar finite output guards
+
+Status: **DONE_WITH_CONCERNS.** The planar PTQ1_0 decode product now zeroes a
+non-finite result in its own epilogue, so the separate sanitize launch is gone
+from that branch and a captured planar decode graph holds two kernel nodes
+instead of three.  Parity and memory checks pass and decode improves over the
+Task 2 medians, but both decode targets are still unmet, so later decode stages
+remain.  This is a performance stage; it does not complete the blocked reference
+matrix or any Metal gate above.
+
+Native head `aa71ef949bafd59871f09cea70c3cbd43978adc7` adds the guard, exported
+as patch 0040 `perf(ds4): fuse PTQ planar finite output guards`.  The patch
+carries `Upstream: not offered, fork only`, a `Native-change:` line, a
+`Retire-when:` line, and `Carried-commits: none (authored here)`.  The series is
+40 patches; patches 0001-0039 differ only in their `[PATCH n/40]` numbering.
+The downstream commit that carries this section ships the regenerated series.
+
+#### Implemented surface
+
+`ds4_ptq1_pt_kernel` stores `isfinite(sum) ? sum : 0.0f` for each finished
+element, after the established four-accumulator epilogue sum, so the stored value
+is zero exactly when the removed sanitize pass would have zeroed it.
+`ds4_mmq_dense_vec_impl` skips `ds4_mmq_sanitize_f32` only when the planar
+PTQ1_0 branch was selected; every other type and the non-planar PTQ fallback keep
+it.  Quantization, dot accumulation, the non-FFMA block association, pool
+ownership, strides, dispatch, fallback, and the output layout are unchanged, and
+the activation clear stays a separate memset node.
+
+#### Correctness, memory, and portable gates
+
+```bash
+tools/ds4-cuda.sh make -C .ds4/tree CUDA_ARCH=sm_86 test-cuda-q8-0-gemv test-bonsai25-cuda
+tools/ds4-cuda.sh compute-sanitizer --tool memcheck --leak-check=no .ds4/tree/tests/test_cuda_q8_0_gemv
+tools/ds4-cuda.sh compute-sanitizer --tool memcheck --leak-check=no .ds4/tree/tests/test_bonsai25_cuda
+```
+
+Both targets exit 0 and both memcheck runs report `ERROR SUMMARY: 0 errors` with
+exit 0.  The MMQ test warms and captures `ds4_mmq_ptq1_0_dense_vec` for
+`M=16384`, `K=1024`, `N=1..8`, counts kernel nodes apart from memset nodes, and
+requires exactly **2 kernels and 1 memset**; its replay is finite and negative
+for every element.  The same test pins the non-planar fallback (`M=2`,
+`K=131072`, `N=8`) at **3 kernels**, so the sanitize launch is retained where the
+planar tile does not apply.  The graph count failed at `3 kernels and 1 memsets,
+want 2 and 1` before the fix and passes after it.
+
+Through `ds4_gpu_bonsai25_ptq1_0_mm_tensor`, six columns of one `17 x 1024`
+projection carry `+FLT_MAX`, `-FLT_MAX`, `+infinity`, `-infinity`, mixed NaN
+payloads (quiet, signaling, both signs), and one benign Q8-exact column.  Every
+poisoned column is exactly zero, the benign column matches its independent
+double-precision Q8 reference, and the `0x5a` guard bytes around the output are
+unchanged.  These finite-output assertions already passed through the old
+sanitize launch; they are retained as regression coverage, not as the RED proof.
+Dropping the epilogue guard fails them with `PTQ1_0 poisoned column 0 row 0
+produced nan`, and restoring the sanitize launch fails the graph count again, so
+both new contracts are non-vacuous.  The finite case runs last in the suite
+because the PTQ graph case's sign-flip non-vacuity check depends on the shared
+fixture RNG sequence.
+
+The complete static gate is green in this environment (23 hooks, including the
+`TypeGuard` ban that previously failed with `_opcode.get_execUtor`);
+`bash tests/ds4_tools_test.sh` passes (`50 passed, 0 failed`) and
+`devenv shell -- ds4-check --model qwen35` exits 0.
+
+#### Exact live parity
+
+Both modes ran the recorded five 24-token prompts against the pinned PTQ1_0
+artifact at
+`/mnt/external/bonsai25-reference/models/Ternary-Bonsai-2.5-27B-PTQ1_0-mtp.gguf`
+(size 6 232 818 944, SHA-256
+`e0fc5f3d47b9c926d52677d303b19df356a2376614b3e1cb9973865fc04ca431`, rechecked for
+this stage) on `NVIDIA GeForce RTX 3090`, `sm_86`, context 4096.
+
+All twelve clean runs (one warmup plus five measured per mode) passed 5/5
+prompts with 0 token mismatches, no truncation, and `generated_token_ids` equal
+to the 24-token references.  The worst deltas are `0.079053` absolute and
+`0.057912` relative, unchanged from Tasks 1 and 2, so the guard moved no value.
+MTP-on per-prompt counters are the corrected Task 1 deltas and repeat exactly in
+every pass:
+
+| Prompt | drafts_offered | verify_calls | verify_rows | max_rows | serial_calls |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| ordinary | 23 | 8 | 31 | 4 | 0 |
+| xhigh | 20 | 7 | 27 | 4 | 0 |
+| medium | 23 | 9 | 32 | 4 | 0 |
+| native-tool | 18 | 6 | 24 | 4 | 0 |
+| multi-turn | 20 | 7 | 27 | 4 | 0 |
+| **Corpus total** | **104** | **37** | **141** | **4** | **0** |
+
+MTP off reports zero for every counter.
+
+#### Decode and prefill benchmark
+
+One warmup plus five fresh measured executions per mode on the committed clean
+native head, using the exact loop in the Issue 56 section with `bench-final-*`
+replaced by `task-3-bench-*`.  Rates are total prompt tokens over total prefill
+time and total generated tokens over total decode time per execution; there were
+no prompt-cache hits and no failed prompts.
+
+| MTP | Decode tok/s, median (range) | Prefill tok/s, median | Task 2 median | Delta | Prism target | Gap to target |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| off | **67.488** (63.482-67.977) | 848.08 | 65.164 | +2.32 (+3.6%) | 100.39 | 32.90 tok/s (32.8%) |
+| on, three drafts | **117.050** (114.231-117.451) | 622.74 | 114.745 | +2.31 (+2.0%) | 176.71 | 59.66 tok/s (33.8%) |
+
+Raw decode rates, measured runs 1-5 excluding the warmup: off `67.488, 63.945,
+67.977, 63.482, 67.766`; on `117.050, 117.005, 114.231, 117.233, 117.451`.  The
+MTP-off spread is bimodal (`63.5` and `67.5-68.0` clusters, 6.6% of the median),
+wider than Task 2's 0.6%; the MTP-on spread is 2.8%.  **Both targets remain
+unmet**; this is a stage result, not an accepted end state.
+
+#### Removed sanitize launches
+
+CUPTI trace of the `ordinary` prompt, MTP off, on the pre-task head `ab7907d0`
+and on the final head `aa71ef94`.  A launch counts as the PTQ planar sanitize
+when a `ds4_mmq_sanitize_f32_kernel` launch immediately follows a
+`ds4_ptq1_pt_kernel` launch on the same stream.
+
+| Stage | Runs (base) | Mean | Median | Total | Runs (final) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| PTQ planar sanitize (removed) | 3652 (3648 after a product) | 1.445 us | 1.472 us | 5.277 ms | **0** |
+| PTQ planar product | 3649 | 19.914 us | 18.752 us | 72.668 ms | 4456 |
+| planar Q8 quantization | 3649 | 1.402 us | 1.376 us | 5.116 ms | 4457 |
+
+The final trace contains no sanitize launch at all, while the base trace pairs
+one with 3648 of its 3649 products; the four remaining base sanitize launches
+belong to other MMQ sites.  Product and quantization means are unchanged within
+noise (`19.914` vs `19.636` us and `1.402` vs `1.474` us).  The two traces cover
+different decode windows (437 versus 534 `gdn_prep` decode rows), so compare
+per-kernel means, not totals.  Each decode row issues about 8.35 planar products,
+so the removed launch saves roughly `12.1 us` per decode row.  The CSVs are
+local profiling artifacts and are not committed.
+
+#### Open validation caveats
+
+- **Tracer shutdown.** Both traced runs wrote their complete CSV (20 164 kernels)
+  and then aborted during CUPTI shutdown with exit 134.  The abort is identical
+  on the pre-task and final heads and follows the completed dump, so it is a
+  tracer-teardown artifact, not model parity: every clean benchmark and parity
+  run above exited 0.  The profiling shell commands are recorded with that exit
+  code, not as success.
+- **Benchmark spread.** The MTP-off decode rate is bimodal across the five
+  measured runs (63.5 versus 67.5-68.0 tok/s).  The median is reported, and the
+  range is wider than Task 2's; no run was discarded.
+- **Stage scope.** The guard removes one ~1.45 us launch per planar product.  It
+  does not change the product itself, so the remaining gap to `100.39`/`176.71`
+  tok/s is not addressed by this stage.
