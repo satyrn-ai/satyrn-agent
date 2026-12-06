@@ -14,7 +14,8 @@ also removes local commit IDs from the exported files.
 ## Goals
 
 - Keep the existing numbered filenames, such as `0001-topic.patch`.
-- Change each subject prefix from `[PATCH N/M]` to `[PATCH N]`.
+- Change each subject prefix from `[PATCH N/M]` to `[PATCH N]`. Use canonical
+  unpadded decimal numbers so a 9-to-10 append does not change earlier subjects.
 - Remove the commit ID from each mbox `From` separator. Keep the separator
   and its fixed date.
 - Leave earlier patch files byte-identical when a new commit extends the series.

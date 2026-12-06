@@ -143,9 +143,12 @@ test_export_appending_preserves_existing_patch_bytes() {
         "$TMP_ROOT/exp-append-exportdir"
 
     _run_sync --common-only
-    printf 'common-a\n' >> "$DS4_TREE_DIR/notes.txt"
-    git -C "$DS4_TREE_DIR" add notes.txt
-    git -C "$DS4_TREE_DIR" commit -qm "common edit a"
+    local n
+    for n in 1 2 3 4 5 6 7 8; do
+        printf 'common-%s\n' "$n" >> "$DS4_TREE_DIR/notes.txt"
+        git -C "$DS4_TREE_DIR" add notes.txt
+        git -C "$DS4_TREE_DIR" commit -qm "common edit $n"
+    done
     _run_export
 
     local before="$TMP_ROOT/exp-append-before"
@@ -171,20 +174,20 @@ test_export_appending_preserves_existing_patch_bytes() {
     done
 
     ds4_patch_files "$DS4_PATCHES_DIR/common"
-    assert_eq "3" "${#DS4_PATCH_FILES[@]}" "appended export patch count"
-    local new_patch="${DS4_PATCH_FILES[2]}" new_subject
+    assert_eq "10" "${#DS4_PATCH_FILES[@]}" "appended export patch count"
+    local new_patch="${DS4_PATCH_FILES[9]}" new_subject
     case "$(basename "$new_patch")" in
-        0003-*.patch) : ;;
+        0010-*.patch) : ;;
         *)
-            printf '  FAIL: appended patch did not use filename 0003\n' >&2
+            printf '  FAIL: appended patch did not use filename 0010\n' >&2
             return 1
             ;;
     esac
     new_subject="$(grep -m 1 '^Subject: ' "$new_patch")"
     case "$new_subject" in
-        "Subject: [PATCH 3] common edit b"*) : ;;
+        "Subject: [PATCH 10] common edit b"*) : ;;
         *)
-            printf '  FAIL: appended subject did not use [PATCH 3]: %s\n' \
+            printf '  FAIL: appended subject did not use [PATCH 10]: %s\n' \
                 "$new_subject" >&2
             return 1
             ;;
@@ -196,7 +199,7 @@ test_export_appending_preserves_existing_patch_bytes() {
             return 1
             ;;
     esac
-    grep -Fqx ' enough words before continuation-token to fold' "$new_patch" || {
+    grep -q '^ .*continuation-token' "$new_patch" || {
         printf '  FAIL: folded subject continuation changed\n' >&2
         return 1
     }

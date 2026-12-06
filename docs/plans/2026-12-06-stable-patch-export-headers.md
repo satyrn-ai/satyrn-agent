@@ -14,7 +14,7 @@
 
 - Keep numbered filenames and the existing command-line interface unchanged.
 - Produce `From Mon Sep 17 00:00:00 2001` without a commit ID.
-- Produce `Subject: [PATCH N]` without `/M`.
+- Produce `Subject: [PATCH N]` with canonical unpadded decimal `N` and no `/M`.
 - Normalize candidate files before reconstruction. Never edit tracked patches in place.
 - Preserve author headers, multi-line subjects, patch bodies, and diff content.
 - Keep Bash 3.2 and macOS/Linux portability. Do not use `sed -i`.
@@ -50,10 +50,10 @@ Add `test_export_omits_source_ids_and_patch_totals`. Sync a common-only fixture 
 
 - [ ] **Step 2: Write the failing append-stability test**
 
-Add `test_export_appending_preserves_existing_patch_bytes`. Export a common series, snapshot its patch directory, and append a commit with a long subject that folds. Include body lines that look like an mbox separator and a numbered subject. Export again and assert:
+Add `test_export_appending_preserves_existing_patch_bytes`. Export a nine-patch common series, snapshot its patch directory, and append a tenth commit with a long subject that folds. Include body lines that look like an mbox separator and a numbered subject. Export again and assert:
 
 1. Every earlier patch file is byte-identical to its snapshot.
-2. The new patch has the next filename and `Subject: [PATCH N]` without a total.
+2. The new patch has filename `0010-*.patch` and `Subject: [PATCH 10]` without a total.
 3. The folded subject continuation and both body lines remain unchanged.
 
 Register both tests in `DS4_MODULE_TESTS`.
@@ -77,7 +77,7 @@ Change the `format-patch` invocation to include `--numbered`. Add `_export_norma
 Use portable `sed` expressions and a temporary sibling file:
 
 - On line 1 only, remove exactly 40 lowercase hexadecimal characters and their trailing space after `From `.
-- Before the first blank line only, replace `Subject: [PATCH N/M]` with `Subject: [PATCH N]` by capturing `N`.
+- Before the first blank line only, replace `Subject: [PATCH N/M]` with `Subject: [PATCH N]`. Capture `N` after any leading zeroes so it uses canonical unpadded decimal form.
 - Rename the temporary file over the candidate only after `sed` succeeds.
 
 - [ ] **Step 5: Run the focused tests to verify GREEN**

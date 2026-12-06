@@ -114,7 +114,7 @@ _export_patches_dirty() {
 _export_normalize_patch() {
     local patch="$1" normalized="$1.normalized"
     sed -e '1s/^From [0-9a-f]\{40\} /From /' \
-        -e '1,/^$/s/^Subject: \[PATCH \([0-9][0-9]*\)\/[0-9][0-9]*\]/Subject: [PATCH \1]/' \
+        -e '1,/^$/s/^Subject: \[PATCH 0*\([1-9][0-9]*\)\/[0-9][0-9]*\]/Subject: [PATCH \1]/' \
         "$patch" > "$normalized" ||
         ds4_die "failed to normalize exported patch $patch"
     mv "$normalized" "$patch" ||
