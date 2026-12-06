@@ -689,8 +689,9 @@ tolerance change. Native payload/snapshot RF3 round-trips and open-verify
 refusals belong to `test_bonsai25_mtp_cuda`, not the Python six-test file; the
 Python matrix does not call payload/snapshot APIs while a verify is open.
 
-The consumer native live harness passed `5/5` with explicit `3/0`, `320`
-drafts offered, `114` verify calls over `434` rows, `max_rows=4`,
+The consumer native live harness passed `5/5` with explicit `3/0`, `104`
+per-prompt drafts offered, `37` per-prompt verify calls over `141` rows (the
+raw summary's `320`/`114`/`434` were cumulative endpoints), `max_rows=4`,
 `serial_calls=0`, worst absolute log-probability delta `0.048434` and relative
 delta `0.034661`, and zero token mismatches. Compute Sanitizer `2025.2.1.0
 (build 35969825)` memcheck with `--leak-check=no` reported `ERROR SUMMARY: 0
@@ -1039,3 +1040,73 @@ A second fresh-context reviewer verified all four findings against outer commit
 verdict was **Ready to merge: Yes**, with no new Critical, Important, or Minor
 issues. The reviewer inspected the runtime logs and independently checked the
 source, metadata, arithmetic, and matching reconstruction tree IDs.
+
+### Decode-parity Task 1: per-prompt MTP counter correction
+
+Status: **DONE.** The Bonsai live harness now snapshots the built-in MTP metric
+APIs around each prompt's decode and reports checked per-prompt deltas. The
+earlier `320` offered / `114` verify calls / `434` verify rows figures in this
+report were sums of session-cumulative endpoint snapshots: the endpoint after
+the fifth prompt was `104` / `37` / `141`, so later prompts appeared to add
+every earlier prompt's work again. Recomputing differences from the same saved
+log lines reproduces the per-prompt values below exactly.
+
+Native head `814ea513e05ae54074203a680a3b49ce760abff8`, exported as patch 0037
+`fix(ds4): report per-prompt Bonsai MTP metrics`. The patch carries
+`Upstream: not offered, fork only`,
+`Retire-when: the live Bonsai parity harness reports per-prompt MTP counters natively`,
+and `Carried-commits: none (authored here)`. The downstream evidence commit
+containing this section carries the regenerated series.
+
+Host contract and RED/GREEN:
+
+```bash
+tools/ds4-cuda.sh make -C .ds4/tree CUDA_ARCH=sm_86 test-bonsai25-host
+```
+
+The pre-implementation stub `bonsai25_mtp_counters_delta` returned false after
+a successful compile and link, so the host suite failed with
+`bonsai25 host test: an ordinary MTP counter delta is accepted`. After the
+checked subtraction, the same command exited 0 with
+`all Bonsai 2.5 host tests passed`; the real-GGUF metadata checks remained
+skipped because their environment variables were unset. The host test pins the
+ordinary `{7,5,19,2}` to `{11,9,31,3}` delta `{4,4,12,1}`, equal endpoints,
+null arguments, and refusal without output mutation when each of the four
+counters moves backward.
+
+Live evidence used the pinned PTQ1_0 artifact
+`e0fc5f3d47b9c926d52677d303b19df356a2376614b3e1cb9973865fc04ca431` on
+`NVIDIA GeForce RTX 3090`, `sm_86`, context 4096, and the recorded five
+24-token prompts:
+
+```bash
+tools/ds4-cuda.sh env \
+  BONSAI25_BACKEND=cuda \
+  BONSAI25_DEVICE_NAME='NVIDIA GeForce RTX 3090' \
+  BONSAI25_MTP_MODE=off \
+  BONSAI25_MODEL=/tmp/PTQ-copy.gguf \
+  BONSAI25_REFERENCE="$PWD/tests/e2e/bonsai25/reference.json" \
+  .ds4/tree/tests/test_bonsai25_live
+```
+
+The MTP-off run exited 0: `5/5` prompts passed, `0` token mismatches, no
+truncation, and all counter fields were zero. The equivalent run with
+`BONSAI25_MTP_MODE=on BONSAI25_MTP_DRAFT_TOKENS=3 BONSAI25_MTP_P_MIN=0` exited
+0: `5/5` prompts passed, `0` token mismatches, no truncation, worst absolute
+delta `0.079053`, worst relative delta `0.057912`, `max_rows=4`, and
+`serial_calls=0`. Its per-prompt counters are:
+
+| Prompt | drafts_offered | verify_calls | verify_rows | max_rows | serial_calls |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| ordinary | 23 | 8 | 31 | 4 | 0 |
+| xhigh | 20 | 7 | 27 | 4 | 0 |
+| medium | 23 | 9 | 32 | 4 | 0 |
+| native-tool | 18 | 6 | 24 | 4 | 0 |
+| multi-turn | 20 | 7 | 27 | 4 | 0 |
+| **Sum** | **104** | **37** | **141** | **4** | **0** |
+
+The deltas sum exactly to the corpus totals and are nonzero for every prompt.
+The per-prompt offered/call/row sequences (`23,20,23,18,20`,
+`8,7,9,6,7`, `31,27,32,24,27`) do not repeat or grow with prompt index, so no
+cumulative endpoint was carried into a later prompt. Raw logs are under
+`.superpowers/sdd/2026-12-06-bonsai-25-decode-parity/`.

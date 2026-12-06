@@ -1,0 +1,191 @@
+From 814ea513e05ae54074203a680a3b49ce760abff8 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Roch=C3=A9=20Compaan?= <roche@upfrontsoftware.co.za>
+Date: Sun, 6 Dec 2026 09:09:07 +0200
+Subject: [PATCH 37/37] fix(ds4): report per-prompt Bonsai MTP metrics
+
+Snapshot the built-in MTP metric APIs around each prompt's decode and report checked per-prompt deltas instead of cumulative endpoint totals. Refuse backward counters and cover positive, zero, null, and per-field underflow cases in the host suite.
+
+Upstream: not offered, fork only
+Retire-when: the live Bonsai parity harness reports per-prompt MTP counters natively
+Carried-commits: none (authored here)
+---
+ tests/bonsai25_test.h      | 29 ++++++++++++++++++++++
+ tests/test_bonsai25_host.c | 51 ++++++++++++++++++++++++++++++++++++++
+ tests/test_bonsai25_live.c | 33 +++++++++++++++++++-----
+ 3 files changed, 107 insertions(+), 6 deletions(-)
+
+diff --git a/tests/bonsai25_test.h b/tests/bonsai25_test.h
+index 597033ad..e605ff8a 100644
+--- a/tests/bonsai25_test.h
++++ b/tests/bonsai25_test.h
+@@ -5,6 +5,35 @@
+ #include <stddef.h>
+ #include <stdint.h>
+ 
++/* The built-in MTP metric APIs report session-cumulative values. The live
++ * harness snapshots them before and after a prompt's decode, so per-prompt
++ * evidence is a checked subtraction rather than a cumulative endpoint. */
++typedef struct {
++    uint64_t drafts_offered;
++    uint64_t verify_calls;
++    uint64_t verify_rows;
++    uint64_t serial_calls;
++} bonsai25_mtp_counters;
++
++/* Write after - before into *delta. Return false and leave *delta untouched
++ * when an argument is null or any counter moved backward. */
++static inline bool bonsai25_mtp_counters_delta(const bonsai25_mtp_counters *before,
++                                               const bonsai25_mtp_counters *after,
++                                               bonsai25_mtp_counters *delta) {
++    if (!before || !after || !delta) return false;
++    if (after->drafts_offered < before->drafts_offered ||
++        after->verify_calls < before->verify_calls ||
++        after->verify_rows < before->verify_rows ||
++        after->serial_calls < before->serial_calls) {
++        return false;
++    }
++    delta->drafts_offered = after->drafts_offered - before->drafts_offered;
++    delta->verify_calls = after->verify_calls - before->verify_calls;
++    delta->verify_rows = after->verify_rows - before->verify_rows;
++    delta->serial_calls = after->serial_calls - before->serial_calls;
++    return true;
++}
++
+ /* Test-only references for the Bonsai 2.5 transforms.
+  *
+  * A folded weight is W_f = W D H, where H is the normalized Sylvester
+diff --git a/tests/test_bonsai25_host.c b/tests/test_bonsai25_host.c
+index 3dc32345..9ad9caf7 100644
+--- a/tests/test_bonsai25_host.c
++++ b/tests/test_bonsai25_host.c
+@@ -1086,6 +1086,56 @@ static void check_parity_tolerance(void) {
+     expect(!bonsai25_parity_ok(NULL, 0.0, 0.0, 0, 0), "a missing contract is refused");
+ }
+ 
++/* ---- per-prompt MTP counters ----------------------------------------- */
++
++/* This pins the subtraction contract the live harness relies on: an ordinary
++ * delta, a zero delta at equal endpoints, refusal of a null argument, and
++ * refusal without touching the output when any field moved backward. */
++static void expect_refused_delta(const bonsai25_mtp_counters *before,
++                                 const bonsai25_mtp_counters *after, const char *what) {
++    bonsai25_mtp_counters delta = {42, 43, 44, 45};
++    expect(!bonsai25_mtp_counters_delta(before, after, &delta), what);
++    expect(delta.drafts_offered == 42 && delta.verify_calls == 43 &&
++               delta.verify_rows == 44 && delta.serial_calls == 45,
++           "a refused MTP delta leaves the output untouched");
++}
++
++static void check_mtp_counter_delta(void) {
++    const bonsai25_mtp_counters before = {7, 5, 19, 2};
++    const bonsai25_mtp_counters after = {11, 9, 31, 3};
++    bonsai25_mtp_counters delta = {0, 0, 0, 0};
++    expect(bonsai25_mtp_counters_delta(&before, &after, &delta),
++           "an ordinary MTP counter delta is accepted");
++    expect(delta.drafts_offered == 4 && delta.verify_calls == 4 &&
++               delta.verify_rows == 12 && delta.serial_calls == 1,
++           "the MTP counter delta is the field-wise subtraction");
++
++    bonsai25_mtp_counters equal = {0, 0, 0, 0};
++    expect(bonsai25_mtp_counters_delta(&after, &after, &equal),
++           "equal MTP endpoints are accepted");
++    expect(equal.drafts_offered == 0 && equal.verify_calls == 0 &&
++               equal.verify_rows == 0 && equal.serial_calls == 0,
++           "equal MTP endpoints produce a zero delta");
++
++    expect_refused_delta(NULL, &after, "a null before endpoint is refused");
++    expect_refused_delta(&before, NULL, "a null after endpoint is refused");
++    expect(!bonsai25_mtp_counters_delta(&before, &after, NULL),
++           "a null delta output is refused");
++
++    bonsai25_mtp_counters dropped = after;
++    dropped.drafts_offered = before.drafts_offered - 1;
++    expect_refused_delta(&before, &dropped, "a decreasing drafts_offered counter is refused");
++    dropped = after;
++    dropped.verify_calls = before.verify_calls - 1;
++    expect_refused_delta(&before, &dropped, "a decreasing verify_calls counter is refused");
++    dropped = after;
++    dropped.verify_rows = before.verify_rows - 1;
++    expect_refused_delta(&before, &dropped, "a decreasing verify_rows counter is refused");
++    dropped = after;
++    dropped.serial_calls = before.serial_calls - 1;
++    expect_refused_delta(&before, &dropped, "a decreasing serial_calls counter is refused");
++}
++
+ static void check_q2_0_layout(void) {
+     ds4_tensor ok = q2_tensor(1024, 2);
+     bonsai25_q2_0_sizes layout;
+@@ -2088,6 +2138,7 @@ int main(void) {
+     check_signs();
+     check_tiny_graphs();
+     check_parity_tolerance();
++    check_mtp_counter_delta();
+     check_pq2_0_recorded();
+     check_pq2_0_serializer();
+     check_pq2_0_matrix_shapes();
+diff --git a/tests/test_bonsai25_live.c b/tests/test_bonsai25_live.c
+index 9785b97a..bc360bd5 100644
+--- a/tests/test_bonsai25_live.c
++++ b/tests/test_bonsai25_live.c
+@@ -35,6 +35,7 @@
+ #include "../ds4.h"
+ #include "../ds4_gpu.h"
+ #include "../ds4_image.h"
++#include "bonsai25_test.h"
+ #include "bonsai25_tolerance.h"
+ 
+ #include <limits.h>
+@@ -319,6 +320,22 @@ static void die(const char *what, const char *detail) {
+     exit(2);
+ }
+ 
++/* The built-in MTP APIs report session-cumulative counters, so per-prompt
++ * evidence is the difference between two snapshots. `max_rows` is a
++ * high-water mark rather than a counter: preserve the largest value read. */
++static void read_mtp_counters(ds4_session *session, bonsai25_mtp_counters *out,
++                              uint32_t *max_rows, const char *name) {
++    uint64_t committed_blocks = 0, drafts_accepted = 0, discarded_tails = 0;
++    uint32_t call_max_rows = 0;
++    if (ds4_session_builtin_mtp_metrics(session, &committed_blocks, &out->drafts_offered,
++                                        &drafts_accepted, &discarded_tails) != 0 ||
++        ds4_session_builtin_mtp_verify_stats(session, &out->verify_calls, &out->verify_rows,
++                                             &out->serial_calls, &call_max_rows) != 0) {
++        die("built-in MTP metrics failed", name);
++    }
++    if (call_max_rows > *max_rows) *max_rows = call_max_rows;
++}
++
+ static int copy_ints(const js_value *v, int *out, int cap) {
+     if (!v || v->type != JS_ARR) return -1;
+     if ((int)v->count > cap) return -1;
+@@ -946,6 +963,9 @@ int main(int argc, char **argv) {
+         int n_got = 0, mismatches = 0;
+         uint64_t offered = 0, verify_calls = 0, serial_calls = 0, verify_rows = 0;
+         uint32_t max_rows = 0;
++        bonsai25_mtp_counters before = {0, 0, 0, 0}, after = {0, 0, 0, 0};
++        bonsai25_mtp_counters delta = {0, 0, 0, 0};
++        if (mtp_on) read_mtp_counters(session, &before, &max_rows, name);
+         const double t_decode0 = now_ms();
+         if (mtp_on) {
+             int anchor = ds4_session_argmax(session);
+@@ -980,13 +1000,14 @@ int main(int argc, char **argv) {
+                 for (int j = 0; j < accepted && n_got < n_generate; j++) got_tokens[n_got++] = drafts[j];
+                 anchor = next_anchor;
+             }
+-            uint64_t blocks = 0, discarded = 0, accepted_total = 0;
+-            if (ds4_session_builtin_mtp_metrics(session, &blocks, &offered, &accepted_total,
+-                                                &discarded) != 0 ||
+-                ds4_session_builtin_mtp_verify_stats(session, &verify_calls, &verify_rows,
+-                                                     &serial_calls, &max_rows) != 0) {
+-                die("built-in MTP metrics failed", name);
++            read_mtp_counters(session, &after, &max_rows, name);
++            if (!bonsai25_mtp_counters_delta(&before, &after, &delta)) {
++                die("built-in MTP counters moved backward", name);
+             }
++            offered = delta.drafts_offered;
++            verify_calls = delta.verify_calls;
++            verify_rows = delta.verify_rows;
++            serial_calls = delta.serial_calls;
+             total_offered += offered;
+             total_verify_calls += verify_calls;
+             total_verify_rows += verify_rows;
