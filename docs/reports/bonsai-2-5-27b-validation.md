@@ -1659,3 +1659,64 @@ boundary.
 - **Stage scope.** The fusion removes one launch and one global round-trip per
   fused activation.  It does not change the product or the rest of the decode
   graph, so the remaining gap to `100.39`/`176.71` tok/s is not addressed here.
+
+#### Fix round 1: wrapping permutation and fresh-activation replay
+
+Review of Task 4 found two gaps.  **Critical:** all three permutation
+validators multiplied the three `uint32_t` factors into a `uint64`.  Three
+factors reach 2^96, so the product can wrap modulo 2^64 and equal the width
+while the index it implies runs past the row.  For `K = 1024`,
+`hd=4`, `nk=1073872904`, `rep=4294443040` multiplies to 2^64 + 1024, so the
+product check accepted it; at output position 4 the kernel's 32-bit
+`source_index` returned 524320 and read outside a 1024-value activation row.
+**Important:** the fused graph-count replay re-uploaded nothing, so it proved
+same-input repeatability, not that a long-lived capture reads fresh activations
+or reuses its pool buffer.
+
+The shared `ds4_bonsai25_fwht::permutation_covers` validator now divides stage
+by stage (`width % hd`, then `rest % nk`, then `rest / nk == rep`), so every
+intermediate is bounded by the width.  The public fused tensor entry, the
+public standalone transform entry, and the low-level
+`ds4_mmq_ptq1_0_fwht_q8` launcher all call it, and the double reference
+(`tests/bonsai25_test.c`) divides its own `size_t` product the same way.  The
+fused graph test now uploads a different activation after instantiation, takes
+the eager result for that input, requires it to differ from the captured
+result, and then requires the graph replay to equal the fresh eager result
+bit-for-bit for N 1..8.
+
+Safe RED was taken on the production predicate before any malformed launch
+could run: with the product form, `tests/test_cuda_q8_0_gemv.cu:135`
+(`CHECK(!permutation_covers(4, 1073872904, 4294443040, 1024))`) failed with
+exit 1 and never reached a kernel.  After the division form it passes, and the
+suite then requires the exact triple to be refused through the real public
+entries with their guards intact: the fused `..._ptq1_0_fwht_mm_tensor`
+(guarded destination unmodified), `..._transform_rows_tensor`, and the fused
+Q8 producer oracle.
+
+No live parity or benchmark rerun was needed: valid permutation triples and the
+emitted fused arithmetic are unchanged, so the five-prompt parity
+(12/12 runs, 0 mismatches, worst absolute/relative `0.079053`/`0.057912`) and
+the measured medians above still describe this head.  The basis is the
+unchanged valid-triple path, not a new live measurement.
+
+Follow-up native commit `28dbcc2832b02517b193be857e0edbdb52e0c207` carries
+`fix(ds4): reject wrapping Bonsai permutations and replay fresh activations`
+with the same four provenance trailers.  It is exported as patch 0042 and the
+series is 42 patches; patches 0001-0041 differ only in their `[PATCH n/42]`
+numbering.
+
+Exact fix-round commands and results:
+
+```bash
+tools/ds4-cuda.sh make -C .ds4/tree CUDA_ARCH=sm_86 test-cuda-q8-0-gemv test-bonsai25-cuda   # 0, both suites pass
+tools/ds4-cuda.sh compute-sanitizer --tool memcheck --leak-check=no .ds4/tree/tests/test_bonsai25_cuda   # 0, ERROR SUMMARY: 0 errors
+tools/ds4-cuda.sh compute-sanitizer --tool memcheck --leak-check=no .ds4/tree/tests/test_cuda_q8_0_gemv   # 0, ERROR SUMMARY: 0 errors
+tools/ds4-cuda.sh make -C .ds4/tree CUDA_ARCH=sm_86 test-bonsai25-host                     # 0
+uv run --frozen prek run --all-files --show-diff-on-failure                                 # 0, 23 hooks passed
+devenv shell -- ds4-check --model qwen35                                                    # 0
+devenv shell -- ds4-export --force                                                          # 0, 42-patch series
+```
+
+The RED log is `task-4-fix1-red.log`; the GREEN build/run, both memcheck logs,
+the host log, the static-gate log, `ds4-check`, and the export log are kept with
+the stage scratch and referenced from the worker report.
