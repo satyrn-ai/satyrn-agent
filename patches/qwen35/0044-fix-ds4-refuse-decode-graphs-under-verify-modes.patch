@@ -1,0 +1,298 @@
+From ae36743011ece388c66a11659deb047498d0a3fe Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Roch=C3=A9=20Compaan?= <roche@upfrontsoftware.co.za>
+Date: Sun, 6 Dec 2026 15:07:26 +0200
+Subject: [PATCH 44/44] fix(ds4): refuse decode graphs under verify modes
+
+qwen4_graph_linear checked the no-write-back variant but not the forward's
+verify kernel mode.  An ordinary write-back forward under DS4_QWEN35_VERIFY_T1
+or DS4_QWEN35_VERIFY can therefore meet an existing key with a different
+qwen35_verify_now and replay projections captured in another mode.  Require
+qwen35_verify_now == DS4_QWEN35_VERIFY_OFF before requesting an island; keep
+the binding variant unchanged and leave the row-saving verify/no-write-back
+path ahead of the check.
+
+Add the replay line to the existing DS4_CUDA_DECODE_GRAPH_LOG stream so a
+phase-isolated boundary run can distinguish replay from eager refusal.  The new
+live gate uses one public engine/session, captures 48 islands under default OFF,
+switches the per-call diagnostic to MMA for the same key, and requires zero
+captures and zero replays there.  It also restores the snapshot and requires
+the default OFF graph to replay again, with bit-identical logits at each phase.
+
+Focused evidence: the new harness fails on the parent with MMA captures=0
+replays=48, and passes after the guard with captures=0 replays=0 while default
+OFF still captures 48 and replays 48.  The Bonsai six-round fixture passes with
+graphs enabled and with DS4_CUDA_DECODE_GRAPHS=0, the new path is memcheck-clean,
+and the Qwen3.5 host/oracle suites and full static gate pass.  No benchmark is
+repeated because the eligible default-OFF body and graph contents are unchanged.
+
+Upstream: not offered, fork only
+Native-change: refuse Qwen3.5 GDN decode-graph capture unless the forward's verify kernel mode is OFF, and log decode-graph replays under the existing graph log
+Retire-when: upstream shares a position-independent quantized GDN island capture across backends and carries the verify kernel mode in its key or eligibility rule
+Carried-commits: none (authored here)
+---
+ Makefile                              |  18 +++
+ ds4.c                                 |  16 +--
+ ds4_cuda.cu                           |   4 +
+ tests/test_qwen35_verify_graph_live.c | 175 ++++++++++++++++++++++++++
+ 4 files changed, 206 insertions(+), 7 deletions(-)
+ create mode 100644 tests/test_qwen35_verify_graph_live.c
+
+diff --git a/Makefile b/Makefile
+index 41b7e769..113ada00 100644
+--- a/Makefile
++++ b/Makefile
+@@ -1188,6 +1188,24 @@ tests/test_qwen35_verify_live.o: tests/test_qwen35_verify_live.c ds4.h
+ tests/test_qwen35_verify_live: tests/test_qwen35_verify_live.o $(CORE_OBJS)
+ 	$(CC) $(CFLAGS) -o $@ $^ $(METAL_LDLIBS)
+ 
++tests/test_qwen35_verify_graph_live.o: tests/test_qwen35_verify_graph_live.c ds4.h ds4_gpu.h
++	$(CC) $(QUALITY_CFLAGS) -I. -c -o $@ $<
++
++tests/test_qwen35_verify_graph_live: tests/test_qwen35_verify_graph_live.o $(CORE_OBJS)
++ifeq ($(UNAME_S),Darwin)
++	$(CC) $(CFLAGS) -o $@ $^ $(METAL_LDLIBS)
++else
++	$(DS4_LINK) -o $@ $^ $(DS4_LINK_LIBS)
++endif
++
++# The CUDA production boundary for the GDN graph key: default OFF captures and
++# replays, while an ordinary write-back forward under DS4_QWEN35_VERIFY_T1=mma
++# must be refused and must not replay the OFF capture.
++.PHONY: test-qwen35-verify-graph-live
++test-qwen35-verify-graph-live: tests/test_qwen35_verify_graph_live
++	@test -n "$(DS4_QWEN35_MODEL)" || { echo "set DS4_QWEN35_MODEL"; exit 1; }
++	./tests/test_qwen35_verify_graph_live "$(DS4_QWEN35_MODEL)"
++
+ # G3 of the DFlash spec on the dense qwen35 model (Metal):
+ # DS4_QWEN35_MODEL=<gguf> DS4_QWEN35_PROMPTS=<jsonl> DS4_QWEN35_FILLER=<text>,
+ # DS4_QWEN35_VERIFY_LIVE_ARGS for --first, --prompts, --depths, --ctx
+diff --git a/ds4.c b/ds4.c
+index 7eef3b3d..69e0fd6d 100644
+--- a/ds4.c
++++ b/ds4.c
+@@ -61405,13 +61405,14 @@ static bool qwen4_graph_linear_encode(ds4_qwen4_gpu_graph *g, const ds4_model *m
+ 
+ /* Capture the position-independent GDN subgraph when every value its kernels
+  * bake in is stable.  The fused front is the one qwen4_graph_fused selects,
+- * the scan has no snapshot rows to write, and a verify/no-write-back forward
+- * takes the row-saving path before this point, which is never captured.  The
+- * key carries the row count and the write-back mode, and the graph's stable
+- * activation/state buffers, so a different shape or forward cannot replay it.
+- * A replay reads the live model map and the current buffers; a refused or
+- * failed capture executes no work, is retired, and this call's layer is
+- * encoded eagerly again. */
++ * the scan has no snapshot rows to write, and no verify mode touches the body:
++ * a verify/no-write-back forward takes the row-saving path before this point,
++ * and an ordinary forward must be OFF so the projections' verify kernel mode
++ * is the one captured.  The key carries the row count and the write-back mode,
++ * and the graph's stable activation/state buffers, so a different shape or
++ * forward cannot replay it.  A replay reads the live model map and the current
++ * buffers; a refused or failed capture executes no work, is retired, and this
++ * call's layer is encoded eagerly again. */
+ static bool qwen4_graph_linear(ds4_qwen4_gpu_graph *g, const ds4_model *m,
+                                const ds4_layer_weights *l, uint32_t il, uint32_t T) {
+ #if defined(DS4_HAS_QWEN4_GPU)
+@@ -61423,6 +61424,7 @@ static bool qwen4_graph_linear(ds4_qwen4_gpu_graph *g, const ds4_model *m,
+         T != 0u && T <= 8u &&
+         qwen4_graph_fused(g, T) &&
+         !g->snap_after_first && !g->snap_after_second &&
++        g->qwen35_verify_now == DS4_QWEN35_VERIFY_OFF &&
+         ds4_gpu_decode_graphs_supported() != 0;
+ #else
+     const bool graph_ok = false;
+diff --git a/ds4_cuda.cu b/ds4_cuda.cu
+index 4a4a04a8..99df7937 100644
+--- a/ds4_cuda.cu
++++ b/ds4_cuda.cu
+@@ -1157,6 +1157,10 @@ extern "C" int ds4_gpu_decode_graph_begin(const ds4_decode_graph_key *key) {
+         }
+         e->hits++;
+         g_decode_graph_replays++;
++        if (getenv("DS4_CUDA_DECODE_GRAPH_LOG") != NULL) {
++            fprintf(stderr, "ds4: decode graph replay il=%u island=%u (hits %llu)\n",
++                    key->il, key->island, (unsigned long long)e->hits);
++        }
+         return 1;
+     }
+     /* state == 1: capture this encode. */
+diff --git a/tests/test_qwen35_verify_graph_live.c b/tests/test_qwen35_verify_graph_live.c
+new file mode 100644
+index 00000000..bdca0286
+--- /dev/null
++++ b/tests/test_qwen35_verify_graph_live.c
+@@ -0,0 +1,175 @@
++/* Production-boundary check for qwen35 GDN decode graph eligibility.
++ *
++ * One session and one key: an ordinary write-back eval warms the GDN graphs,
++ * a second one captures them, an ordinary eval under DS4_QWEN35_VERIFY_T1=mma
++ * must neither capture nor replay them, and an eval after clearing the mode
++ * replays the original graphs.  The graph log is captured per phase; the
++ * logits at the restored snapshot must stay bit-identical.
++ *
++ * This drives the public engine/session entry points only.  It is not a
++ * generic graph fixture and it adds no production seam; the mode switch is
++ * the existing per-call diagnostic environment variable.
++ *
++ * Usage: test_qwen35_verify_graph_live MODEL
++ */
++#define _GNU_SOURCE
++#include "../ds4.h"
++#include "../ds4_gpu.h"
++
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <unistd.h>
++
++static void die(const char *what, const char *detail) {
++    fprintf(stderr, "test_qwen35_verify_graph_live: %s%s%s\n", what,
++            detail && detail[0] ? ": " : "", detail ? detail : "");
++    exit(2);
++}
++
++typedef struct {
++    unsigned long long captures;
++    unsigned long long replays;
++} graph_log;
++
++static void eval_logged(ds4_session *s, int token, const char *phase, graph_log *out) {
++    fflush(stderr);
++    const int saved = dup(STDERR_FILENO);
++    if (saved < 0) die("cannot duplicate stderr", NULL);
++    FILE *log = tmpfile();
++    if (!log) die("cannot make a graph log file", NULL);
++    if (dup2(fileno(log), STDERR_FILENO) < 0) die("cannot redirect stderr", NULL);
++    char err[256] = {0};
++    const int rc = ds4_session_eval(s, token, err, sizeof(err));
++    fflush(stderr);
++    if (dup2(saved, STDERR_FILENO) < 0) die("cannot restore stderr", NULL);
++    close(saved);
++    rewind(log);
++    char line[1024];
++    while (fgets(line, sizeof(line), log)) {
++        if (strstr(line, "ds4: decode graph captured")) out->captures++;
++        if (strstr(line, "ds4: decode graph replay")) out->replays++;
++    }
++    fclose(log);
++    if (rc != 0) die("eval failed", err);
++    fprintf(stderr, "test_qwen35_verify_graph_live: %s captures=%llu replays=%llu\n",
++            phase, out->captures, out->replays);
++}
++
++static void check_logits(const char *what, const float *want, const float *got, int n) {
++    for (int i = 0; i < n; i++) {
++        if (want[i] != got[i]) {
++            fprintf(stderr,
++                    "test_qwen35_verify_graph_live: %s differs at %d (%.9g vs %.9g)\n",
++                    what, i, (double)want[i], (double)got[i]);
++            exit(1);
++        }
++    }
++}
++
++static void load_or_die(ds4_session *s, const ds4_session_snapshot *snap) {
++    char err[256] = {0};
++    if (ds4_session_load_snapshot(s, snap, err, sizeof(err)) != 0) die("snapshot load failed", err);
++}
++
++int main(int argc, char **argv) {
++    if (argc != 2) {
++        fprintf(stderr, "Usage: %s MODEL\n", argv[0]);
++        return 2;
++    }
++    if (setenv("DS4_CUDA_DECODE_GRAPHS", "1", 1) != 0) die("cannot enable decode graphs", NULL);
++    if (setenv("DS4_CUDA_DECODE_GRAPH_LOG", "1", 1) != 0) die("cannot enable graph logging", NULL);
++    unsetenv("DS4_QWEN35_VERIFY_T1");
++    unsetenv("DS4_QWEN35_VERIFY");
++
++    ds4_engine_options opt = {
++        .model_path = argv[1],
++        .backend = DS4_BACKEND_CUDA,
++        .n_threads = 4,
++        .context_size = 4096,
++    };
++    ds4_engine *engine = NULL;
++    if (ds4_engine_open(&engine, &opt) != 0) die("engine open failed", argv[1]);
++    if (ds4_engine_model_variant(engine) != DS4_VARIANT_BONSAI25) {
++        die("the artifact is not the Bonsai 2.5 variant", argv[1]);
++    }
++    if (ds4_gpu_decode_graphs_supported() == 0) die("decode graphs are not supported", NULL);
++    const int vocab = ds4_engine_vocab_size(engine);
++    if (vocab <= 0) die("engine has no vocabulary", NULL);
++    ds4_session *session = NULL;
++    if (ds4_session_create(&session, engine, 4096) != 0) die("session create failed", NULL);
++
++    /* A prompt longer than one decode front keeps the sync itself eager, so
++     * the first-warm and capture phases below are the only GDN key users. */
++    ds4_tokens prompt = {0};
++    ds4_tokenize_text(engine,
++                      "Graph capture boundary check: the quick brown fox jumps over the lazy dog "
++                      "while the compiler verifies a deterministic short prompt.",
++                      &prompt);
++    while (prompt.len < 16) ds4_tokens_push(&prompt, 1);
++    char err[256] = {0};
++    if (ds4_session_sync(session, &prompt, err, sizeof(err)) != 0) die("sync failed", err);
++    ds4_session_snapshot base = {0};
++    if (ds4_session_save_snapshot(session, &base, err, sizeof(err)) != 0) die("snapshot save failed", err);
++
++    const int first = ds4_session_argmax(session);
++    if (first < 0 || first >= vocab) die("argmax is out of range", NULL);
++
++    float *logits_off = malloc((size_t)vocab * sizeof(float));
++    float *logits_mma = malloc((size_t)vocab * sizeof(float));
++    float *logits_replay = malloc((size_t)vocab * sizeof(float));
++    if (!logits_off || !logits_mma || !logits_replay) die("out of memory", NULL);
++
++    graph_log warm = {0}, capture = {0}, mma = {0}, replay = {0};
++    eval_logged(session, first, "default warm", &warm);
++    if (ds4_session_copy_logits(session, logits_off, vocab) != vocab) die("copy logits failed", NULL);
++    const int second = ds4_session_argmax(session);
++    if (second < 0 || second >= vocab) die("second argmax is out of range", NULL);
++    eval_logged(session, second, "default capture", &capture);
++
++    load_or_die(session, &base);
++    if (setenv("DS4_QWEN35_VERIFY_T1", "mma", 1) != 0) die("cannot set the verify mode", NULL);
++    eval_logged(session, first, "mma ordinary write-back", &mma);
++    if (ds4_session_copy_logits(session, logits_mma, vocab) != vocab) die("copy MMA logits failed", NULL);
++
++    load_or_die(session, &base);
++    unsetenv("DS4_QWEN35_VERIFY_T1");
++    eval_logged(session, first, "default replay", &replay);
++    if (ds4_session_copy_logits(session, logits_replay, vocab) != vocab) die("copy replay logits failed", NULL);
++
++    check_logits("MMA eager logits", logits_off, logits_mma, vocab);
++    check_logits("default replay logits", logits_off, logits_replay, vocab);
++
++    int failed = 0;
++    if (capture.captures == 0) {
++        fprintf(stderr, "test_qwen35_verify_graph_live: default OFF did not capture a GDN graph\n");
++        failed = 1;
++    }
++    if (mma.captures != 0 || mma.replays != 0) {
++        fprintf(stderr,
++                "test_qwen35_verify_graph_live: MMA ordinary write-back used a decode graph "
++                "(captures=%llu replays=%llu)\n", mma.captures, mma.replays);
++        failed = 1;
++    }
++    if (replay.captures != 0 || replay.replays == 0) {
++        fprintf(stderr,
++                "test_qwen35_verify_graph_live: default OFF did not replay its graph after MMA "
++                "(captures=%llu replays=%llu)\n", replay.captures, replay.replays);
++        failed = 1;
++    }
++    printf("{\"default_warm_captures\":%llu,\"default_capture_captures\":%llu,"
++           "\"mma_captures\":%llu,\"mma_replays\":%llu,"
++           "\"default_replay_captures\":%llu,\"default_replay_replays\":%llu,"
++           "\"logits_bitwise\":true,\"pass\":%s}\n",
++           warm.captures, capture.captures, mma.captures, mma.replays,
++           replay.captures, replay.replays, failed ? "false" : "true");
++
++    free(logits_replay);
++    free(logits_mma);
++    free(logits_off);
++    ds4_session_snapshot_free(&base);
++    ds4_tokens_free(&prompt);
++    ds4_session_free(session);
++    ds4_engine_close(engine);
++    return failed ? 1 : 0;
++}

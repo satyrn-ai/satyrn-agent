@@ -1732,12 +1732,15 @@ remain unmet**, and the three-draft host/idle time remains far above the 12 ms
 threshold, so this is a stage result for an author decision and Task 6 was not
 started.
 
-Native head `51a6e318aa24471bf4b3896e547295359e44dd9a` captures the islands and
-is exported as patch 0043 `perf(ds4): capture Bonsai GDN decode islands`.  The
-patch carries `Upstream: not offered, fork only`, a `Native-change:` line, a
-`Retire-when:` line, and `Carried-commits: none (authored here)`.  The series is
-43 patches; patches 0001-0042 differ only in their `[PATCH n/43]` numbering.
-The downstream commit that carries this section ships the regenerated series.
+The Stage 5 capture head `51a6e318aa24471bf4b3896e547295359e44dd9a` is exported
+as patch 0043 `perf(ds4): capture Bonsai GDN decode islands`.  Review fix 1
+adds native head `ae36743011ece388c66a11659deb047498d0a3fe`, exported as patch
+0044 `fix(ds4): refuse decode graphs under verify modes`.  Both patches carry
+`Upstream: not offered, fork only`, a `Native-change:` line, a `Retire-when:`
+line, and `Carried-commits: none (authored here)`.  The series is 44 patches;
+patches 0001-0043 differ only in their `[PATCH n/44]` numbering, and 0044 adds
+the verify-mode eligibility guard and its production-boundary gate.  The
+downstream commit that carries this section ships the regenerated series.
 
 #### Implemented surface
 
@@ -1746,8 +1749,9 @@ for the paired QKV/gate projection, the fused conv/alpha/beta front, the scan,
 the Qwen3.5 output norm and the output projection.  `qwen4_graph_linear` wraps
 that body in the existing decode-graph state machine only when all of these
 hold: the model is Qwen3.5, `1 <= T <= 8`, `qwen4_graph_fused(g, T)` selected
-the fused front, neither scan snapshot flag is set, and the call is not the
-verify/no-write-back path.  The key uses
+the fused front, neither scan snapshot flag is set, the call is not the
+verify/no-write-back path, and the forward's verify kernel mode is OFF.  The
+key uses
 `35u | (T << 8) | (no_write_back << 16)` plus the graph's stable activation,
 qkv, scan-output and block buffers, so a different shape, layer or forward
 cannot replay.  The warm and capture passes run the same encoder, a replay
@@ -1783,13 +1787,83 @@ tools/ds4-cuda.sh make -C .ds4/tree CUDA_ARCH=sm_86 \
   test-qwen35-cuda-attention test-qwen35-host test-qwen35-oracle        # 0, all suites pass
 uv run --frozen prek run --all-files --show-diff-on-failure             # 0, 23 hooks passed
 devenv shell -- ds4-check --model qwen35                                # 0
-devenv shell -- ds4-export --force                                      # 0, 43-patch series
+devenv shell -- ds4-export --force                                      # 0, 44-patch series
 ```
 
 The six-round fixture reports `capture and replay` in the default run and
 `opt-out eager` with `DS4_CUDA_DECODE_GRAPHS=0`.  It first runs as a generic
 decode-graph contract, so the live capture line below, not the fixture alone,
 is the production RED/GREEN evidence.
+
+Review fix 1 adds the production-boundary target and focused memcheck:
+
+```bash
+DS4_QWEN35_MODEL=/tmp/bonsai25-decode-parity-PTQ1_0.gguf \
+  tools/ds4-cuda.sh make -C .ds4/tree CUDA_ARCH=sm_86 \
+  test-qwen35-verify-graph-live                                      # 0
+tools/ds4-cuda.sh compute-sanitizer --tool memcheck --leak-check=no \
+  .ds4/tree/tests/test_qwen35_verify_graph_live \
+  /tmp/bonsai25-decode-parity-PTQ1_0.gguf                            # 0, ERROR SUMMARY: 0 errors
+```
+
+#### Verify-mode eligibility fix and production RED/GREEN
+
+The original predicate checked the no-write-back variant only indirectly by
+returning before the capture path, but omitted `qwen35_verify_now`.  An ordinary
+write-back forward under `DS4_QWEN35_VERIFY_T1=mma` (or
+`DS4_QWEN35_VERIFY=mma`) could therefore hit a key captured in OFF mode and
+replay projection kernels selected for the other mode.  The fix requires
+`g->qwen35_verify_now == DS4_QWEN35_VERIFY_OFF`; the binding variant
+`35u | (T << 8) | (no_write_back << 16)` is unchanged and no key field was
+added.  The no-write-back row-saving path remains ahead of the check.
+
+The new gate in `tests/test_qwen35_verify_graph_live.c` drives only the public
+engine/session APIs.  It syncs a long prompt, saves one snapshot, warms and
+captures the GDN islands under default OFF, then restores the same snapshot and
+sets the existing per-call `DS4_QWEN35_VERIFY_T1=mma` control for the same key.
+It requires the MMA ordinary write-back eval to capture nothing and replay
+nothing, then clears the control and requires the original OFF graph to replay.
+Logits at the restored snapshot are compared bit-for-bit between the default,
+MMA and replay phases.  This is a production boundary, not a test-only seam:
+the mode switch is the diagnostic environment variable the forward already
+reads per call.
+
+RED on parent `51a6e318` before the guard (the replay log was already present
+from the same follow-up; it is diagnostic only):
+
+```
+default warm captures=0 replays=0
+default capture captures=48 replays=0
+mma ordinary write-back captures=0 replays=48
+default replay captures=0 replays=48
+MMA ordinary write-back used a decode graph (captures=0 replays=48)
+exit 1
+```
+
+GREEN on native head `ae367430`:
+
+```
+default warm captures=0 replays=0
+default capture captures=48 replays=0
+mma ordinary write-back captures=0 replays=0
+default replay captures=0 replays=48
+{"default_warm_captures":0,"default_capture_captures":48,
+ "mma_captures":0,"mma_replays":0,
+ "default_replay_captures":0,"default_replay_replays":48,
+ "logits_bitwise":true,"pass":true}
+exit 0
+```
+
+The Bonsai six-round fixture still passes in both graph modes, and the existing
+live harness still shows 48 default captures and 1008 default replays on the
+`ordinary` prompt with exact reference tokens.  An MTP-on single-prompt smoke
+(`BONSAI25_MTP_MODE=on`, three drafts, `p_min=0`) passes with its unchanged
+counters (23 offered, 8 verify calls, 31 verify rows, 4 max rows, 0 serial
+fallbacks) and zero graph captures, so the verify/no-write-back path is
+preserved.  No benchmark is rerun: the guard only refuses ineligible
+non-OFF forwards and the eligible OFF graph body is unchanged, so the Task 5
+throughput and idle measurements remain the source of record and no fresh
+performance claim is made.
 
 #### Live capture gate
 
