@@ -1112,3 +1112,182 @@ The per-prompt offered/call/row sequences (`23,20,23,18,20`,
 `8,7,9,6,7`, `31,27,32,24,27`) do not repeat or grow with prompt index, so no
 cumulative endpoint was carried into a later prompt. Raw logs are under
 `.superpowers/sdd/2026-12-06-bonsai-25-decode-parity/`.
+
+### Decode-parity Task 2: paired F32 GDN alpha/beta projection
+
+Status: **DONE_WITH_CONCERNS.** The F32 GDN front now resolves both projection
+matrices once and accumulates alpha and beta in one launch, on both the ordinary
+and the verify path. Parity and memory checks pass and decode improves over the
+Issue 56 medians, but both decode targets are still unmet, so later decode
+stages remain. This is a performance stage; it does not complete the blocked
+reference matrix or any Metal gate above.
+
+Native head `6cd074c5693f6327f7db37d94558d1b2d60b6551` adds the paired kernel,
+exported as patch 0038 `perf(ds4): pair F32 GDN alpha beta projections`; native
+head `ab7907d05186dfeab684dd9ce369989a75aae311` adds the shape guard below,
+exported as patch 0039 `fix(ds4): refuse wrap-capable paired GDN row lengths`.
+Both patches carry `Upstream: not offered, fork only` or `Native-change:`, a
+`Retire-when:` line, and `Carried-commits: none (authored here)`. The series is
+39 patches. The downstream commits that carry this section ship the regenerated
+series.
+
+#### Implemented surface
+
+`ds4_qwen4_gdn_f32.cuh` launches one 256-thread block per GDN value head and
+accumulates alpha and beta for every row of that head in one kernel, so the
+activation row is read once and the two-launch dense pair disappears on the
+decode path. The vector path reads `float4` only when `K` and every participating
+address are 16-byte aligned; otherwise a scalar path covers odd row lengths and
+4-byte-offset views. Each row has independent accumulators, so a row produces the
+same bytes whether it is launched alone or with seven verify rows.
+
+`ds4_gpu_qwen4_gdn_alpha_beta_f32_tensor` validates both output tensors, the
+activation tensor, both weight ranges, and the alignment of every offset and
+pointer before resolving each weight once and launching exactly one kernel; it
+returns 0 instead of retrying the old pair after a failed launch.
+`ds4_qwen4_cuda.cuh` (ordinary front) and `ds4_qwen35_cuda.cuh` (verify front)
+select it for `type == 0 && T <= 8` and keep the two-dense-product branch for
+every other type or row count. No packing, Q8, tolerance, fallback, or accepted
+row-cap behavior changed.
+
+`ds4_qwen4_gdn_f32.h` carries the shape contract the entry consumes. The kernel
+walks a row with a 32-bit index that advances one 1024-float vector step per
+iteration, so a row length within one step of `UINT32_MAX` wrapped the index to a
+low offset and repeated the accumulation. The tensor and weight byte ranges accept
+such a shape (`T = Hv = 1` has a representable range), so the entry now refuses
+that band: the last accepted row length is `4 294 966 272` and the three test
+cases above it are refused. Every model row length is many orders of magnitude
+smaller, the launch block size comes from the same constants, and the kernel body
+is unchanged, so no accepted shape changes.
+
+#### Correctness, memory, and portable gates
+
+```bash
+tools/ds4-cuda.sh make -C .ds4/tree CUDA_ARCH=sm_86 test-bonsai25-cuda
+compute-sanitizer --tool memcheck --leak-check=no .ds4/tree/tests/test_bonsai25_cuda
+```
+
+The suite exits 0 (`all Bonsai 2.5 CUDA tests passed`) and memcheck reports
+`ERROR SUMMARY: 0 errors` with exit 0. It compares direct paired projections for
+`T=1,2,4,8`, `K=5120`, `Hv=48` against independent double-precision dots, adds an
+odd `K=127`, `Hv=5`, `T=3` case with 4-byte-offset map, input, and output views,
+checks an exactly-zero activation row, proves the two outputs are disjoint, and
+checks guard bytes on both. The front case compares four verify rows byte-for-byte
+with four one-row launches. Refusals cover null tensors, zero `T`/`K`/`Hv`,
+`T=9`, short input and output storage, both truncated weight ranges, both
+overflowing weight ranges, and the wrap-capable row lengths above. Mutating the
+alpha reference to project through beta failed as intended
+(`alpha[0] got 5715.01758 want 5660.12954`), and the pre-fix shape contract failed
+the new wrap assertions (`GDN shape refused: row length one short of a wrapping
+step`) before the bound was added.
+
+The complete static gate is **not** green in this environment: the shared Python
+3.14 hook environment raises `ImportError: cannot import name 'get_execUtor' from
+'_opcode'`, so the Python `prek` hooks cannot run. Ruff check, Ruff format, ty,
+ShellCheck, and actionlint pass, and the failure is unrelated to this C/CUDA/patch
+change. `bash tests/ds4_tools_test.sh` passes (`50 passed, 0 failed`).
+
+#### Exact live parity
+
+Both modes ran the recorded five 24-token prompts against the pinned PTQ1_0
+artifact on `NVIDIA GeForce RTX 3090`, `sm_86`, context 4096:
+
+```bash
+tools/ds4-cuda.sh env \
+  BONSAI25_BACKEND=cuda \
+  BONSAI25_DEVICE_NAME='NVIDIA GeForce RTX 3090' \
+  BONSAI25_MTP_MODE=on BONSAI25_MTP_DRAFT_TOKENS=3 BONSAI25_MTP_P_MIN=0 \
+  BONSAI25_MODEL=/tmp/PTQ-copy.gguf \
+  BONSAI25_REFERENCE="$PWD/tests/e2e/bonsai25/reference.json" \
+  .ds4/tree/tests/test_bonsai25_live
+```
+
+MTP off and on both exited 0: `5/5` prompts passed, `0` token mismatches, no
+truncation, `generated_token_ids` equal to the 24-token references, and worst
+deltas `0.079053` absolute and `0.057912` relative, unchanged from Task 1. The
+MTP-on per-prompt counters are the corrected Task 1 deltas, so Task 2 changed
+neither the counter semantics nor the JSON schema:
+
+| Prompt | drafts_offered | verify_calls | verify_rows | max_rows | serial_calls |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| ordinary | 23 | 8 | 31 | 4 | 0 |
+| xhigh | 20 | 7 | 27 | 4 | 0 |
+| medium | 23 | 9 | 32 | 4 | 0 |
+| native-tool | 18 | 6 | 24 | 4 | 0 |
+| multi-turn | 20 | 7 | 27 | 4 | 0 |
+| **Corpus total** | **104** | **37** | **141** | **4** | **0** |
+
+MTP off reports zero for every counter. Every one of the twelve clean benchmark
+repetitions reported the same `104/37/141/4/0` totals, so per-prompt counter
+integrity holds under repeated runs. These live runs were taken on native
+`6cd074c5`, before the shape guard; the guard only rejects row lengths at the top
+of the 32-bit range, which no model shape can reach, and the CUDA suite above
+re-proves the numerics on the final head.
+
+#### Decode and prefill benchmark
+
+One warmup plus five fresh measured executions per mode on the committed clean
+native head, using the exact loop in the Issue 56 section above with
+`bench-final-*` replaced by `task-2-bench-clean-*`. Rates are total prompt tokens
+over total prefill time and total generated tokens over total decode time per
+execution; there were no prompt-cache hits and no failed prompts.
+
+| MTP | Decode tok/s, median (range) | Prefill tok/s, median | Issue 56 median | Delta | Prism target | Gap to target |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| off | **65.164** (65.027-65.409) | 846.41 | 61.08 | +4.08 (+6.7%) | 100.39 | 35.23 tok/s (35.1%) |
+| on, three drafts | **114.745** (113.529-115.185) | 621.72 | 98.70 | +16.04 (+16.3%) | 176.71 | 61.97 tok/s (35.1%) |
+
+Raw decode rates, measured runs 1-5 excluding the warmup: off `65.027, 65.409,
+65.163, 65.073, 65.283`; on `114.743, 115.071, 113.529, 114.590, 115.185`. The
+spread is under 0.6% of the median in both modes. **Both targets remain unmet**;
+this is the first of the planned decode stages, so the shortfall is a stage
+result, not an accepted end state.
+
+#### Paired versus old projection profile
+
+CUPTI trace of the `ordinary` prompt, MTP off, on the pre-task head
+`814ea513` and on `6cd074c5`. Decode rows are the `gdn_prep` launches with
+`grid_y == 1`; the two `matvec<0>` launches before each decode `conv` are the old
+pair, and the single launch before it is the new paired kernel.
+
+| Stage | Runs | Mean | Median | Total |
+| --- | ---: | ---: | ---: | ---: |
+| alpha (old `matvec<0>`) | 365 | 14.334 us | 14.368 us | 5.232 ms |
+| beta (old `matvec<0>`) | 365 | 14.162 us | 14.272 us | 5.169 ms |
+| **old pair** | 365 | **28.496 us** | **28.672 us** | **10.401 ms** |
+| **new paired kernel** | 372 | **4.388 us** | **4.384 us** | **1.632 ms** |
+| conv (old) | 365 | 3.268 us | 3.264 us | 1.193 ms |
+| conv (new) | 372 | 3.293 us | 3.296 us | 1.225 ms |
+
+The paired kernel is about `6.5x` faster per decode row than the two launches it
+replaces and saves about `24.1 us` per row; `conv` is unchanged within noise. The
+two traces cover slightly different generation lengths (365 versus 372 decode
+rows), so the per-kernel means are the comparable figures, not the totals. The
+full CSVs are local profiling artifacts under the scratch directory and are not
+committed.
+
+#### Open validation caveats
+
+- **Static gate.** The `_opcode.get_execUtor` ImportError blocks the Python
+  `prek` hooks for every commit in this series; lint, format, type, ShellCheck,
+  and actionlint checks are green individually. This needs an environment fix and
+  is not caused by this stage.
+- **Adjacent suite.** `test-qwen4-cuda` still aborts at the pre-existing Q4_K
+  multi-gemv mismatch (`type 12 rows 64 T=2`, `max|d| 4.322e-03`, relative
+  `4.476e-03` at 44). The literal `test-qwen4-kernels` target named by the plan
+  was waived by the controller because its GDN function is inside `__APPLE__` and
+  the target is Darwin-only; production dispatch coverage lives in
+  `test-bonsai25-cuda` instead. Neither was changed to make this stage pass.
+- **Test cleanup.** The two new front tests keep their model maps allocated until
+  process exit because a `cudaHostRegister`ed map has no public unbind; freeing
+  one made a later unrelated `cudaMemcpy` fail under compute-sanitizer. This is a
+  test-lifecycle limitation, not a production leak.
+- **Front scope.** `gdn_prep` transforms alpha and beta in place, so the front test
+  compares one-row against multi-row transformed values; the raw projections are
+  covered by the direct pair test.
+- **Artifact availability.** The pinned artifact
+  `e0fc5f3d47b9c926d52677d303b19df356a2376614b3e1cb9973865fc04ca431` was in place
+  for the live and benchmark runs above. During this evidence round
+  `/tmp/PTQ-copy.gguf` hashed to `44126b007eba0ffb4925181612435626e7728aa194b8281ba6384236c6bdaa84`,
+  which is no recorded packing target, so the harness refused to run and no
+  further live claim is made from this worktree until the pinned file is restored.
