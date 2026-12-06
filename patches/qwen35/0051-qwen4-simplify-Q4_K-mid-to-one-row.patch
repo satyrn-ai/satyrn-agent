@@ -1,0 +1,104 @@
+From b4ba2db25c11dad192998c6af7ab0315a8f3a46c Mon Sep 17 00:00:00 2001
+From: Koudai Aono <koxudaxi@gmail.com>
+Date: Sat, 5 Dec 2026 21:02:26 +0900
+Subject: [PATCH 51/55] qwen4: simplify Q4_K mid to one row
+
+Use one row and one block per candidate iteration to reduce register pressure, retaining generic-bitwise outputs. Keep the mixed production result opt-in rather than promoting it.
+
+Upstream: not offered, fork only
+
+Retire-when: low-pressure Q4_K mid word-load variant is available upstream
+
+Carried-commits: none (authored here)
+---
+ ds4_metal.m       |  8 ++++----
+ metal/qwen4.metal | 22 +++++++++++-----------
+ 2 files changed, 15 insertions(+), 15 deletions(-)
+
+diff --git a/ds4_metal.m b/ds4_metal.m
+index 1c29f646..0a2246bd 100644
+--- a/ds4_metal.m
++++ b/ds4_metal.m
+@@ -48583,7 +48583,7 @@ enum {
+     QWEN4_K_MULTI_GEMV_BF16,
+     QWEN4_K_MULTI_GEMV_BF16_PF4,
+     QWEN4_K_HC_GATE_MIX_BF16_PF,
+-    QWEN4_K_MOE_MID_Q4K_PF,
++    QWEN4_K_MOE_MID_Q4K_WORD,
+     QWEN4_K_COUNT,
+ };
+ 
+@@ -48704,7 +48704,7 @@ static const char *const qwen4_kernel_names[QWEN4_K_COUNT] = {
+     "kernel_qwen4_multi_gemv_bf16",
+     "kernel_qwen4_multi_gemv_bf16_pf4",
+     "kernel_qwen4_hc_gate_mix_bf16_pf",
+-    "kernel_qwen4_moe_mid_q4k_pf",
++    "kernel_qwen4_moe_mid_q4k_word",
+ };
+ 
+ _Static_assert(sizeof(qwen4_kernel_names) / sizeof(qwen4_kernel_names[0]) == QWEN4_K_COUNT,
+@@ -50273,8 +50273,8 @@ int ds4_gpu_qwen4_moe_mid_tensor(
+     if (q4k && ds4_gpu_qwen4_moe_mid_q4k_pf_enabled(weight_type, in_dim, ff_dim, n_tokens)) {
+         uint32_t pf_nsg = (uint32_t)ds4_gpu_env_u64("DS4_QWEN4_Q4K_MID_PF_NSG", 2u, 0u, 64u);
+         if (pf_nsg != 1u && pf_nsg != 2u && pf_nsg != 4u && pf_nsg != 8u) pf_nsg = 2u;
+-        return qwen4_dispatch(QWEN4_K_MOE_MID_Q4K_PF, &args, sizeof(args), b, 7,
+-                              MTLSizeMake((ff_dim + 2u * pf_nsg - 1u) / (2u * pf_nsg), n_out, n_tokens),
++        return qwen4_dispatch(QWEN4_K_MOE_MID_Q4K_WORD, &args, sizeof(args), b, 7,
++                              MTLSizeMake((ff_dim + pf_nsg - 1u) / pf_nsg, n_out, n_tokens),
+                               MTLSizeMake(32u * pf_nsg, 1, 1), 0);
+     }
+     const int kernel = !q4k ? QWEN4_K_MOE_MID : nr == 1u ? QWEN4_K_MOE_MID_Q4K_NR1 : QWEN4_K_MOE_MID_Q4K;
+diff --git a/metal/qwen4.metal b/metal/qwen4.metal
+index 9c68868b..4db995e1 100644
+--- a/metal/qwen4.metal
++++ b/metal/qwen4.metal
+@@ -3746,9 +3746,9 @@ kernel void kernel_qwen4_moe_mid_q4k(
+     }
+ }
+ 
+-/* Per-token Q4_K gate/up with the grouped kernel's word-load decode and two
+- * blocks of lookahead. The lane map, scale/min math, separate accumulators,
+- * and final reductions are unchanged. */
++/* Per-token Q4_K gate/up with the grouped kernel's word-load decode. The
++ * one-row/one-block geometry minimizes register pressure. The lane map,
++ * scale/min math, separate accumulators, and final reductions are unchanged. */
+ static inline uint qwen4_q4k_scb_word(uint3 w, uint i) {
+     return ((((i < 4u) ? w.x : i < 8u ? w.y : w.z) >> (8u * (i & 3u))) & 0xFFu);
+ }
+@@ -3769,7 +3769,7 @@ static inline float2 qwen4_q4k_ds_dmin_word(uint d, uint3 sc, uint group) {
+     return float2(d0 * (float)s, dmin0 * (float)m);
+ }
+ 
+-kernel void kernel_qwen4_moe_mid_q4k_pf(
++kernel void kernel_qwen4_moe_mid_q4k_word(
+         constant ds4_metal_args_qwen4_moe & args,
+         device const char *gate_base,
+         device const char *up_base,
+@@ -3782,7 +3782,7 @@ kernel void kernel_qwen4_moe_mid_q4k_pf(
+         ushort3 ntg [[threads_per_threadgroup]],
+         ushort tiisg [[thread_index_in_simdgroup]],
+         ushort sgitg [[simdgroup_index_in_threadgroup]]) {
+-    constexpr uint NR = 2u;
++    constexpr uint NR = 1u;
+     const uint slot = tgpig.y, tok = tgpig.z;
+     const uint n_out = args.n_slots + args.has_shared;
+     const uint row0 = (tgpig.x * (ntg.x / 32u) + (uint)sgitg) * NR;
+@@ -3813,12 +3813,12 @@ kernel void kernel_qwen4_moe_mid_q4k_pf(
+     const uint group = tiisg / 4u, l = (tiisg % 4u) * 8u;
+     const uint shift = (group & 1u) * 4u;
+     float sumg[NR] = {0.0f}, sumu[NR] = {0.0f};
+-    for (uint ib = 0; ib < nb; ib += 2u) {
+-        const uint nj = min(2u, nb - ib);
+-        uint gd[2][NR], ud[2][NR];
+-        uint3 gsc[2][NR], usc[2][NR];
+-        uint2 gq[2][NR], uq[2][NR];
+-        float y[2][8];
++    for (uint ib = 0; ib < nb; ib += 1u) {
++        const uint nj = min(1u, nb - ib);
++        uint gd[1][NR], ud[1][NR];
++        uint3 gsc[1][NR], usc[1][NR];
++        uint2 gq[1][NR], uq[1][NR];
++        float y[1][8];
+         for (uint b = 0; b < 2u; b++) {
+             if (b >= nj) continue;
+             for (uint r = 0; r < NR && row0 + r < args.out_rows; r++) {

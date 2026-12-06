@@ -1,0 +1,193 @@
+From 95736ca9ea7df7a5114c35bc2c35cc3e701ae9fa Mon Sep 17 00:00:00 2001
+From: Koudai Aono <koxudaxi@gmail.com>
+Date: Sat, 5 Dec 2026 03:38:15 +0900
+Subject: [PATCH 30/55] qwen4: add opt-in BF16 decode combine norm
+
+Instantiate combine-normalization for BF16 inject weights, accept them in the host wrapper, and keep the fusion opt-in behind a dedicated predicate so the Q8 pair remains unchanged. CUDA delegates to its existing predicate and ROCm stays disabled. Cover exact output/guards, both alias rejections, and the enable override.
+
+Upstream: not offered, fork only
+
+Retire-when: upstream Metal combine-norm supports BF16 injection with equivalent tests and device gating
+
+Carried-commits: none (authored here)
+---
+ ds4.c                      |  4 ++--
+ ds4_gpu.h                  |  4 +++-
+ ds4_metal.m                | 13 +++++++++++--
+ ds4_qwen4_cuda.cuh         |  1 +
+ ds4_rocm_unavailable.cu    |  2 ++
+ metal/qwen4.metal          |  1 +
+ tests/test_qwen4_kernels.c | 21 ++++++++++++++++-----
+ 7 files changed, 36 insertions(+), 10 deletions(-)
+
+diff --git a/ds4.c b/ds4.c
+index 9e608307..8d0a41c6 100644
+--- a/ds4.c
++++ b/ds4.c
+@@ -61707,8 +61707,8 @@ static bool qwen4_graph_forward_tokens(ds4_qwen4_gpu_graph *g, const ds4_model *
+             ok = qwen4_graph_apply_steering_attn(g, il, T);
+         }
+         QWEN4_PROF(ds4_qwen4_layer_is_linear(il) ? 2 : 3);
+-        if (T == 1u && !g->mtp_R && DS4_N_HC == 4u && ds4_gpu_qwen4_decode_fusions_enabled() &&
+-            l->hc_ffn_inject->type == DS4_TENSOR_F16) {
++        if (T == 1u && !g->mtp_R && DS4_N_HC == 4u && ds4_gpu_qwen4_hc_combine_norm_enabled() &&
++            (l->hc_ffn_inject->type == DS4_TENSOR_F16 || l->hc_ffn_inject->type == DS4_TENSOR_BF16)) {
+             if (ok) ok = ds4_gpu_qwen4_hc_combine_norm_tensor(g->hc_u, g->blk, g->inj,
+                 g->xn, g->inj_alt, g->R, m->map, m->size, l->hc_ffn_norm->abs_offset,
+                 l->hc_ffn_inject->abs_offset, l->hc_ffn_inject->type, T, DS4_N_EMBD, DS4_N_HC, DS4_N_HC, DS4_RMS_EPS);
+diff --git a/ds4_gpu.h b/ds4_gpu.h
+index 81e41819..32958a16 100644
+--- a/ds4_gpu.h
++++ b/ds4_gpu.h
+@@ -3540,7 +3540,9 @@ int ds4_gpu_qwen4_argmax_tensor(ds4_gpu_tensor *out_idx, ds4_gpu_tensor *scratch
+                                const ds4_gpu_tensor *logits, uint32_t n_vocab);
+ /* M3 Ultra decode defaults; DS4_QWEN4_DECODE_FUSIONS=0 restores old paths. */
+ int ds4_gpu_qwen4_decode_fusions_enabled(void);
+-/* Single-token F16 injection: old_R/old_inj and next_R/inj_part must be distinct. */
++/* Opt-in HC combine-norm; DS4_QWEN4_HC_COMBINE_NORM=1 enables it. */
++int ds4_gpu_qwen4_hc_combine_norm_enabled(void);
++/* Single-token F16 or BF16 injection: old_R/old_inj and next_R/inj_part must be distinct. */
+ int ds4_gpu_qwen4_hc_combine_norm_tensor(
+         ds4_gpu_tensor *next_R, const ds4_gpu_tensor *blk, const ds4_gpu_tensor *old_inj,
+         ds4_gpu_tensor *xn, ds4_gpu_tensor *inj_part, const ds4_gpu_tensor *R,
+diff --git a/ds4_metal.m b/ds4_metal.m
+index c8d06414..196f0a45 100644
+--- a/ds4_metal.m
++++ b/ds4_metal.m
+@@ -48574,6 +48574,7 @@ enum {
+     QWEN4_K_HC_NORM_REUSE_BF16,
+     QWEN4_K_HC_GATE_MIX_BF16,
+     QWEN4_K_HC_GATE_MIX_PAIR_BF16,
++    QWEN4_K_HC_COMBINE_NORM_BF16,
+     QWEN4_K_COUNT,
+ };
+ 
+@@ -48689,6 +48690,7 @@ static const char *const qwen4_kernel_names[QWEN4_K_COUNT] = {
+     "kernel_qwen4_hc_norm_reuse_bf16",
+     "kernel_qwen4_hc_gate_mix_bf16",
+     "kernel_qwen4_hc_gate_mix_pair_bf16",
++    "kernel_qwen4_hc_combine_norm_bf16",
+ };
+ 
+ typedef struct {
+@@ -48891,6 +48893,12 @@ int ds4_gpu_qwen4_decode_fusions_enabled(void) {
+     return override >= 0 ? override : ds4_gpu_device_name_contains("M3 Ultra");
+ }
+ 
++int ds4_gpu_qwen4_hc_combine_norm_enabled(void) {
++    const int override = ds4_gpu_env_bool("DS4_QWEN4_HC_COMBINE_NORM");
++    /* Measured slightly slower on M4 Max, so keep it opt-in for now. */
++    return override >= 0 ? override : 0;
++}
++
+ int ds4_gpu_qwen4_hc_combine_norm_tensor(
+         ds4_gpu_tensor *next_R, const ds4_gpu_tensor *blk, const ds4_gpu_tensor *old_inj,
+         ds4_gpu_tensor *xn, ds4_gpu_tensor *inj_part, const ds4_gpu_tensor *R,
+@@ -48901,7 +48909,7 @@ int ds4_gpu_qwen4_hc_combine_norm_tensor(
+     struct { uint32_t n_tokens, n_embd, n_hc, n_inject; float eps; uint32_t pad0, pad1, pad2; } args =
+         { n_tokens, n_embd, n_hc, n_inject, eps, 0, 0, 0 };
+     qwen4_bind b[8];
+-    if (n_tokens != 1u || weight_type != 1u || n_inject != n_hc) return 0;
++    if (n_tokens != 1u || (weight_type != 1u && weight_type != 30u) || n_inject != n_hc) return 0;
+     if (ds4_gpu_tensor_buffer(next_R) == ds4_gpu_tensor_buffer(R) ||
+         ds4_gpu_tensor_buffer(inj_part) == ds4_gpu_tensor_buffer(old_inj)) return 0;
+     if (n_tokens == 0 || n_embd == 0 || n_hc == 0 || n_hc > 8 || n_inject > 4 || wrow == 0 || (dim % 32) != 0 ||
+@@ -48924,7 +48932,8 @@ int ds4_gpu_qwen4_hc_combine_norm_tensor(
+     if (!qwen4_bind_tensor(&b[5], next_R, dim * sizeof(float), "combine norm next R") ||
+         !qwen4_bind_tensor(&b[6], blk, n_embd * sizeof(float), "combine norm block") ||
+         !qwen4_bind_tensor(&b[7], old_inj, n_hc * DS4_QWEN4_HC_CHUNKS * n_hc * sizeof(float), "combine norm old inject")) return 0;
+-    return qwen4_dispatch(QWEN4_K_HC_COMBINE_NORM, &args, sizeof(args), b, 8,
++    return qwen4_dispatch(weight_type == 30u ? QWEN4_K_HC_COMBINE_NORM_BF16 : QWEN4_K_HC_COMBINE_NORM,
++                          &args, sizeof(args), b, 8,
+         MTLSizeMake(n_hc * DS4_QWEN4_HC_CHUNKS, 1, 1), MTLSizeMake(128, 1, 1), 0);
+ }
+ 
+diff --git a/ds4_qwen4_cuda.cuh b/ds4_qwen4_cuda.cuh
+index 7453c4c1..9b6f6d46 100644
+--- a/ds4_qwen4_cuda.cuh
++++ b/ds4_qwen4_cuda.cuh
+@@ -2296,6 +2296,7 @@ extern "C" int ds4_gpu_qwen4_gdn_front_tensor(ds4_gpu_tensor *qkv, ds4_gpu_tenso
+ }
+ 
+ extern "C" int ds4_gpu_qwen4_decode_fusions_enabled(void) { return 1; }
++extern "C" int ds4_gpu_qwen4_hc_combine_norm_enabled(void) { return 0; }
+ 
+ extern "C" int ds4_gpu_qwen4_hc_combine_norm_tensor(ds4_gpu_tensor *next, const ds4_gpu_tensor *blk,
+         const ds4_gpu_tensor *oldinj, ds4_gpu_tensor *xn, ds4_gpu_tensor *inj, const ds4_gpu_tensor *R,
+diff --git a/ds4_rocm_unavailable.cu b/ds4_rocm_unavailable.cu
+index 9883a95d..be0a578c 100644
+--- a/ds4_rocm_unavailable.cu
++++ b/ds4_rocm_unavailable.cu
+@@ -7,6 +7,8 @@
+ 
+ #define ROCM_UNAVAILABLE_INT(name) extern "C" int name(...) { return 0; }
+ 
++ROCM_UNAVAILABLE_INT(ds4_gpu_qwen4_hc_combine_norm_enabled)
++
+ ROCM_UNAVAILABLE_INT(ds4_gpu_add_xdev_tensor)
+ ROCM_UNAVAILABLE_INT(ds4_gpu_attention_decode_rows_rope_tensor)
+ ROCM_UNAVAILABLE_INT(ds4_gpu_attention_output_low_q4_K_slice_tensor)
+diff --git a/metal/qwen4.metal b/metal/qwen4.metal
+index addd9eb8..7ebd7ed6 100644
+--- a/metal/qwen4.metal
++++ b/metal/qwen4.metal
+@@ -5474,6 +5474,7 @@ template [[host_name("kernel_qwen4_hc_combine_norm_" #SUFFIX)]] \
+ kernel void kernel_qwen4_hc_combine_norm<W>(constant ds4_metal_args_qwen4_hc_norm &, device const float *, \
+         device const float *, device const char *, device float *, device float *, device float *, device const float *, device const float *, uint3, ushort, ushort3, ushort, ushort);
+ QWEN4_HC_COMBINE_NORM_INSTANCE(f16, qwen4_w_f16)
++QWEN4_HC_COMBINE_NORM_INSTANCE(bf16, qwen4_w_bf16)
+ 
+ /* Disjoint output grids retain the standalone Q8 reduction trees. */
+ kernel void kernel_qwen4_q8_concat(
+diff --git a/tests/test_qwen4_kernels.c b/tests/test_qwen4_kernels.c
+index 77043ee8..0dd7cfce 100644
+--- a/tests/test_qwen4_kernels.c
++++ b/tests/test_qwen4_kernels.c
+@@ -2361,15 +2361,24 @@ static void check_exact_f32(const char *what, const float *got, const float *ref
+ }
+ 
+ static void test_decode_fusions(arena_t *a) {
++    setenv("DS4_QWEN4_HC_COMBINE_NORM", "0", 1);
++    require_ok(!ds4_gpu_qwen4_hc_combine_norm_enabled(), "combine norm disabled by env");
++    setenv("DS4_QWEN4_HC_COMBINE_NORM", "1", 1);
++    require_ok(ds4_gpu_qwen4_hc_combine_norm_enabled(), "combine norm enabled by env");
++    unsetenv("DS4_QWEN4_HC_COMBINE_NORM");
+     const uint32_t hc = 4u, guard = 17u;
+     /* Check the whole residual -> normalization -> injection boundary,
+      * including writes at the end of each buffer and rejected aliasing. */
+     const uint32_t widths[] = {64u, 2560u};
+-    for (uint32_t wi = 0; wi < 2u; ++wi) {
++    const uint32_t types[] = {1u, 30u};
++    for (uint32_t ti = 0; ti < 2u; ++ti) for (uint32_t wi = 0; wi < 2u; ++wi) {
++        const uint32_t type = types[ti];
+         const uint32_t e = widths[wi], dim = hc * e, ni = hc * DS4_QWEN4_HC_CHUNKS * hc;
+         double *shadow = NULL;
+         const uint64_t gamma = arena_f32(a, dim, &shadow, .8f, 1.2f); free(shadow);
+-        const uint64_t inject = arena_f16(a, (uint64_t)hc * dim, &shadow, .1f); free(shadow);
++        const uint64_t inject = type == 1u ? arena_f16(a, (uint64_t)hc * dim, &shadow, .1f)
++                                           : arena_bf16(a, (uint64_t)hc * dim, &shadow, .1f);
++        free(shadow);
+         float *r = rand_vec(dim, 1.f), *blk = rand_vec(e, 1.f), *inj = rand_vec(ni, .1f);
+         ds4_gpu_tensor *old = upload(r, dim), *block = upload(blk, e), *oldinj = upload(inj, ni);
+         ds4_gpu_tensor *seq = upload(NULL, dim + guard), *next = upload(NULL, dim + guard);
+@@ -2379,15 +2388,17 @@ static void test_decode_fusions(arena_t *a) {
+         ds4_gpu_tensor *buffers[] = {next, xs, xf, is, ifused};
+         for (uint32_t i = 0; i < 5; ++i) require_ok(ds4_gpu_tensor_fill_f32(buffers[i], 17.25f, (i < 3 ? dim : ni) + guard), "fusion guard fill");
+         require_ok(ds4_gpu_begin_commands() && ds4_gpu_qwen4_hc_combine_tensor(seq, block, oldinj, 1, e, hc) &&
+-            ds4_gpu_qwen4_hc_norm_tensor(xs, is, seq, a->base, a->size, gamma, inject, 1, 1, e, hc, hc, 1.e-6f) &&
++            ds4_gpu_qwen4_hc_norm_tensor(xs, is, seq, a->base, a->size, gamma, inject, type, 1, e, hc, hc, 1.e-6f) &&
+             ds4_gpu_qwen4_hc_combine_norm_tensor(next, block, oldinj, xf, ifused, old, a->base, a->size,
+-                gamma, inject, 1, 1, e, hc, hc, 1.e-6f) && ds4_gpu_end_commands(), "combined normalization");
++                gamma, inject, type, 1, e, hc, hc, 1.e-6f) && ds4_gpu_end_commands(), "combined normalization");
+         float *expected = malloc((dim + guard) * sizeof(float)), *actual = malloc((dim + guard) * sizeof(float));
+         ds4_gpu_tensor *left[] = {seq, xs, is}, *right[] = {next, xf, ifused};
+         for (uint32_t i = 0; i < 3; ++i) {
+             uint32_t n = (i == 2 ? ni : dim) + guard;
+             require_ok(ds4_gpu_tensor_read(left[i], 0, expected, n * 4u) && ds4_gpu_tensor_read(right[i], 0, actual, n * 4u), "fusion read");
+-            check_exact_f32("combine norm output and guard", actual, expected, n);
++            char fusion_name[96];
++            snprintf(fusion_name, sizeof(fusion_name), "combine norm output and guard buffer %u type %u", i, type);
++            check_exact_f32(fusion_name, actual, expected, n);
+         }
+         require_ok(!ds4_gpu_qwen4_hc_combine_norm_tensor(old, block, oldinj, xf, ifused, old,
+             a->base, a->size, gamma, inject, 1, 1, e, hc, hc, 1.e-6f), "reject residual alias");

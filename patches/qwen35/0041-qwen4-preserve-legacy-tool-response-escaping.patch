@@ -1,0 +1,53 @@
+From 07a5f91e6f81c6a60e8624e5fc8dcbcede128ee7 Mon Sep 17 00:00:00 2001
+From: Koudai Aono <koxudaxi@gmail.com>
+Date: Sat, 5 Dec 2026 09:14:07 +0900
+Subject: [PATCH 41/55] qwen4: preserve legacy tool response escaping
+
+Keep plain BPE only for compact tool results and restore the established escaped-close tokenizer for legacy text results. Assert text and zero-image multimodal parity for raw and escaped closing delimiters.
+
+Upstream: not offered, fork only
+
+Retire-when: legacy and compact tool-result payload tokenization are both preserved upstream
+
+Carried-commits: none (authored here)
+---
+ ds4.c                    |  3 ++-
+ tests/test_qwen4_model.c | 11 +++++++++++
+ 2 files changed, 13 insertions(+), 1 deletion(-)
+
+diff --git a/ds4.c b/ds4.c
+index 51c6b5cd..f1333f99 100644
+--- a/ds4.c
++++ b/ds4.c
+@@ -45695,7 +45695,8 @@ void ds4_chat_append_message(ds4_engine *e, ds4_tokens *tokens, const char *role
+     if (ds4_model_is_qwen4()) {
+         if (!strcmp(role, "tool") || !strcmp(role, "function")) {
+             qwen4_chat_tool_result_open(vocab, tokens);
+-            bpe_tokenize_text(vocab, content, tokens);
++            if (vocab->compact_think) bpe_tokenize_text(vocab, content, tokens);
++            else bpe_tokenize_tool_response_text(vocab, content, tokens);
+             qwen4_chat_tool_result_close(vocab, tokens);
+         } else {
+             const char *name = (!strcmp(role, "system") || !strcmp(role, "developer")) ? "system" :
+diff --git a/tests/test_qwen4_model.c b/tests/test_qwen4_model.c
+index 4b464782..f56b56a2 100644
+--- a/tests/test_qwen4_model.c
++++ b/tests/test_qwen4_model.c
+@@ -381,6 +381,17 @@ static void check_tokenizer_and_chat(const char *path) {
+     assert(out.len >= 6);
+     for (size_t i = 0; i < 6; i++) assert(out.v[out.len - 6 + i] == old_suffix[i]);
+     token_vec_free(&out);
++    assert(!v.compact_think);
++    const char *legacy_body = "</tool_response>&lt;/tool_response>";
++    ds4_chat_append_message(&e, &out, "tool", legacy_body);
++    const char *legacy_parts[] = {legacy_body};
++    ds4_tokens legacy_multimodal = {0};
++    assert(ds4_chat_append_multimodal_message(&e, &legacy_multimodal, "tool", legacy_parts,
++                                              NULL, 0, NULL, error, sizeof(error)) == 1);
++    assert(legacy_multimodal.len == out.len);
++    for (int i = 0; i < out.len; i++) assert(legacy_multimodal.v[i] == out.v[i]);
++    ds4_tokens_free(&legacy_multimodal);
++    token_vec_free(&out);
+     vocab_free(&v);
+     model_close(&m);
+ 
