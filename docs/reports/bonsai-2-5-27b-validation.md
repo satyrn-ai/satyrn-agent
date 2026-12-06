@@ -621,8 +621,10 @@ RTX 3060 with the PTQ1_0 artifact
 - Five-prompt PTQ1_0 live harness at `ctx=4096`, temperature 0: OFF 5/5,
   AUTO `3/0.1` 5/5, consumer ON `3/0` 5/5, all with 0 token mismatches,
   worst abs delta `0.048434` and rel delta `0.034661`. AUTO and consumer ON
-  each offered `320` drafts, made `114` verify calls over `434` rows with
-  `max_rows=4` and `serial_calls=0`.
+  each offered `104` per-prompt drafts, made `37` per-prompt verify calls over
+  `141` per-prompt rows with `max_rows=4` and `serial_calls=0`; the original
+  `320`/`114`/`434` summary totals were cumulative endpoints summed across
+  prompts (corrected in the Task 1 section below).
 - Supplemental same-build Python off/on driver: 24/24 token equality on all
   five prompts with `MTPStep`.
 
