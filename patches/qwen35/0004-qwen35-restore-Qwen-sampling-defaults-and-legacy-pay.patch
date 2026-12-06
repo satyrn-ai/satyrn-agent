@@ -1,7 +1,7 @@
 From 25bc15d79e1d1e4388f31ea3f553a8d02906a69b Mon Sep 17 00:00:00 2001
 From: Koudai Aono <koxudaxi@gmail.com>
 Date: Tue, 6 Oct 2026 15:10:05 +0900
-Subject: [PATCH 04/40] qwen35: restore Qwen sampling defaults and legacy
+Subject: [PATCH 04/41] qwen35: restore Qwen sampling defaults and legacy
  payload predicate
 
 Upstream: offer upstream with the libds4 target

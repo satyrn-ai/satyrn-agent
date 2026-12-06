@@ -1,7 +1,7 @@
 From 1178b57b970efd4e2c0b01ff21c620f1e78f2eca Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Roch=C3=A9=20Compaan?= <roche@upfrontsoftware.co.za>
 Date: Thu, 3 Dec 2026 14:16:13 +0200
-Subject: [PATCH 24/40] Fix short MTP continuation syncs on CUDA
+Subject: [PATCH 24/41] Fix short MTP continuation syncs on CUDA
 
 A one-token continuation sync after a built-in MTP block selected the MMA
 kernel mode used by verify.  The forward then skipped the inline MTP

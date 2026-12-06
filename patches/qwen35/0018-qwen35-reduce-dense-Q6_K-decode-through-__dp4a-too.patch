@@ -1,7 +1,7 @@
 From 9c6fb7d9995d6b32fc7f44e5315414f19bee92d1 Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Roch=C3=A9=20Compaan?= <roche@upfrontsoftware.co.za>
 Date: Thu, 12 Nov 2026 21:02:52 +0200
-Subject: [PATCH 18/40] qwen35: reduce dense Q6_K decode through __dp4a too
+Subject: [PATCH 18/41] qwen35: reduce dense Q6_K decode through __dp4a too
 
 Q6_K is 27% of the bytes this checkpoint streams per token and was still on the
 float path. Its 210-byte block stride leaves most blocks off a 4-byte boundary,

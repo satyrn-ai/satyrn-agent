@@ -1,0 +1,1842 @@
+From ca3b407d13807f96ae596edb02ca1c4ae286db62 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Roch=C3=A9=20Compaan?= <roche@upfrontsoftware.co.za>
+Date: Sun, 6 Dec 2026 12:41:55 +0200
+Subject: [PATCH 41/41] perf(ds4): fuse Bonsai FWHT and planar Q8 production
+
+The Bonsai decode graph ran a folded ternary projection as three launches:
+the 1024-value normalized block transform, the planar Q8_1 production the
+PTQ1_0 product consumes, and the product, with the transformed row written
+to and read back from global memory between the first two.  The transform
+and the production are now one launch.  One CUDA block owns a transform
+block, loads it through the reference's value-head permutation and the
+explicit sign table, runs the butterfly in shared memory, and encodes the
+established layout - eight 16-byte code planes and four half2 (scale, exact
+integer sum) pairs per 128 values - straight out of the same shared memory,
+so the transformed row never leaves the block.  The PTQ1_0 product follows
+in the second launch, and the activation clear stays a memset node, so a
+captured decode graph holds exactly two kernel nodes for the stage.
+
+The sign order, the permutation, the butterfly stages and the 1/sqrt(1024)
+forward normalization moved into cuda/mmq/bonsai25_fwht.cuh, which the
+standalone transform kernel now calls too, so the fused values cannot drift
+from the standalone ones; the standalone kernel's emitted arithmetic is
+unchanged.  The product launch is the one the unfused entry already ran:
+both now share ds4_mmq_ptq1_planar_product, so their memset plus product
+sequence and their zero-code, zero-scale and fp16-scale arithmetic are the
+same call.
+
+Selection is narrow: qwen4_graph_gemv takes the fused tensor entry only for
+a forward PTQ1_0 transform whose shape both the fused grid and the planar
+product accept (1..8 rows, a 1024-value block, a width of whole transform
+blocks, one device tile) and only while MMQ is enabled.  Everything else -
+the inverse direction, block 128 or 256 rows, a 1536-value row, MMQ off -
+keeps the standalone transform plus the old product, and the support query
+answers before the weight resolver can register model pages.  A failed
+fused launch returns failure instead of retrying the old path, which would
+write the output twice.
+
+The Bonsai suite drives the fused stage through the public tensor entries
+against the double-precision reference for 1/2/4/8 rows of 1024 and 5120
+values, three valid value-head permutations, a nonzero sign offset, zero
+rows, an all-negative sign table and non-finite sources; it reads the fused
+planar buffer directly to pin each zero block's half2 zero scale and zero
+integer sum, compares the fused forward with the standalone transform plus
+product over the same inputs, and proves the support query and the tensor
+entry refuse every unsupported shape before a guard byte moves.  The MMQ
+graph-count test captures the fused entry for N 1..8 and requires two
+kernel nodes and one memset, replay finite and repeatable.  Mutating one
+sign of the expected activation or the reference's rounding rule fails the
+numerical cases; all three binaries report zero compute-sanitizer errors.
+
+Upstream: not offered, fork only
+Native-change: the Bonsai forward ternary projection runs the normalized block transform and the planar Q8_1 production in one shared-memory kernel instead of two launches with the transformed row in global memory
+Retire-when: upstream mmq grows a fused normalized-Hadamard-plus-Q8 activation producer, or the Bonsai transform is expressed as a graph linear layer
+Carried-commits: none (authored here)
+---
+ Makefile                      |  11 +-
+ cuda/mmq/bonsai25_fwht.cuh    |  87 +++++
+ cuda/mmq/ds4_bonsai25_fwht.cu | 160 ++++++++
+ cuda/mmq/ds4_mmq.cu           | 121 +++++-
+ cuda/mmq/ds4_mmq.h            |  52 +++
+ ds4.c                         |  28 ++
+ ds4_bonsai25_cuda.cuh         | 122 ++++--
+ ds4_gpu.h                     |  26 ++
+ tests/bonsai25_test.c         |  55 +++
+ tests/bonsai25_test.h         |  20 +
+ tests/qwen35_cuda_test.c      |  21 +
+ tests/qwen35_cuda_test.h      |   9 +
+ tests/test_bonsai25_cuda.c    | 710 +++++++++++++++++++++++++++++++++-
+ tests/test_cuda_q8_0_gemv.cu  |  75 ++++
+ 14 files changed, 1446 insertions(+), 51 deletions(-)
+ create mode 100644 cuda/mmq/bonsai25_fwht.cuh
+ create mode 100644 cuda/mmq/ds4_bonsai25_fwht.cu
+
+diff --git a/Makefile b/Makefile
+index 04f936b0..41b7e769 100644
+--- a/Makefile
++++ b/Makefile
+@@ -52,7 +52,7 @@ endif
+ NVCCFLAGS ?= -O3 -g -lineinfo --use_fast_math $(NVCC_ARCH_FLAGS) -Xcompiler $(NATIVE_CPU_FLAG) -Xcompiler -pthread
+ # Vendored llama.cpp mmq prefill tier (cuda/mmq/, see cuda/mmq/VENDOR.md).
+ MMQ_INCLUDES := -Icuda/mmq
+-MMQ_OBJS := cuda/mmq/ds4_ggml_stubs.o cuda/mmq/ds4_mmq.o cuda/mmq/ds4_mmq_d2r.o cuda/mmq/quantize.o cuda/mmq/mmid.o cuda/mmq/mmvq.o cuda/mmq/ds4_repack.o
++MMQ_OBJS := cuda/mmq/ds4_ggml_stubs.o cuda/mmq/ds4_mmq.o cuda/mmq/ds4_bonsai25_fwht.o cuda/mmq/ds4_mmq_d2r.o cuda/mmq/quantize.o cuda/mmq/mmid.o cuda/mmq/mmvq.o cuda/mmq/ds4_repack.o
+ CORE_OBJS = ds4.o ds4_image.o ds4_distributed.o ds4_tp.o ds4_ssd.o ds4_cuda.o ds4_layer_pack.o ds4_engram.o $(MMQ_OBJS)
+ CPU_CORE_OBJS = ds4_cpu.o ds4_image.o ds4_distributed.o ds4_tp.o ds4_ssd.o ds4_layer_pack.o
+ CUDA_LDLIBS ?= -lm -Xcompiler -pthread -L$(CUDA_HOME)/targets/sbsa-linux/lib -L$(CUDA_HOME)/lib64 -lcudart -lcublas
+@@ -557,7 +557,7 @@ tests/test_cuda_router_stream: tests/test_cuda_router_stream.o ds4_cuda.o ds4_im
+ test-cuda-router-stream: tests/test_cuda_router_stream
+ 	./tests/test_cuda_router_stream
+ 
+-tests/test_cuda_q8_0_gemv.o: tests/test_cuda_q8_0_gemv.cu ds4_gpu.h cuda/mmq/ds4_mmq.h
++tests/test_cuda_q8_0_gemv.o: tests/test_cuda_q8_0_gemv.cu ds4_gpu.h cuda/mmq/ds4_mmq.h cuda/mmq/bonsai25_fwht.cuh
+ 	$(NVCC) $(NVCCFLAGS) -std=c++17 -I. -c -o $@ $<
+ 
+ tests/test_cuda_q8_0_gemv: tests/test_cuda_q8_0_gemv.o ds4_cuda.o ds4_image.o $(MMQ_OBJS)
+@@ -1215,7 +1215,7 @@ tests/test_dflash_live: tests/test_dflash_live.o $(CORE_OBJS)
+ 
+ ds4.o ds4_cpu.o ds4_cpu_test_hooks.o ds4_cuda_test_hooks.o ds4_metal.o ds4_cuda.o ds4_rocm.o tests/test_qwen4_cuda.o tests/test_qwen4_kernels.o tests/test_qwen4_ngram_state.o: ds4_qwen4_vision.h
+ 
+-ds4_cuda.o: ds4_cuda.cu ds4_gpu.h ds4_residency.h ds4_gpu_copy.h ds4_gpu_tp.h ds4_gpu_mgpu.h ds4_linux_memory.h ds4_deepseek41_gpu.h ds4_deepseek41_cuda.cuh ds4_glm53_vision_gpu.cuh ds4_deepseek4_vision_gpu.cuh ds4_qwen4_cuda.cuh ds4_qwen4_gdn_f32.cuh ds4_qwen4_gdn_f32.h ds4_qwen35_cuda.cuh ds4_bonsai25_cuda.cuh ds4_image.h ds4_iq2_tables_cuda.inc cuda/mmq/ds4_mmq.h
++ds4_cuda.o: ds4_cuda.cu ds4_gpu.h ds4_residency.h ds4_gpu_copy.h ds4_gpu_tp.h ds4_gpu_mgpu.h ds4_linux_memory.h ds4_deepseek41_gpu.h ds4_deepseek41_cuda.cuh ds4_glm53_vision_gpu.cuh ds4_deepseek4_vision_gpu.cuh ds4_qwen4_cuda.cuh ds4_qwen4_gdn_f32.cuh ds4_qwen4_gdn_f32.h ds4_qwen35_cuda.cuh ds4_bonsai25_cuda.cuh cuda/mmq/bonsai25_fwht.cuh ds4_image.h ds4_iq2_tables_cuda.inc cuda/mmq/ds4_mmq.h
+ 	$(NVCC) $(NVCCFLAGS) -c -o $@ ds4_cuda.cu
+ 
+ # Vendored mmq pieces (see cuda/mmq/VENDOR.md).  ds4_mmq.cu transitively
+@@ -1224,12 +1224,15 @@ ds4_cuda.o: ds4_cuda.cu ds4_gpu.h ds4_residency.h ds4_gpu_copy.h ds4_gpu_tp.h ds
+ cuda/mmq/ds4_ggml_stubs.o: cuda/mmq/ds4_ggml_stubs.cu cuda/mmq/ds4_ggml_stubs.h cuda/mmq/common.cuh
+ 	$(NVCC) $(NVCCFLAGS) -std=c++17 $(MMQ_INCLUDES) -c -o $@ $<
+ 
+-cuda/mmq/ds4_mmq.o: cuda/mmq/ds4_mmq.cu cuda/mmq/ds4_mmq.h cuda/mmq/ds4_mmq_d2r.cuh cuda/mmq/mmq.cuh cuda/mmq/common.cuh cuda/mmq/ds4_ggml_stubs.h cuda/mmq/quantize.cuh cuda/mmq/mmid.cuh cuda/mmq/vecdotq.cuh cuda/mmq/mmvq_ptq1_0.cuh cuda/mmq/mma.cuh
++cuda/mmq/ds4_mmq.o: cuda/mmq/ds4_mmq.cu cuda/mmq/ds4_mmq.h cuda/mmq/ds4_mmq_d2r.cuh cuda/mmq/mmq.cuh cuda/mmq/common.cuh cuda/mmq/ds4_ggml_stubs.h cuda/mmq/quantize.cuh cuda/mmq/mmid.cuh cuda/mmq/vecdotq.cuh cuda/mmq/mmvq_ptq1_0.cuh cuda/mmq/mma.cuh cuda/mmq/bonsai25_fwht.cuh
+ 	$(NVCC) $(NVCCFLAGS) -std=c++17 $(MMQ_INCLUDES) -c -o $@ $<
+ 
+ cuda/mmq/ds4_mmq_d2r.o: cuda/mmq/ds4_mmq_d2r.cu cuda/mmq/ds4_mmq_d2r.cuh cuda/mmq/mmq.cuh cuda/mmq/common.cuh cuda/mmq/ds4_ggml_stubs.h cuda/mmq/vecdotq.cuh cuda/mmq/mma.cuh
+ 	$(NVCC) $(NVCCFLAGS) -std=c++17 $(MMQ_INCLUDES) -c -o $@ $<
+ 
++cuda/mmq/ds4_bonsai25_fwht.o: cuda/mmq/ds4_bonsai25_fwht.cu cuda/mmq/ds4_mmq.h cuda/mmq/bonsai25_fwht.cuh
++	$(NVCC) $(NVCCFLAGS) -std=c++17 $(MMQ_INCLUDES) -c -o $@ $<
++
+ cuda/mmq/quantize.o: cuda/mmq/quantize.cu cuda/mmq/quantize.cuh cuda/mmq/common.cuh cuda/mmq/ds4_ggml_stubs.h cuda/mmq/mmq.cuh
+ 	$(NVCC) $(NVCCFLAGS) -std=c++17 $(MMQ_INCLUDES) -c -o $@ $<
+ 
+diff --git a/cuda/mmq/bonsai25_fwht.cuh b/cuda/mmq/bonsai25_fwht.cuh
+new file mode 100644
+index 00000000..37d0de87
+--- /dev/null
++++ b/cuda/mmq/bonsai25_fwht.cuh
+@@ -0,0 +1,87 @@
++// SPDX-License-Identifier: MIT
++// bonsai25_fwht.cuh - the Bonsai 2.5 normalized block-Hadamard transform, in
++// the one form both CUDA stages use.
++//
++// A folded weight is W_f = W D H, so a matmul reads H (D x) and a latent lookup
++// row is read back with D (H x).  H is the normalized Sylvester Walsh-Hadamard
++// matrix; it is symmetric, so both directions are the same butterfly, and the
++// step that changes values is whether the sign table is applied before
++// (forward) or after (inverse) it.  The graph's grouped GDN output projection
++// additionally reads its input through the reference's value-head permutation,
++// which the load applies before the signs.
++//
++// One CUDA block owns a transform block: it loads the block into shared memory,
++// runs the stages with a barrier between them, and (in the fused stage) encodes
++// the planar Q8_1 layout straight out of that shared memory, so the transformed
++// row never round-trips through global memory.  The standalone transform kernel
++// and the fused stage call the same helpers here, so the two paths cannot drift
++// apart in sign order, permutation, stage order or normalization.
++#pragma once
++
++#include <cuda_runtime.h>
++
++namespace ds4_bonsai25_fwht {
++
++/* The fused stage's transform block: the model's reviewed group size, the only
++ * `block` the fused path accepts. */
++constexpr unsigned BLOCK = 1024;
++
++/* One thread per value of that block. */
++constexpr unsigned THREADS = 1024;
++
++/* Planar PTQ1_0 activation layout: a 128-value block is eight 16-byte code
++ * planes followed by four half2 (scale, exact integer sum) pairs, 144 bytes in
++ * all.  The Q8 scale and integer sum of a value group cover 32 values. */
++constexpr unsigned Q8_GROUP = 32;
++constexpr unsigned PTQ_BLOCK = 128;
++constexpr unsigned PTQ_BLOCK_BYTES = 144;
++constexpr unsigned CODE_PLANES = 8;
++constexpr unsigned PLANE_BYTES = 16;
++
++/* The permutation maps output position o to its source position: tiled
++ * [hd][n_v] -> grouped [hd][rep][nk].  All three zero disables it. */
++__device__ __forceinline__ unsigned source_index(unsigned o,
++        unsigned hd, unsigned nk, unsigned rep) {
++    if (!hd) return o;
++    const unsigned d = o % hd, q = o / hd;
++    const unsigned rp = q % rep, kn = q / rep;
++    return d + hd * (rp * nk + kn);
++}
++
++/* One Sylvester stage set over shared memory.  A stage adds and subtracts
++ * adjacent halves of a block, the forward direction walks the stages from the
++ * narrowest block to the widest and the inverse walks them back, which is the
++ * transposed network. */
++__device__ __forceinline__ void butterfly(float *sh, unsigned block, int inverse) {
++    if (!inverse) {
++        for (unsigned len = 1; len < block; len <<= 1) {
++            for (unsigned i = threadIdx.x; i < block; i += blockDim.x) {
++                if ((i & len) == 0) {
++                    const float a = sh[i], b = sh[i + len];
++                    sh[i] = a + b;
++                    sh[i + len] = a - b;
++                }
++            }
++            __syncthreads();
++        }
++    } else {
++        for (unsigned len = block >> 1; len >= 1; len >>= 1) {
++            for (unsigned i = threadIdx.x; i < block; i += blockDim.x) {
++                if ((i & len) == 0) {
++                    const float a = sh[i], b = sh[i + len];
++                    sh[i] = a + b;
++                    sh[i + len] = a - b;
++                }
++            }
++            __syncthreads();
++        }
++    }
++}
++
++/* The forward normalization 1/sqrt(block).  Both stages compute it on the host
++ * and pass it to the kernel, so the multiply is the same float in each. */
++__host__ __device__ __forceinline__ float forward_norm(unsigned block) {
++    return 1.0f / sqrtf((float)block);
++}
++
++}  // namespace ds4_bonsai25_fwht
+diff --git a/cuda/mmq/ds4_bonsai25_fwht.cu b/cuda/mmq/ds4_bonsai25_fwht.cu
+new file mode 100644
+index 00000000..1ce5bd49
+--- /dev/null
++++ b/cuda/mmq/ds4_bonsai25_fwht.cu
+@@ -0,0 +1,160 @@
++// SPDX-License-Identifier: MIT
++// ds4_bonsai25_fwht.cu - the fused Bonsai 2.5 forward transform and planar
++// Q8_1 production stage.
++//
++// The decode graph used to run the transform in one launch, the planar Q8
++// production in a second and the PTQ1_0 product in a third, with the
++// transformed row written to and read back from global memory in between.  This
++// stage keeps the transformed block in shared memory: one CUDA block per
++// (row, 1024-value transform block) loads its values through the permutation
++// and the sign table, runs the butterfly, and encodes the layout the product
++// consumes - eight 16-byte code planes and four half2 (scale, exact integer sum)
++// pairs per 128 values - directly from shared memory.  The product then follows
++// in its own launch inside ds4_mmq.cu, so a captured decode graph still holds
++// exactly two kernel nodes for this stage.
++//
++// Nothing here allocates: the caller owns the activation buffer and the output,
++// and every refusal (a null pointer, an unsupported shape, a partial
++// permutation, a sign offset that would wrap) returns before any launch.  The
++// transform arithmetic is the shared one in bonsai25_fwht.cuh, so the fused
++// values cannot differ from the standalone transform's.
++
++#include "ds4_mmq.h"
++#include "bonsai25_fwht.cuh"
++
++#include <cuda_fp16.h>
++
++#include <cmath>
++#include <cstdint>
++#include <cstdio>
++
++namespace {
++
++using namespace ds4_bonsai25_fwht;
++
++/* CUDA's grid axes: x holds the rows, y the transform blocks.  The fused path
++ * only serves 1..8 rows, so the y check is the one that can refuse a shape. */
++constexpr unsigned GRID_MAX_Y = 65535u;
++
++bool fwht_geometry(int N, int K, uint32_t block) {
++    if (N < 1 || N > 8 || K <= 0 || block != BLOCK) return false;
++    if ((unsigned) K % BLOCK != 0u) return false;
++    return (uint64_t) K / BLOCK <= (uint64_t) GRID_MAX_Y;
++}
++
++bool fwht_mapped(int N, int K, uint32_t block, uint32_t hd, uint32_t nk, uint32_t rep) {
++    if (!fwht_geometry(N, K, block)) return false;
++    if (hd || nk || rep) {
++        if (!hd || !nk || !rep) return false;
++        if ((uint64_t) hd * nk * rep != (uint64_t) K) return false;
++    }
++    return true;
++}
++
++/* One CUDA block per (row, transform block).  The first stage loads the block
++ * through the permutation and the signs, the second runs the butterfly in
++ * shared memory, the third walks one warp per 32-value group and writes the
++ * planar Q8_1 layout: the nearest signed-byte code into its code plane, and the
++ * group's fp16 scale and exact integer sum into its (scale, sum) pair.
++ *
++ * The scale and the code are the same expressions the standalone producer
++ * (quantize_q8_1<true>) uses - amax / 127 over the group, a zero code for a
++ * zero group, and the fp16 scale the product reads back - so the fused buffer is
++ * the buffer the unfused path would have produced for the same activations. */
++__global__ void fwht_q8_kernel(const float * __restrict__ x,
++        const float * __restrict__ signs, char * __restrict__ y,
++        unsigned K, unsigned sign_offset, unsigned hd, unsigned nk, unsigned rep,
++        float norm) {
++    extern __shared__ float sh[];
++    const unsigned base = blockIdx.y * BLOCK;
++    const unsigned row = blockIdx.x;
++    const float *xrow = x + (uint64_t) row * K;
++    for (unsigned i = threadIdx.x; i < BLOCK; i += blockDim.x) {
++        const unsigned o = base + i;
++        sh[i] = signs[sign_offset + o] * xrow[source_index(o, hd, nk, rep)];
++    }
++    __syncthreads();
++    butterfly(sh, BLOCK, 0);
++
++    const unsigned nblk = K / PTQ_BLOCK;
++    const unsigned groups = BLOCK / Q8_GROUP;
++    const unsigned warps = blockDim.x / 32u;
++    char *yrow = y + (uint64_t) row * ((uint64_t) nblk * PTQ_BLOCK_BYTES);
++    const unsigned lane = threadIdx.x % 32u;
++    for (unsigned g = threadIdx.x / 32u; g < groups; g += warps) {
++        const unsigned i = g * Q8_GROUP + lane;
++        const float v = sh[i] * norm;
++        float amax = fabsf(v);
++        #pragma unroll
++        for (int offset = 16; offset > 0; offset >>= 1) {
++            amax = fmaxf(amax, __shfl_xor_sync(0xffffffffu, amax, offset));
++        }
++        const float d = amax / 127.0f;
++        const int8_t q = amax == 0.0f ? 0 : (int8_t) roundf(v / d);
++        int isum = q;
++        #pragma unroll
++        for (int offset = 16; offset > 0; offset >>= 1) {
++            isum += __shfl_xor_sync(0xffffffffu, isum, offset);
++        }
++        /* The plane index uses the position inside the 128-value block and the
++         * block index uses its place in the row, exactly as the standalone
++         * producer writes its planes: eight codes per plane, block by block. */
++        const unsigned pos = base + i;
++        const unsigned local = pos % PTQ_BLOCK;
++        yrow[((local / PLANE_BYTES) * nblk + pos / PTQ_BLOCK) * PLANE_BYTES
++             + local % PLANE_BYTES] = (char) q;
++        if (lane == 0) {
++            half2 *ds = (half2 *) (yrow + (uint64_t) CODE_PLANES * nblk * PLANE_BYTES);
++            ds[(pos / PTQ_BLOCK) * 4u + local / Q8_GROUP] =
++                make_half2(__float2half(d), __short_as_half((short) isum));
++        }
++    }
++}
++
++bool launch(const float * X, const float * signs, void * Y, int N, int K,
++        uint32_t sign_offset, uint32_t block, uint32_t hd, uint32_t nk, uint32_t rep,
++        cudaStream_t stream) {
++    const dim3 grid((unsigned) N, (unsigned) K / BLOCK);
++    const float norm = forward_norm(BLOCK);
++    fwht_q8_kernel<<<grid, THREADS, BLOCK * sizeof(float), stream>>>(
++        X, signs, (char *) Y, (unsigned) K, sign_offset, hd, nk, rep, norm);
++    const cudaError_t err = cudaGetLastError();
++    if (err != cudaSuccess) {
++        fprintf(stderr, "ds4_mmq_ptq1_0_fwht_q8: launch failed: %s\n", cudaGetErrorString(err));
++        return false;
++    }
++    return true;
++}
++
++}  // namespace
++
++/* The geometry half of the support query: the shapes the fused stage itself can
++ * launch.  The public MMQ query adds the product's planar-tile support, so a
++ * shape is only selected when both stages accept it. */
++extern "C" int ds4_mmq_ptq1_0_fwht_geometry(int N, int K, uint32_t block) {
++    return fwht_geometry(N, K, block) ? 1 : 0;
++}
++
++/* Transform X and write the planar Q8_1 layout, without the product.  This is
++ * the fused stage's activation producer; the fused entry calls it with its pool
++ * buffer, and the suite calls it through the public test oracle. */
++extern "C" int ds4_mmq_ptq1_0_fwht_q8(
++        const float * X, const float * signs, void * Y,
++        int N, int K, uint32_t sign_offset, uint32_t block,
++        uint32_t hd, uint32_t nk, uint32_t rep, cudaStream_t stream) {
++    if (!X || !signs || !Y) {
++        fprintf(stderr, "ds4_mmq_ptq1_0_fwht_q8: null pointer\n");
++        return -1;
++    }
++    if (!fwht_mapped(N, K, block, hd, nk, rep)) {
++        fprintf(stderr, "ds4_mmq_ptq1_0_fwht_q8: unsupported shape N=%d K=%d block=%u perm=%u/%u/%u\n",
++                N, K, block, hd, nk, rep);
++        return -1;
++    }
++    if ((uint64_t) sign_offset + (uint64_t) K > (uint64_t) UINT32_MAX) {
++        fprintf(stderr, "ds4_mmq_ptq1_0_fwht_q8: sign offset %u overflows the table index\n",
++                sign_offset);
++        return -1;
++    }
++    return launch(X, signs, Y, N, K, sign_offset, block, hd, nk, rep, stream) ? 0 : -2;
++}
+diff --git a/cuda/mmq/ds4_mmq.cu b/cuda/mmq/ds4_mmq.cu
+index 3b50a5bb..521738f9 100644
+--- a/cuda/mmq/ds4_mmq.cu
++++ b/cuda/mmq/ds4_mmq.cu
+@@ -26,6 +26,11 @@
+ #include "mmid.cuh"
+ #include "mmvq_ptq1_0.cuh"
+ #include "ds4_mmq_d2r.cuh"
++#ifndef GGML_USE_HIP
++// The fused Bonsai stage is CUDA-only: its transform block, thread mapping and
++// planar activation layout live in this header.
++#include "bonsai25_fwht.cuh"
++#endif
+ 
+ #include <cstdio>
+ #include <cstdlib>
+@@ -3569,6 +3574,43 @@ int ds4_mmq_moe_pair_vec_impl(
+     return 0;
+ }
+ 
++/* The PTQ1_0 planar product over an activation buffer the producer already
++ * wrote: clear the output, run one product kernel, and check the launch.  The
++ * unfused entry and the fused Bonsai stage both call this, so their product
++ * launch and the activation clear they keep as a memset node cannot drift.
++ *
++ * Dense (no ids): per upstream dispatch (mmvq.cu:1121-1127),
++ *   ncols_dst          = ne1  = N
++ *   nchannels_y        = ne12 = 1
++ *   nchannels_dst      = ne2  = 1
++ *   stride_col_y       = s11  = ne10_padded / QK8_1
++ *   stride_channel_y   = s12  = N * (ne10_padded / QK8_1) */
++static int ds4_mmq_ptq1_planar_product(
++        const char  * tag,
++        const void  * W,
++        const void  * Y_planar,
++        float       * out_f32,
++        int           M,
++        int           N,
++        int           K,
++        cudaStream_t  stream) {
++    const int64_t ne10_padded = GGML_PAD((int64_t)K, MATRIX_ROW_PADDING);
++    const int64_t s01_row = (int64_t)K / QK_PTQ1_0;
++    const int64_t s11_y   = ne10_padded / QK8_1;
++    const int64_t s1_dst  = (int64_t)M;
++
++    (void)cudaMemsetAsync(out_f32, 0, (size_t)M * (size_t)N * sizeof(float), stream);
++    ds4_ptq1_pt_switch(W, Y_planar, out_f32,
++                       K, M, N, (int)s01_row, (int)s11_y, (int)s1_dst, stream);
++    const cudaError_t err = cudaGetLastError();
++    if (err != cudaSuccess) {
++        fprintf(stderr, "%s: mul_mat_vec_q_switch_type (planar) launch failed: %s\n",
++                tag, cudaGetErrorString(err));
++        return -3;
++    }
++    return 0;
++}
++
+ template <ggml_type type>
+ int ds4_mmq_dense_vec_impl(
+         const char  * tag,
+@@ -3640,6 +3682,12 @@ int ds4_mmq_dense_vec_impl(
+         return -2;
+     }
+ 
++    if (use_pt) {
++        // The planar PTQ1_0 product over the buffer the producer just wrote.
++        return ds4_mmq_ptq1_planar_product(
++            tag, W, (const void *)src1_q8_1.get(), out_f32, M, N, K, stream);
++    }
++
+     // Dense (no ids): per upstream dispatch (mmvq.cu:1121-1127),
+     //   ncols_dst          = ne1  = N
+     //   nchannels_y        = ne12 = 1
+@@ -3656,10 +3704,7 @@ int ds4_mmq_dense_vec_impl(
+ 
+     (void)cudaMemsetAsync(out_f32, 0, (size_t)M * (size_t)N * sizeof(float), stream);
+ 
+-    if (use_pt) {
+-        ds4_ptq1_pt_switch(W, (const void *)src1_q8_1.get(), out_f32,
+-                           K, M, N, (int)s01_row, (int)s11_y, (int)s1_dst, stream);
+-    } else {
++    {
+         mul_mat_vec_q_switch_type(
+             /*vx=*/W, /*type_x=*/type,
+             /*vy=*/(const void *)src1_q8_1.get(),
+@@ -3686,12 +3731,9 @@ int ds4_mmq_dense_vec_impl(
+                 tag, cudaGetErrorString(err));
+         return -3;
+     }
+-    // The planar PTQ1_0 epilogue zeroes a non-finite result before it stores,
+-    // so that branch needs no sanitize pass. Every other type and the
+-    // non-planar PTQ fallback keep it.
+-    if (!use_pt) {
+-        ds4_mmq_sanitize_f32(out_f32, (uint64_t)M * (uint64_t)N, stream);
+-    }
++    // The planar PTQ1_0 branch guards its own epilogue, so it needs no
++    // sanitize pass. Every other type and the non-planar PTQ fallback keep it.
++    ds4_mmq_sanitize_f32(out_f32, (uint64_t)M * (uint64_t)N, stream);
+     return 0;
+ }
+ 
+@@ -5721,6 +5763,65 @@ extern "C" int ds4_mmq_ptq1_0_dense_vec(
+         "ds4_mmq_ptq1_0_dense_vec", W, X, out, M, N, K, stream);
+ }
+ 
++/* The Bonsai 2.5 fused forward stage: the 1024-value block transform and the
++ * planar Q8 production in one launch, then the PTQ1_0 product over that
++ * buffer.  The unfused entry runs the transform and the producer as two
++ * separate launches with the transformed row in global memory between them;
++ * this one keeps it in shared memory, and a captured decode graph holds the
++ * same two kernel nodes (the fused stage and the product) plus the activation
++ * clear's memset node.
++ *
++ * The shape must satisfy ds4_mmq_ptq1_0_fwht_supported, which is the fused
++ * transform geometry plus the planar product's own tile support, and nothing is
++ * launched otherwise.  A failed fused launch is not retried on the unfused
++ * path: the product would then write the output twice. */
++#ifdef GGML_USE_HIP
++extern "C" int ds4_mmq_ptq1_0_fwht_supported(int N, int K, uint32_t block) {
++    (void) N; (void) K; (void) block;
++    return 0;
++}
++#else
++extern "C" int ds4_mmq_ptq1_0_fwht_supported(int N, int K, uint32_t block) {
++    return ds4_mmq_ptq1_0_fwht_geometry(N, K, block) &&
++           ds4_ptq1_pt_supported(K, N) ? 1 : 0;
++}
++
++extern "C" int ds4_mmq_ptq1_0_dense_vec_fwht(
++        const void * W, const float * X, const float * signs, float * out,
++        int M, int N, int K, uint32_t sign_offset, uint32_t block,
++        uint32_t perm_hd, uint32_t perm_nk, uint32_t perm_rep, cudaStream_t stream) {
++    const char * tag = "ds4_mmq_ptq1_0_dense_vec_fwht";
++    if (!W || !X || !signs || !out) {
++        fprintf(stderr, "%s: null pointer\n", tag);
++        return -1;
++    }
++    if (M <= 0 || N <= 0 || K <= 0 || !ds4_mmq_ptq1_0_fwht_supported(N, K, block)) {
++        fprintf(stderr, "%s: unsupported shape M=%d N=%d K=%d block=%u\n",
++                tag, M, N, K, block);
++        return -1;
++    }
++    const int dev = ggml_cuda_get_device();
++    ggml_backend_cuda_context * ctx = get_ctx_for_device(dev);
++    if (!ctx) {
++        fprintf(stderr, "%s: failed to get cuda context for device %d\n", tag, dev);
++        return -1;
++    }
++    ds4_pool_set_stream(stream);
++    /* A supported K is a whole number of MATRIX_ROW_PADDING values, so the
++     * planar row is exactly (K / 128) * 144 bytes with no padding. */
++    const size_t nbytes_q8_planar = (size_t)N * (size_t)(K / QK_PTQ1_0) *
++                                    ds4_bonsai25_fwht::PTQ_BLOCK_BYTES;
++    ggml_cuda_pool_alloc<char> src1_q8_planar(ctx->pool(), nbytes_q8_planar);
++    if (ds4_mmq_ptq1_0_fwht_q8(X, signs, (void *)src1_q8_planar.get(), N, K, sign_offset,
++                               block, perm_hd, perm_nk, perm_rep, stream) != 0) {
++        fprintf(stderr, "%s: fused transform launch failed\n", tag);
++        return -2;
++    }
++    return ds4_mmq_ptq1_planar_product(
++        tag, W, (const void *)src1_q8_planar.get(), out, M, N, K, stream);
++}
++#endif
++
+ extern "C" int ds4_mmq_q4_K_dense_pair_vec(
+         const void *W0, const void *W1, const float *X,
+         float *out0, float *out1, int M, int K, cudaStream_t stream) {
+diff --git a/cuda/mmq/ds4_mmq.h b/cuda/mmq/ds4_mmq.h
+index e5a620d7..8e3b0dbe 100644
+--- a/cuda/mmq/ds4_mmq.h
++++ b/cuda/mmq/ds4_mmq.h
+@@ -896,6 +896,58 @@ int ds4_mmq_ptq1_0_dense_vec(
+     int           K,
+     cudaStream_t  stream);
+ 
++// Bonsai 2.5 fused forward stage: the 1024-value Hadamard block transform of
++// X with the sign table, then the planar Q8_1 production the PTQ1_0 product
++// consumes, all in one launch; the product follows in its own launch over the
++// pool-owned activation buffer.  Same [K, M] weight and [N][M] output contract
++// as ds4_mmq_ptq1_0_dense_vec, and the transform reads X as [N][K] rows.
++// signs[sign_offset + i] is the +1/-1 table entry of row position i, and
++// perm_hd/perm_nk/perm_rep is the GDN value-head permutation the standalone
++// transform applies (all zero disables it).  Returns 0 on success and an MMQ
++// error code on refusal or launch failure; the shape must satisfy
++// ds4_mmq_ptq1_0_fwht_supported.  A failed fused launch is not retried on the
++// unfused path, because that would write the output twice.
++// The fused forward stage's own launch geometry: 1..8 rows of a row length that
++// is a whole number of its 1024-value transform blocks, inside CUDA's grid y
++// limit.  ds4_mmq_ptq1_0_fwht_supported adds the planar product's tile support,
++// and that is the predicate callers gate on.
++int ds4_mmq_ptq1_0_fwht_geometry(int N, int K, uint32_t block);
++
++int ds4_mmq_ptq1_0_fwht_supported(int N, int K, uint32_t block);
++
++int ds4_mmq_ptq1_0_dense_vec_fwht(
++    const void  * W_ptq1_0,
++    const float * X_f32,
++    const float * signs,
++    float       * out_f32,
++    int           M,
++    int           N,
++    int           K,
++    uint32_t      sign_offset,
++    uint32_t      block,
++    uint32_t      perm_hd,
++    uint32_t      perm_nk,
++    uint32_t      perm_rep,
++    cudaStream_t  stream);
++
++// The fused stage's activation producer on its own: transform X and write the
++// planar Q8_1 layout into Y (N * (K / 128) * 144 bytes, no padding because a
++// supported K is a multiple of MATRIX_ROW_PADDING).  The fused entry calls it
++// with its pool buffer; the suite calls it through the public test oracle to
++// pin the stored scales and integer sums.
++int ds4_mmq_ptq1_0_fwht_q8(
++    const float * X_f32,
++    const float * signs,
++    void        * Y_q8_planar,
++    int           N,
++    int           K,
++    uint32_t      sign_offset,
++    uint32_t      block,
++    uint32_t      perm_hd,
++    uint32_t      perm_nk,
++    uint32_t      perm_rep,
++    cudaStream_t  stream);
++
+ int ds4_mmq_q4_K_dense_pair_vec(
+     const void  * W0_q4_K,
+     const void  * W1_q4_K,
+diff --git a/ds4.c b/ds4.c
+index b7c4a0a8..9afac0fd 100644
+--- a/ds4.c
++++ b/ds4.c
+@@ -61138,6 +61138,34 @@ static bool bonsai25_graph_transform(const ds4_qwen4_gpu_graph *g, const ds4_ten
+ static bool qwen4_graph_gemv(const ds4_qwen4_gpu_graph *g, ds4_gpu_tensor *out, const ds4_model *m,
+                              const ds4_tensor *w, const ds4_gpu_tensor *x, uint32_t n_tok) {
+     if (g->bonsai_signs && w->bonsai_transform) {
++        /* The forward ternary projection can take the fused transform-and-Q8
++         * stage: the transform, the Q8_1 production the product consumes, and
++         * the product run as two launches with no transformed row in between.
++         * It is selected only where every one of those stages accepts the
++         * shape, so the inverse direction (which only the standalone transform
++         * expresses), an unsupported width or row count, and MMQ switched off
++         * keep the standalone transform plus the old product, and the
++         * transformed row the fused path skips is read by nobody else. */
++        const uint64_t in_dim64 = w->dim[0];
++        const int64_t sign_off = bonsai25_sign_offset_of(in_dim64);
++        if (w->type == DS4_TENSOR_PTQ1_0 && w->ndim >= 2 && in_dim64 <= UINT32_MAX &&
++            w->dim[1] <= UINT32_MAX && sign_off >= 0 &&
++            ds4_gpu_bonsai25_ptq1_0_fwht_mm_supported(n_tok, (uint32_t)in_dim64, g_bonsai25_block)) {
++            const uint32_t in_dim = (uint32_t)in_dim64;
++            const bool grouped = w->bonsai_transform == 3u;
++            const uint32_t perm_hd = grouped ? (uint32_t)(in_dim64 / DS4_N_LIN_V_HEAD) : 0u;
++            const uint32_t perm_nk = grouped ? DS4_N_LIN_K_HEAD : 0u;
++            const uint32_t perm_rep = grouped ? DS4_N_LIN_V_HEAD / DS4_N_LIN_K_HEAD : 0u;
++            if (ds4_gpu_bonsai25_ptq1_0_fwht_mm_tensor(out, x, g->bonsai_signs, (uint32_t)sign_off,
++                                                       m->map, m->size, w->abs_offset, n_tok, in_dim,
++                                                       (uint32_t)w->dim[1], g_bonsai25_block,
++                                                       perm_hd, perm_nk, perm_rep)) {
++                return true;
++            }
++            fprintf(stderr, "ds4: Bonsai 2.5 fused transform and projection failed for %.*s (%u rows of %u values)\n",
++                    (int)w->name.len, w->name.ptr, n_tok, in_dim);
++            return false;
++        }
+         if (!bonsai25_graph_transform(g, w, x, n_tok)) return false;
+         x = g->bonsai_xform;
+     }
+diff --git a/ds4_bonsai25_cuda.cuh b/ds4_bonsai25_cuda.cuh
+index 14ed1b90..0ff15ca4 100644
+--- a/ds4_bonsai25_cuda.cuh
++++ b/ds4_bonsai25_cuda.cuh
+@@ -16,7 +16,13 @@
+  *
+  * Included from ds4_cuda.cu after ds4_qwen4_cuda.cuh, whose dense projection
+  * forwards Q2_0 rows here (the one shared dispatch Bonsai needs) through the
+- * extern "C" declaration at the top of that file. */
++ * extern "C" declaration at the top of that file.
++ *
++ * The permutation, sign order, butterfly stages and forward normalization are
++ * the shared helpers in cuda/mmq/bonsai25_fwht.cuh, which the fused decode
++ * stage (cuda/mmq/ds4_bonsai25_fwht.cu) reads the same way. */
++
++#include "cuda/mmq/bonsai25_fwht.cuh"
+ 
+ namespace bonsai25_cuda {
+ 
+@@ -53,7 +59,9 @@ __device__ __forceinline__ float q2_0_scale(const char *row, unsigned half_block
+ 
+ /* One block of the row-wide transform: grid (rows, width/block), threads walk
+  * the block, the butterfly runs in shared memory so an in-place pass (out == x,
+- * no permutation) is safe. */
++ * no permutation) is safe.  The permutation, the sign order, the stages and the
++ * normalization are the shared ones in bonsai25_fwht.cuh, which the fused
++ * decode stage reads the same way, so the two paths cannot drift. */
+ __global__ void transform_block(float *out, const float *x, const float *signs,
+         unsigned width, unsigned block, unsigned hd, unsigned nk, unsigned rep,
+         int inverse, float norm) {
+@@ -62,42 +70,13 @@ __global__ void transform_block(float *out, const float *x, const float *signs,
+     const uint64_t row = (uint64_t)blockIdx.x * width + base;
+     for (unsigned i = threadIdx.x; i < block; i += blockDim.x) {
+         const unsigned o = base + i;
+-        unsigned src = o;
+-        if (hd) {
+-            /* tiled [hd][n_v] -> grouped [hd][rep][nk] before the signs */
+-            const unsigned d = o % hd, q = o / hd;
+-            const unsigned rp = q % rep, kn = q / rep;
+-            src = d + hd * (rp * nk + kn);
+-        }
++        const unsigned src = ds4_bonsai25_fwht::source_index(o, hd, nk, rep);
+         float v = x[(uint64_t)blockIdx.x * width + src];
+         if (!inverse) v *= signs[o];
+         sh[i] = v;
+     }
+     __syncthreads();
+-    if (!inverse) {
+-        for (unsigned len = 1; len < block; len <<= 1) {
+-            for (unsigned i = threadIdx.x; i < block; i += blockDim.x) {
+-                if ((i & len) == 0) {
+-                    const float a = sh[i], b = sh[i + len];
+-                    sh[i] = a + b;
+-                    sh[i + len] = a - b;
+-                }
+-            }
+-            __syncthreads();
+-        }
+-    } else {
+-        /* the reference's inverse walks the stages back down */
+-        for (unsigned len = block >> 1; len >= 1; len >>= 1) {
+-            for (unsigned i = threadIdx.x; i < block; i += blockDim.x) {
+-                if ((i & len) == 0) {
+-                    const float a = sh[i], b = sh[i + len];
+-                    sh[i] = a + b;
+-                    sh[i + len] = a - b;
+-                }
+-            }
+-            __syncthreads();
+-        }
+-    }
++    ds4_bonsai25_fwht::butterfly(sh, block, inverse);
+     for (unsigned i = threadIdx.x; i < block; i += blockDim.x) {
+         float v = sh[i];
+         if (inverse) v *= signs[base + i];
+@@ -325,7 +304,7 @@ extern "C" int ds4_gpu_bonsai25_transform_rows_tensor(ds4_gpu_tensor *out, const
+         return 0;
+     }
+     const unsigned threads = block < 1024u ? block : 1024u;
+-    const float norm = 1.0f / sqrtf((float)block);
++    const float norm = ds4_bonsai25_fwht::forward_norm(block);
+     const dim3 grid(rows, width / block);
+     transform_block<<<grid, threads, block * sizeof(float), cuda_decode_stream()>>>(
+         (float *)out->ptr, (const float *)x->ptr, (const float *)signs->ptr + sign_offset,
+@@ -425,6 +404,81 @@ extern "C" int ds4_gpu_bonsai25_ptq1_0_mm_tensor(ds4_gpu_tensor *out, const ds4_
+     return bonsai_launched();
+ }
+ 
++/* The fused forward stage: one launch for the transform and the planar Q8
++ * production, then the PTQ1_0 product over those codes.  Enabling it is the
++ * same DS4_CUDA_MMQ decision the unfused projection makes, and it serves
++ * exactly the shapes ds4_mmq_ptq1_0_fwht_supported accepts.  Every other shape
++ * - a partial transform block, more than eight rows, a row the planar product
++ * cannot tile, MMQ switched off - is refused before the weight resolver runs,
++ * so the graph keeps its standalone transform plus product for those and for
++ * the inverse direction, which the fused interface cannot express. */
++static bool bonsai25_mmq_enabled(void) {
++    const char *mmq = getenv("DS4_CUDA_MMQ");
++    return !mmq || mmq[0] != '0';
++}
++
++extern "C" int ds4_gpu_bonsai25_ptq1_0_fwht_mm_supported(uint32_t T, uint32_t K, uint32_t block) {
++    if (!T || !K || T > (uint32_t)INT_MAX || K > (uint32_t)INT_MAX) return 0;
++    if (!bonsai25_mmq_enabled()) return 0;
++    return ds4_mmq_ptq1_0_fwht_supported((int)T, (int)K, block) ? 1 : 0;
++}
++
++extern "C" int ds4_gpu_bonsai25_ptq1_0_fwht_mm_tensor(ds4_gpu_tensor *out, const ds4_gpu_tensor *x,
++        const ds4_gpu_tensor *signs, uint32_t sign_offset, const void *map, uint64_t size, uint64_t off,
++        uint32_t T, uint32_t K, uint32_t M, uint32_t block,
++        uint32_t perm_hd, uint32_t perm_nk, uint32_t perm_rep) {
++    using namespace bonsai25_cuda;
++    if (!out || !x || !signs || !out->ptr || !x->ptr || !signs->ptr || !map) return 0;
++    if (!T || !K || !M) return 0;
++    if (K > (uint32_t)INT_MAX || M > (uint32_t)INT_MAX) return 0;
++    const uint64_t x_floats = (uint64_t)T * K, o_floats = (uint64_t)T * M;
++    if (x_floats / K != T || o_floats / M != T) return 0;
++    if (x_floats > UINT64_MAX / sizeof(float) || o_floats > UINT64_MAX / sizeof(float)) return 0;
++    if (!tensor_ok(x, x_floats * sizeof(float)) || !tensor_ok(out, o_floats * sizeof(float))) return 0;
++    if ((uint64_t)sign_offset + K > UINT32_MAX) return 0;
++    if (!tensor_ok(signs, ((uint64_t)sign_offset + K) * sizeof(float))) return 0;
++    if (perm_hd || perm_nk || perm_rep) {
++        if (!perm_hd || !perm_nk || !perm_rep) return 0;
++        if ((uint64_t)perm_hd * perm_nk * perm_rep != K) return 0;
++    }
++    /* The fused grid and the product's planar tile must both fit before the
++     * resolver can register pages or mutate the model range cache. */
++    if (!ds4_gpu_bonsai25_ptq1_0_fwht_mm_supported(T, K, block)) return 0;
++    const uint64_t row_bytes = (uint64_t)(K / PTQ1_0_BLOCK) * PTQ1_0_BLOCK_BYTES;
++    const uint64_t weight_bytes = row_bytes * M;
++    if (row_bytes && weight_bytes / row_bytes != M) return 0;
++    if (!weight_bytes || off > size || weight_bytes > size - off) return 0;
++    const char *w = cuda_resolve_weight_ptr(map, off, weight_bytes, 0, "Bonsai fused PTQ1_0 weights");
++    if (!w) return 0;
++    /* signs[sign_offset + i] is row position i's table entry; the fused entry
++     * applies the offset so the kernel indexes one table. */
++    return ds4_mmq_ptq1_0_dense_vec_fwht(
++               w, (const float *)x->ptr, (const float *)signs->ptr, (float *)out->ptr,
++               (int)M, (int)T, (int)K, sign_offset, block, perm_hd, perm_nk, perm_rep,
++               cuda_decode_stream()) == 0 ? 1 : 0;
++}
++
++extern "C" int ds4_gpu_bonsai25_test_fwht_q8_tensor(ds4_gpu_tensor *y, const ds4_gpu_tensor *x,
++        const ds4_gpu_tensor *signs, uint32_t sign_offset, uint32_t T, uint32_t K, uint32_t block,
++        uint32_t perm_hd, uint32_t perm_nk, uint32_t perm_rep) {
++    using namespace bonsai25_cuda;
++    if (!y || !x || !signs || !y->ptr || !x->ptr || !signs->ptr) return 0;
++    if (!T || !K || T > (uint32_t)INT_MAX || K > (uint32_t)INT_MAX) return 0;
++    const uint64_t x_floats = (uint64_t)T * K;
++    if (x_floats / K != T || x_floats > UINT64_MAX / sizeof(float)) return 0;
++    if (!tensor_ok(x, x_floats * sizeof(float))) return 0;
++    const uint64_t row_bytes = (uint64_t)(K / PTQ1_0_BLOCK) * PTQ1_0_BLOCK_BYTES;
++    const uint64_t y_bytes = row_bytes * T;
++    if (row_bytes && y_bytes / row_bytes != T) return 0;
++    if (!tensor_ok(y, y_bytes)) return 0;
++    if ((uint64_t)sign_offset + K > UINT32_MAX) return 0;
++    if (!tensor_ok(signs, ((uint64_t)sign_offset + K) * sizeof(float))) return 0;
++    if (!ds4_mmq_ptq1_0_fwht_geometry((int)T, (int)K, block)) return 0;
++    return ds4_mmq_ptq1_0_fwht_q8((const float *)x->ptr, (const float *)signs->ptr, (void *)y->ptr,
++                                 (int)T, (int)K, sign_offset, block, perm_hd, perm_nk, perm_rep,
++                                 cuda_decode_stream()) == 0 ? 1 : 0;
++}
++
+ /* Test oracles for the grid guards above: the predicate the entry points use,
+  * and the count of shapes they refused before launching. */
+ extern "C" int ds4_gpu_bonsai25_test_grid_fits(int kind, uint32_t rows, uint32_t width,
+diff --git a/ds4_gpu.h b/ds4_gpu.h
+index 5b947333..1a352df5 100644
+--- a/ds4_gpu.h
++++ b/ds4_gpu.h
+@@ -3875,6 +3875,32 @@ int ds4_gpu_bonsai25_ptq1_0_mm_tensor(
+         const void *model_map, uint64_t model_size, uint64_t weight_offset,
+         uint32_t n_tokens, uint32_t in_dim, uint32_t out_rows);
+ 
++/* Bonsai 2.5 fused forward stage: the transform of the input row and the
++ * planar Q8 production in one launch, then the PTQ1_0 product over those
++ * codes.  It serves the shapes the planar product already serves - 1..8
++ * rows, a `block`-1024 row, and an in_dim that is a whole number of 1024-value
++ * transform blocks - and refuses everything else without launching, so the
++ * graph keeps the standalone transform plus product for every other shape and
++ * for the inverse direction.  signs[sign_offset + i] is the +1/-1 entry of
++ * output position i; `perm_*` is the same GDN value-head permutation the
++ * standalone transform applies.  The support query launches nothing. */
++int ds4_gpu_bonsai25_ptq1_0_fwht_mm_supported(uint32_t n_tokens, uint32_t in_dim, uint32_t block);
++int ds4_gpu_bonsai25_ptq1_0_fwht_mm_tensor(
++        ds4_gpu_tensor *out, const ds4_gpu_tensor *x, const ds4_gpu_tensor *signs,
++        uint32_t sign_offset, const void *model_map, uint64_t model_size, uint64_t weight_offset,
++        uint32_t n_tokens, uint32_t in_dim, uint32_t out_rows, uint32_t block,
++        uint32_t perm_hd, uint32_t perm_nk, uint32_t perm_rep);
++
++/* Test oracle for the fused stage's own layout: run the fused transform and
++ * planar Q8 production without the product, into a caller buffer of
++ * n_tokens * (in_dim / 128) * 144 bytes.  It exists because the stored fp16
++ * scale and integer sum of an all-zero block are not observable through any
++ * product; the suite asserts those halves directly. */
++int ds4_gpu_bonsai25_test_fwht_q8_tensor(
++        ds4_gpu_tensor *y, const ds4_gpu_tensor *x, const ds4_gpu_tensor *signs,
++        uint32_t sign_offset, uint32_t n_tokens, uint32_t in_dim, uint32_t block,
++        uint32_t perm_hd, uint32_t perm_nk, uint32_t perm_rep);
++
+ /* Test oracles for the pre-launch grid guards.  A shape can pass every buffer
+  * check and still be unlaunchable (CUDA's grid y axis is 16-bit), so `kind` 0
+  * reports whether the transform geometry (rows, width, block) fits the grid
+diff --git a/tests/bonsai25_test.c b/tests/bonsai25_test.c
+index 073672b7..f457560c 100644
+--- a/tests/bonsai25_test.c
++++ b/tests/bonsai25_test.c
+@@ -270,6 +270,61 @@ bool bonsai25_ptq1_0_q8_product_ref(const uint8_t *packed, const float *x, doubl
+     return ptq1_0_q8_product_ref(packed, x, y, rows, k);
+ }
+ 
++/* The fused stage: transform, planar Q8_1 encode, product.  The transform is
++ * the double reference above, so a butterfly or sign-order mistake cannot
++ * agree with itself; the encode keeps the codes as integers and their
++ * dequantized value as doubles, and the product is the recorded ternary
++ * reference. */
++bool bonsai25_ptq1_0_fused_q8_product_ref(const uint8_t *packed, const float *x,
++                                          const uint8_t *signs, double *y,
++                                          size_t rows, size_t k, size_t block,
++                                          size_t perm_hd, size_t perm_nk, size_t perm_rep) {
++    if (!packed || !x || !signs || !y || rows == 0 || k == 0 || block == 0) return false;
++    if (k % block != 0 || block < 2u || (block & (block - 1u)) != 0) return false;
++    if ((perm_hd || perm_nk || perm_rep) &&
++        (!perm_hd || !perm_nk || !perm_rep || perm_hd * perm_nk * perm_rep != k)) return false;
++    if (k % 32u != 0 || k > SIZE_MAX / sizeof(double)) return false;
++    double *row = malloc(k * sizeof(double));
++    double *codes = malloc(k * sizeof(double));
++    if (!row || !codes) {
++        free(row);
++        free(codes);
++        return false;
++    }
++    /* The permutation reads output position o from the tiled source row, so
++     * the transformed row is the transform of the permuted source. */
++    for (size_t o = 0; o < k; o++) {
++        size_t src = o;
++        if (perm_hd) {
++            const size_t d = o % perm_hd, q = o / perm_hd;
++            const size_t rp = q % perm_rep, kn = q / perm_rep;
++            src = d + perm_hd * (rp * perm_nk + kn);
++        }
++        row[o] = (double)x[src];
++    }
++    /* The normalized transform is applied block by block, as the kernel does:
++     * a whole-row transform would use 1/sqrt(k) and mix the blocks. */
++    for (size_t base = 0; base < k; base += block) {
++        bonsai25_transform_row_ref(row + base, block, signs + base, false);
++    }
++    for (size_t base = 0; base < k; base += 32u) {
++        float amax = 0.0f;
++        for (size_t j = base; j < base + 32u; j++) amax = fmaxf(amax, fabsf((float)row[j]));
++        const float d = amax / 127.0f;
++        const uint16_t dh = q8_ref_float_to_half(d);
++        const uint8_t scale_bytes[2] = {(uint8_t)dh, (uint8_t)(dh >> 8)};
++        const double stored = pq2_0_scale(scale_bytes);
++        for (size_t j = base; j < base + 32u; j++) {
++            const int q = amax == 0.0f ? 0 : (int)roundf((float)row[j] / d);
++            codes[j] = (double)q * stored;
++        }
++    }
++    const bool ok = bonsai25_ptq1_0_product_ref(packed, codes, y, rows, k);
++    free(codes);
++    free(row);
++    return ok;
++}
++
+ bool bonsai25_ptq1_0_q8_mmq_product_ref(const uint8_t *packed, const float *x, double *y,
+                                         size_t rows, size_t k) {
+     if (!packed || !x || !y || k % PTQ1_0_BLOCK_ELEMS != 0) return false;
+diff --git a/tests/bonsai25_test.h b/tests/bonsai25_test.h
+index e605ff8a..8fbb460a 100644
+--- a/tests/bonsai25_test.h
++++ b/tests/bonsai25_test.h
+@@ -107,4 +107,24 @@ bool bonsai25_ptq1_0_q8_product_ref(const uint8_t *packed, const float *x, doubl
+ bool bonsai25_ptq1_0_q8_mmq_product_ref(const uint8_t *packed, const float *x, double *y,
+                                         size_t rows, size_t k);
+ 
++/* The fused decode stage in one step: the normalized forward transform of the
++ * k-wide `x` with the `signs` table, applied in `block`-wide chunks as the
++ * kernel does, the planar Q8_1 encoding of the transformed row (d = amax / 127
++ * per 32 values, nearest signed-byte codes, and the fp16 scale the product
++ * reads back), then the ternary product over those codes.
++ * y[row] = sum_k decode(packed[row], k) * code(k) * stored_scale(k).
++ * The value-head permutation is the reference's: output position o reads
++ * source position d + hd * (rp * nk + kn), with o = d + hd * q,
++ * q = rp + rep * kn, applied before the signs; all three zero disables it.
++ * It
++ * returns false and writes nothing for a null buffer, no rows or columns, a
++ * zero or non-dividing block, a k that is not a whole number of 32-value
++ * groups, or a geometry that overflows size_t.  Expected values in the fused
++ * tests come from here, never from a production transform, quantizer or
++ * product. */
++bool bonsai25_ptq1_0_fused_q8_product_ref(const uint8_t *packed, const float *x,
++                                          const uint8_t *signs, double *y,
++                                          size_t rows, size_t k, size_t block,
++                                          size_t perm_hd, size_t perm_nk, size_t perm_rep);
++
+ #endif
+diff --git a/tests/qwen35_cuda_test.c b/tests/qwen35_cuda_test.c
+index ac1c0fd6..76e8d25f 100644
+--- a/tests/qwen35_cuda_test.c
++++ b/tests/qwen35_cuda_test.c
+@@ -5,6 +5,7 @@
+ #include <stdio.h>
+ #include <stdlib.h>
+ #include <string.h>
++#include <sys/mman.h>
+ 
+ static uint32_t q35_state = 0x9e3779b9u;
+ 
+@@ -23,6 +24,26 @@ void q35_require(int condition, const char *what) {
+     }
+ }
+ 
++/* One anonymous mapping, bumped per request; see qwen35_cuda_test.h. */
++#define Q35_STAGE_BYTES (8u << 20)
++
++void *q35_stage(uint64_t bytes) {
++    static void *stage;
++    static uint64_t used;
++    if (!stage) {
++        void *p = mmap(NULL, Q35_STAGE_BYTES, PROT_READ | PROT_WRITE,
++                       MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
++        q35_require(p != MAP_FAILED, "staging mapping");
++        stage = p;
++    }
++    bytes = (bytes + 63u) & ~(uint64_t)63u;
++    q35_require(used + bytes <= Q35_STAGE_BYTES, "staging capacity");
++    void *p = (char *)stage + used;
++    used += bytes;
++    memset(p, 0, (size_t)bytes);
++    return p;
++}
++
+ void *q35_alloc(uint64_t bytes) {
+     void *p = calloc(1, (size_t)bytes);
+     q35_require(p != NULL, "host allocation");
+diff --git a/tests/qwen35_cuda_test.h b/tests/qwen35_cuda_test.h
+index 3d9407b8..ab7e77c2 100644
+--- a/tests/qwen35_cuda_test.h
++++ b/tests/qwen35_cuda_test.h
+@@ -27,6 +27,15 @@ uint64_t q35_arena_add(q35_arena *arena, const void *data, uint64_t bytes);
+ void q35_arena_bind(const q35_arena *arena);
+ void q35_arena_free(q35_arena *arena);
+ 
++/* Host staging for device reads, from its own anonymous mapping.  A test arena
++ * is registered read-only with the driver over the model-map pages of its
++ * calloc'd buffer, and freeing the arena returns those pages to the heap; a
++ * fresh calloc can then land on one, and a device-to-host copy into a page the
++ * driver still holds read-only is refused with "invalid argument".  Read
++ * destinations therefore come from here, never from the heap.  The mapping is
++ * per process and is not freed. */
++void *q35_stage(uint64_t bytes);
++
+ ds4_gpu_tensor *q35_upload(const float *data, uint64_t count);
+ ds4_gpu_tensor *q35_upload_raw(const void *data, uint64_t bytes);
+ void q35_check_tensor(const char *what, const ds4_gpu_tensor *tensor,
+diff --git a/tests/test_bonsai25_cuda.c b/tests/test_bonsai25_cuda.c
+index ff9f006a..3e04cb79 100644
+--- a/tests/test_bonsai25_cuda.c
++++ b/tests/test_bonsai25_cuda.c
+@@ -154,6 +154,18 @@ static double max_abs_diff(const double *got, const double *want, uint64_t n, do
+     return worst;
+ }
+ 
++/* The same over two f32 rows: one device result against another. */
++static double max_abs_diff_f32_f32(const float *got, const float *want, uint64_t n, double *scale) {
++    double worst = 0.0, largest = 1.0;
++    for (uint64_t i = 0; i < n; i++) {
++        const double d = fabs((double)got[i] - (double)want[i]);
++        if (d > worst) worst = d;
++        largest = fmax(largest, fabs((double)want[i]));
++    }
++    if (scale) *scale = largest;
++    return worst;
++}
++
+ /* The same over the f32 rows the kernels write. */
+ static double max_abs_diff_f32(const float *got, const double *want, uint64_t n, double *scale) {
+     double worst = 0.0, largest = 1.0;
+@@ -1407,7 +1419,7 @@ static void gdn_ab_ref(const float *x, const float *w, uint32_t T, uint32_t K, u
+  * sentinel the caller wrote. */
+ static void gdn_ab_check_guards(const char *what, ds4_gpu_tensor *base, uint64_t total,
+                                 uint64_t lead, uint64_t bytes) {
+-    uint8_t *got = q35_alloc(total);
++    uint8_t *got = q35_stage(total);
+     q35_require(ds4_gpu_tensor_read(base, 0, got, total) != 0, what);
+     for (uint64_t i = 0; i < total; i++) {
+         const int guard = i < lead || i >= lead + bytes;
+@@ -1417,7 +1429,6 @@ static void gdn_ab_check_guards(const char *what, ds4_gpu_tensor *base, uint64_t
+             exit(1);
+         }
+     }
+-    free(got);
+ }
+ 
+ static ds4_gpu_tensor *gdn_ab_guarded(uint64_t bytes, ds4_gpu_tensor **base) {
+@@ -1877,6 +1888,691 @@ static void check_gdn_permutation(void) {
+     free(x);
+ }
+ 
++/* ------------------------------------------------------------------ */
++/* Fused forward transform and planar Q8 production                     */
++/* ------------------------------------------------------------------ */
++
++/* One 128-value block of the planar Q8_1 layout the PTQ1_0 product reads:
++ * eight 16-byte code planes and four half2 (scale, exact integer sum)
++ * pairs.  The fused stage writes this buffer straight from the transform's
++ * shared memory, so the tests pin the layout itself and the values the
++ * product sees. */
++enum {
++    PLANAR_BLOCK_BYTES = 144,
++    PLANAR_SIGN_PAD = 5,
++};
++
++static uint64_t planar_row_bytes(uint32_t cols) {
++    return (uint64_t)(cols / PTQ1_0_BLOCK) * PLANAR_BLOCK_BYTES;
++}
++
++/* This file's own planar encoder, applied to the transformed activations the
++ * standalone kernel wrote.  It is written here without a production helper or
++ * a CUDA header, so it can disagree with the fused kernel. */
++static void planar_encode(uint8_t *y, const float *row, uint32_t cols) {
++    const uint32_t nblk = cols / PTQ1_0_BLOCK;
++    memset(y, 0, (uint64_t)nblk * PLANAR_BLOCK_BYTES);
++    for (uint32_t c = 0; c < cols / 32u; c++) {
++        float amax = 0.0f;
++        for (uint32_t j = 0; j < 32u; j++) amax = fmaxf(amax, fabsf(row[c * 32u + j]));
++        const float d = amax / 127.0f;
++        int isum = 0;
++        for (uint32_t j = 0; j < 32u; j++) {
++            const uint32_t e = c * 32u + j;
++            const uint32_t local = e % PTQ1_0_BLOCK;
++            const int q = amax == 0.0f ? 0 : (int)roundf(row[e] / d);
++            isum += q;
++            /* the plane and the position inside it use the place in the
++             * 128-value block, the plane set uses the block's place in the row */
++            y[((local / 16u) * nblk + e / PTQ1_0_BLOCK) * 16u + local % 16u] = (uint8_t)(int8_t)q;
++        }
++        const uint32_t kb = (c * 32u) / PTQ1_0_BLOCK;
++        uint16_t *ds = (uint16_t *)(y + 8u * nblk * 16u) + (kb * 4u + (c % 4u)) * 2u;
++        ds[0] = q35_float_to_half(d);
++        ds[1] = (uint16_t)(int16_t)isum;
++    }
++}
++
++/* The fused stage's selection domain: exactly the shapes the standalone
++ * transform, the planar producer and the planar product all accept. */
++static void check_ptq1_0_fwht_support(void) {
++    struct shape { uint32_t tokens, cols, block; int fits; };
++    const struct shape shapes[] = {
++        {1, BONSAI_BLOCK, BONSAI_BLOCK, 1},
++        {2, BONSAI_BLOCK, BONSAI_BLOCK, 1},
++        {8, BONSAI_BLOCK, BONSAI_BLOCK, 1},
++        {1, BONSAI_E, BONSAI_BLOCK, 1},
++        {8, BONSAI_E, BONSAI_BLOCK, 1},
++        {1, BONSAI_V, BONSAI_BLOCK, 1},
++        {1, 0, BONSAI_BLOCK, 0},
++        {9, BONSAI_BLOCK, BONSAI_BLOCK, 0},
++        {1, 128, BONSAI_BLOCK, 0},
++        {1, 256, BONSAI_BLOCK, 0},
++        {1, 1152, BONSAI_BLOCK, 0},
++        {1, 1536, BONSAI_BLOCK, 0},
++        {1, BONSAI_BLOCK, 512, 0},
++        {1, BONSAI_BLOCK, 2048, 0},
++        {1, BONSAI_BLOCK, 0, 0},
++    };
++    for (size_t i = 0; i < sizeof(shapes) / sizeof(shapes[0]); i++) {
++        const int fits = ds4_gpu_bonsai25_ptq1_0_fwht_mm_supported(
++            shapes[i].tokens, shapes[i].cols, shapes[i].block);
++        if (fits != shapes[i].fits) {
++            fprintf(stderr, "bonsai cuda: fused support for %u rows of %u values in %u-blocks is %d, want %d\n",
++                    shapes[i].tokens, shapes[i].cols, shapes[i].block, fits, shapes[i].fits);
++            exit(1);
++        }
++    }
++    /* Every shape the standalone transform and product still serve is a
++     * fallback shape, and the suite's tiny-graph cases prove that path
++     * against the double reference for 128, 256 and 1024-wide rows. */
++    printf("bonsai cuda: fused transform support covers 1..8 rows of 1024-aligned widths only\n");
++}
++
++/* Build the activations whose forward transform is a chosen Q8-exact row:
++ * the fixture picks the transform output, so every activation code is
++ * unambiguous and the double reference can name it. */
++static void desired_inverse(const float *desired, float *x, uint32_t cols,
++                            const uint8_t *signbits) {
++    double *row = q35_alloc((uint64_t)cols * sizeof(double));
++    for (uint32_t j = 0; j < cols; j++) row[j] = (double)desired[j];
++    /* The inverse is applied block by block, as the kernel does. */
++    for (uint32_t base = 0; base < cols; base += BONSAI_BLOCK) {
++        bonsai25_transform_row_ref(row + base, BONSAI_BLOCK, signbits + base, true);
++    }
++    for (uint32_t j = 0; j < cols; j++) x[j] = (float)row[j];
++    free(row);
++}
++
++/* The record of the fused stage: the stored fp16 scale and integer sum of
++ * every 32-value group, read out of the planar buffer the fused encode
++ * wrote.  The product reads these two halves, so the test asserts them
++ * directly rather than through a value that could mask a zero. */
++static void planar_group(const uint8_t *y, uint32_t cols, uint32_t group,
++                         uint16_t halves[2]) {
++    const uint32_t nblk = cols / PTQ1_0_BLOCK;
++    const uint32_t kb = (group * 32u) / PTQ1_0_BLOCK;
++    const uint16_t *ds = (const uint16_t *)(y + 8u * nblk * 16u) + (kb * 4u + group % 4u) * 2u;
++    halves[0] = ds[0];
++    halves[1] = ds[1];
++}
++
++static void check_ptq1_0_fwht_encode(void) {
++    enum { E_COLS = BONSAI_BLOCK, E_TOKENS = 2 };
++    const uint64_t row_bytes = planar_row_bytes(E_COLS);
++    float *desired = q35_alloc(E_COLS * sizeof(float));
++    float *x = q35_alloc((uint64_t)E_TOKENS * E_COLS * sizeof(float));
++    float *sign_floats = q35_alloc((PLANAR_SIGN_PAD + E_COLS) * sizeof(float));
++    uint8_t *signbits = q35_alloc(E_COLS);
++    float *transformed = q35_stage((uint64_t)E_TOKENS * E_COLS * sizeof(float));
++    uint8_t *want = q35_alloc(row_bytes);
++    uint8_t *got = q35_stage((uint64_t)E_TOKENS * row_bytes);
++    uint8_t *flipped = q35_stage((uint64_t)E_TOKENS * row_bytes);
++
++    fill_q8_1_exact(desired, E_COLS);
++    fill_signs(signbits, E_COLS);
++    for (uint32_t j = 0; j < PLANAR_SIGN_PAD + E_COLS; j++) sign_floats[j] = (j & 1u) ? 1.0f : -1.0f;
++    signs_to_floats(sign_floats + PLANAR_SIGN_PAD, signbits, E_COLS);
++    desired_inverse(desired, x, E_COLS, signbits);
++    /* The second row is all zeros: the transform of a zero block is zero, so
++     * every one of its groups must store scale zero and integer sum zero. */
++    memset(x + E_COLS, 0, (uint64_t)E_COLS * sizeof(float));
++
++    ds4_gpu_tensor *gx = q35_upload(x, (uint64_t)E_TOKENS * E_COLS);
++    ds4_gpu_tensor *gs = q35_upload(sign_floats, PLANAR_SIGN_PAD + E_COLS);
++    ds4_gpu_tensor *gxf = ds4_gpu_tensor_alloc((uint64_t)E_TOKENS * E_COLS * sizeof(float));
++    ds4_gpu_tensor *gy = ds4_gpu_tensor_alloc((uint64_t)E_TOKENS * row_bytes);
++    ds4_gpu_tensor *gyf = ds4_gpu_tensor_alloc((uint64_t)E_TOKENS * row_bytes);
++    q35_require(gx && gs && gxf && gy && gyf, "fused encode buffers");
++    q35_require(ds4_gpu_bonsai25_transform_rows_tensor(gxf, gx, gs, PLANAR_SIGN_PAD, E_TOKENS,
++                                                       E_COLS, BONSAI_BLOCK, 0, 0, 0, 0),
++                "the standalone transform before the fused encode");
++    q35_require(ds4_gpu_tensor_read(gxf, 0, transformed,
++                                    (uint64_t)E_TOKENS * E_COLS * sizeof(float)) != 0,
++                "read the standalone transformed row");
++    q35_require(ds4_gpu_bonsai25_test_fwht_q8_tensor(gy, gx, gs, PLANAR_SIGN_PAD, E_TOKENS,
++                                                     E_COLS, BONSAI_BLOCK, 0, 0, 0),
++                "fused transform and planar Q8 encode");
++    q35_require(ds4_gpu_tensor_read(gy, 0, got, (uint64_t)E_TOKENS * row_bytes) != 0,
++                "read the fused planar buffer");
++
++    for (uint32_t t = 0; t < E_TOKENS; t++) {
++        planar_encode(want, transformed + (uint64_t)t * E_COLS, E_COLS);
++        if (memcmp(want, got + (uint64_t)t * row_bytes, row_bytes) != 0) {
++            for (uint64_t i = 0; i < row_bytes; i++) {
++                if (want[i] != got[(uint64_t)t * row_bytes + i]) {
++                    fprintf(stderr, "bonsai cuda: fused planar buffer row %u byte %llu is 0x%02x, want 0x%02x\n",
++                            t, (unsigned long long)i, got[(uint64_t)t * row_bytes + i], want[i]);
++                    break;
++                }
++            }
++            exit(1);
++        }
++    }
++    for (uint32_t g = 0; g < E_COLS / 32u; g++) {
++        uint16_t halves[2];
++        planar_group(got + row_bytes, E_COLS, g, halves);
++        if (halves[0] != 0 || halves[1] != 0) {
++            fprintf(stderr, "bonsai cuda: zero fused block group %u stores scale %u and sum %u\n",
++                    g, halves[0], halves[1]);
++            exit(1);
++        }
++    }
++    for (uint64_t i = 0; i < row_bytes; i++) {
++        if (got[row_bytes + i] != 0) {
++            fprintf(stderr, "bonsai cuda: zero fused block byte %llu is 0x%02x\n",
++                    (unsigned long long)i, got[row_bytes + i]);
++            exit(1);
++        }
++    }
++
++    /* Non-vacuity: one flipped sign entry changes the encoded buffer. */
++    float *wrong = q35_alloc((PLANAR_SIGN_PAD + E_COLS) * sizeof(float));
++    memcpy(wrong, sign_floats, (PLANAR_SIGN_PAD + E_COLS) * sizeof(float));
++    wrong[PLANAR_SIGN_PAD + E_COLS / 2] = -wrong[PLANAR_SIGN_PAD + E_COLS / 2];
++    ds4_gpu_tensor *gsw = q35_upload(wrong, PLANAR_SIGN_PAD + E_COLS);
++    q35_require(gsw != NULL, "fused wrong-sign table");
++    q35_require(ds4_gpu_bonsai25_test_fwht_q8_tensor(gyf, gx, gsw, PLANAR_SIGN_PAD, E_TOKENS,
++                                                     E_COLS, BONSAI_BLOCK, 0, 0, 0),
++                "fused encode with a flipped sign");
++    q35_require(ds4_gpu_tensor_read(gyf, 0, flipped, (uint64_t)E_TOKENS * row_bytes) != 0,
++                "read the flipped-sign planar buffer");
++    if (memcmp(flipped, got, (uint64_t)E_TOKENS * row_bytes) == 0) {
++        fprintf(stderr, "bonsai cuda: a flipped sign entry left the fused planar buffer unchanged\n");
++        exit(1);
++    }
++
++    ds4_gpu_tensor_free(gsw);
++    free(wrong);
++    ds4_gpu_tensor_free(gyf);
++    ds4_gpu_tensor_free(gy);
++    ds4_gpu_tensor_free(gxf);
++    ds4_gpu_tensor_free(gs);
++    ds4_gpu_tensor_free(gx);
++    free(want);
++    free(signbits);
++    free(sign_floats);
++    free(x);
++    free(desired);
++}
++
++/* The fused forward pair against the independent double reference and against
++ * the standalone transform plus product the graph uses today.  `sign_mode` 0
++ * draws a random sign table, 1 makes every entry negative. */
++static void check_ptq1_0_fwht_product(uint32_t tokens, uint32_t cols, uint32_t rows, int sign_mode) {
++    const uint64_t weight_bytes = (uint64_t)rows * (cols / PTQ1_0_BLOCK) * PTQ1_0_BLOCK_BYTES;
++    float *w = q35_alloc((uint64_t)rows * cols * sizeof(float));
++    float *x = q35_alloc((uint64_t)tokens * cols * sizeof(float));
++    float *desired = q35_alloc((uint64_t)cols * sizeof(float));
++    float *sign_floats = q35_alloc((PLANAR_SIGN_PAD + cols) * sizeof(float));
++    uint8_t *signbits = q35_alloc(cols);
++    float *got = q35_stage((uint64_t)tokens * rows * sizeof(float));
++    float *old = q35_stage((uint64_t)tokens * rows * sizeof(float));
++    float *transformed = q35_stage((uint64_t)tokens * cols * sizeof(float));
++    double *ref = q35_alloc((uint64_t)tokens * rows * sizeof(double));
++    unsigned char *packed = q35_alloc(weight_bytes);
++
++    for (uint64_t i = 0; i < (uint64_t)rows * cols; i++) {
++        const uint32_t pick = q35_random() % 3u;
++        w[i] = pick == 0 ? -1.0f : pick == 1 ? 0.0f : 1.0f;
++    }
++    encode_ternary_ptq1_0(packed, w, rows, cols);
++    fill_signs(signbits, cols);
++    if (sign_mode) memset(signbits, 0, cols);   /* every entry is -1 */
++    for (uint32_t j = 0; j < PLANAR_SIGN_PAD + cols; j++) sign_floats[j] = 1.0f;
++    signs_to_floats(sign_floats + PLANAR_SIGN_PAD, signbits, cols);
++    for (uint32_t t = 0; t < tokens; t++) {
++        if (tokens > 1 && t == tokens - 1) {
++            /* A zero row keeps its zero products: the transform of a zero
++             * block is zero and every group stores scale zero, sum zero. */
++            memset(x + (uint64_t)t * cols, 0, (uint64_t)cols * sizeof(float));
++            continue;
++        }
++        fill_q8_1_exact(desired, cols);
++        desired_inverse(desired, x + (uint64_t)t * cols, cols, signbits);
++    }
++
++    q35_arena arena;
++    q35_arena_init(&arena, weight_bytes);
++    const uint64_t off = q35_arena_add(&arena, packed, weight_bytes);
++    q35_arena_bind(&arena);
++
++    ds4_gpu_tensor *gx = q35_upload(x, (uint64_t)tokens * cols);
++    ds4_gpu_tensor *gs = q35_upload(sign_floats, PLANAR_SIGN_PAD + cols);
++    ds4_gpu_tensor *gxf = ds4_gpu_tensor_alloc((uint64_t)tokens * cols * sizeof(float));
++    ds4_gpu_tensor *go = ds4_gpu_tensor_alloc((uint64_t)tokens * rows * sizeof(float));
++    ds4_gpu_tensor *gold = ds4_gpu_tensor_alloc((uint64_t)tokens * rows * sizeof(float));
++    q35_require(gx && gs && gxf && go && gold, "fused product buffers");
++    q35_require(ds4_gpu_bonsai25_ptq1_0_fwht_mm_supported(tokens, cols, BONSAI_BLOCK),
++                "the fused shape is supported");
++    q35_require(ds4_gpu_bonsai25_ptq1_0_fwht_mm_tensor(go, gx, gs, PLANAR_SIGN_PAD,
++                                                       arena.base, arena.size, off, tokens, cols,
++                                                       rows, BONSAI_BLOCK, 0, 0, 0),
++                "fused forward transform and PTQ1_0 projection");
++    q35_require(ds4_gpu_tensor_read(go, 0, got, (uint64_t)tokens * rows * sizeof(float)) != 0,
++                "read the fused forward rows");
++
++    /* The stage the graph runs today: the standalone transform, then the
++     * product over its own planar encoding. */
++    q35_require(ds4_gpu_bonsai25_transform_rows_tensor(gxf, gx, gs, PLANAR_SIGN_PAD, tokens, cols,
++                                                       BONSAI_BLOCK, 0, 0, 0, 0),
++                "the standalone forward transform");
++    q35_require(ds4_gpu_tensor_read(gxf, 0, transformed, (uint64_t)tokens * cols * sizeof(float)) != 0,
++                "read the standalone forward transform");
++    q35_require(ds4_gpu_bonsai25_ptq1_0_mm_tensor(gold, gxf, arena.base, arena.size, off,
++                                                  tokens, cols, rows),
++                "the standalone transform and product");
++    q35_require(ds4_gpu_tensor_read(gold, 0, old, (uint64_t)tokens * rows * sizeof(float)) != 0,
++                "read the standalone transform and product");
++
++    for (uint32_t t = 0; t < tokens; t++) {
++        q35_require(bonsai25_ptq1_0_fused_q8_product_ref(packed, x + (uint64_t)t * cols, signbits,
++                                                         ref + (uint64_t)t * rows, rows, cols,
++                                                         BONSAI_BLOCK, 0, 0, 0),
++                    "the fused reference accepts the row");
++    }
++    double scale = 1.0;
++    double worst = max_abs_diff_f32(got, ref, (uint64_t)tokens * rows, &scale);
++    if (worst > 1e-4 * scale) {
++        fprintf(stderr, "bonsai cuda: fused forward %ux%u over %u rows (signs %d) differs by %g (scale %g)\n",
++                rows, cols, tokens, sign_mode, worst, scale);
++        exit(1);
++    }
++    worst = max_abs_diff_f32_f32(got, old, (uint64_t)tokens * rows, &scale);
++    if (worst > 1e-4 * scale) {
++        fprintf(stderr, "bonsai cuda: fused forward differs from the standalone transform and product by %g (scale %g)\n",
++                worst, scale);
++        exit(1);
++    }
++    if (tokens > 1) {
++        for (uint32_t r = 0; r < rows; r++) {
++            const float zero = got[(uint64_t)(tokens - 1) * rows + r];
++            if (zero != 0.0f) {
++                fprintf(stderr, "bonsai cuda: zero fused row produced %.9g in row %u\n", zero, r);
++                exit(1);
++            }
++        }
++    }
++    const uint64_t signal = (uint64_t)(tokens > 1 ? tokens - 1u : tokens) * rows;
++    double peak = 0.0;
++    for (uint64_t i = 0; i < signal; i++) peak = fmax(peak, fabs(got[i]));
++    if (peak < 1e-3) {
++        fprintf(stderr, "bonsai cuda: the fused fixture produced no signal (%g over %u rows of %u values)\n",
++                peak, rows, cols);
++        exit(1);
++    }
++
++    /* Non-vacuity: one flipped sign entry changes the fused rows. */
++    float *wrong = q35_alloc((PLANAR_SIGN_PAD + cols) * sizeof(float));
++    memcpy(wrong, sign_floats, (PLANAR_SIGN_PAD + cols) * sizeof(float));
++    wrong[PLANAR_SIGN_PAD + cols / 2] = -wrong[PLANAR_SIGN_PAD + cols / 2];
++    ds4_gpu_tensor *gsw = q35_upload(wrong, PLANAR_SIGN_PAD + cols);
++    q35_require(gsw != NULL, "fused product wrong-sign table");
++    q35_require(ds4_gpu_bonsai25_ptq1_0_fwht_mm_tensor(go, gx, gsw, PLANAR_SIGN_PAD,
++                                                       arena.base, arena.size, off, tokens, cols,
++                                                       rows, BONSAI_BLOCK, 0, 0, 0),
++                "fused projection with a flipped sign");
++    q35_require(ds4_gpu_tensor_read(go, 0, got, (uint64_t)tokens * rows * sizeof(float)) != 0,
++                "read the flipped-sign fused rows");
++    const double sign_delta = max_abs_diff_f32(got, ref, (uint64_t)tokens * rows, NULL);
++    if (sign_delta < 1e-2) {
++        fprintf(stderr, "bonsai cuda: a flipped sign entry left the fused rows within %g\n", sign_delta);
++        exit(1);
++    }
++    ds4_gpu_tensor_free(gsw);
++    free(wrong);
++
++    ds4_gpu_tensor_free(gold);
++    ds4_gpu_tensor_free(go);
++    ds4_gpu_tensor_free(gxf);
++    ds4_gpu_tensor_free(gs);
++    ds4_gpu_tensor_free(gx);
++    q35_arena_free(&arena);
++    free(packed);
++    free(ref);
++    free(signbits);
++    free(sign_floats);
++    free(desired);
++    free(x);
++    free(w);
++}
++
++static void check_ptq1_0_fwht_products(void) {
++    const uint32_t tokens[] = {1, 2, 4, 8};
++    const uint32_t cols[] = {BONSAI_BLOCK, BONSAI_E};
++    const uint32_t out_rows[] = {3, 5};
++    for (size_t t = 0; t < sizeof(tokens) / sizeof(tokens[0]); t++) {
++        for (size_t c = 0; c < sizeof(cols) / sizeof(cols[0]); c++) {
++            for (size_t r = 0; r < sizeof(out_rows) / sizeof(out_rows[0]); r++) {
++                check_ptq1_0_fwht_product(tokens[t], cols[c], out_rows[r], 0);
++            }
++        }
++    }
++    /* An odd sign table: every entry negative. */
++    check_ptq1_0_fwht_product(4, BONSAI_BLOCK, 3, 1);
++}
++
++/* The GDN value-head permutation: the fused buffer must equal the standalone
++ * transform's, which the model's ssm_out rows already run through, and must
++ * differ from the unpermuted rows so the case is non-vacuous. */
++static void check_ptq1_0_fwht_perm(uint32_t tokens, uint32_t cols,
++                                   uint32_t perm_hd, uint32_t perm_nk, uint32_t perm_rep) {
++    const uint32_t rows = 4;
++    const uint64_t weight_bytes = (uint64_t)rows * (cols / PTQ1_0_BLOCK) * PTQ1_0_BLOCK_BYTES;
++    float *w = q35_alloc((uint64_t)rows * cols * sizeof(float));
++    float *x = q35_alloc((uint64_t)tokens * cols * sizeof(float));
++    float *sign_floats = q35_alloc((PLANAR_SIGN_PAD + cols) * sizeof(float));
++    uint8_t *signbits = q35_alloc(cols);
++    float *got = q35_stage((uint64_t)tokens * rows * sizeof(float));
++    float *plain = q35_stage((uint64_t)tokens * rows * sizeof(float));
++    unsigned char *packed = q35_alloc(weight_bytes);
++
++    for (uint64_t i = 0; i < (uint64_t)rows * cols; i++) {
++        const uint32_t pick = q35_random() % 3u;
++        w[i] = pick == 0 ? -1.0f : pick == 1 ? 0.0f : 1.0f;
++    }
++    encode_ternary_ptq1_0(packed, w, rows, cols);
++    fill_signs(signbits, cols);
++    for (uint32_t j = 0; j < PLANAR_SIGN_PAD + cols; j++) sign_floats[j] = 1.0f;
++    signs_to_floats(sign_floats + PLANAR_SIGN_PAD, signbits, cols);
++    fill_random(x, (uint64_t)tokens * cols);
++
++    q35_arena arena;
++    q35_arena_init(&arena, weight_bytes);
++    const uint64_t off = q35_arena_add(&arena, packed, weight_bytes);
++    q35_arena_bind(&arena);
++
++    ds4_gpu_tensor *gx = q35_upload(x, (uint64_t)tokens * cols);
++    ds4_gpu_tensor *gs = q35_upload(sign_floats, PLANAR_SIGN_PAD + cols);
++    ds4_gpu_tensor *gxf = ds4_gpu_tensor_alloc((uint64_t)tokens * cols * sizeof(float));
++    ds4_gpu_tensor *go = ds4_gpu_tensor_alloc((uint64_t)tokens * rows * sizeof(float));
++    ds4_gpu_tensor *gp = ds4_gpu_tensor_alloc((uint64_t)tokens * rows * sizeof(float));
++    q35_require(gx && gs && gxf && go && gp, "fused permutation buffers");
++    q35_require(ds4_gpu_bonsai25_ptq1_0_fwht_mm_tensor(go, gx, gs, PLANAR_SIGN_PAD,
++                                                       arena.base, arena.size, off, tokens, cols,
++                                                       rows, BONSAI_BLOCK, perm_hd, perm_nk, perm_rep),
++                "fused permutation dispatch");
++    q35_require(ds4_gpu_tensor_read(go, 0, got, (uint64_t)tokens * rows * sizeof(float)) != 0,
++                "read the fused permutation rows");
++    q35_require(ds4_gpu_bonsai25_transform_rows_tensor(gxf, gx, gs, PLANAR_SIGN_PAD, tokens, cols,
++                                                       BONSAI_BLOCK, perm_hd, perm_nk, perm_rep, 0),
++                "the standalone permutation transform");
++    q35_require(ds4_gpu_bonsai25_ptq1_0_mm_tensor(gp, gxf, arena.base, arena.size, off,
++                                                  tokens, cols, rows),
++                "the standalone permutation product");
++    q35_require(ds4_gpu_tensor_read(gp, 0, plain, (uint64_t)tokens * rows * sizeof(float)) != 0,
++                "read the standalone permutation rows");
++    /* The reference reads the permuted source itself, so this compares the
++     * fused stage with the double oracle rather than with the path it shares
++     * its transform with. */
++    double *ref = q35_alloc((uint64_t)tokens * rows * sizeof(double));
++    for (uint32_t t = 0; t < tokens; t++) {
++        q35_require(bonsai25_ptq1_0_fused_q8_product_ref(packed, x + (uint64_t)t * cols, signbits,
++                                                         ref + (uint64_t)t * rows, rows, cols,
++                                                         BONSAI_BLOCK, perm_hd, perm_nk, perm_rep),
++                    "the fused permutation reference accepts the row");
++    }
++    /* Read against the standalone path to the last bit and against the double
++     * reference to a code: this case uses random activations, so a value the
++     * reference's double transform and the kernel's float transform place on
++     * either side of a code boundary rounds one value the other way, and a
++     * permuted row would move every code rather than a few. */
++    double scale = 1.0;
++    double worst = max_abs_diff_f32(got, ref, (uint64_t)tokens * rows, &scale);
++    if (worst > 2e-3 * scale) {
++        fprintf(stderr, "bonsai cuda: fused permutation %u/%u/%u over %u rows differs from the reference by %g (scale %g)\n",
++                perm_hd, perm_nk, perm_rep, tokens, worst, scale);
++        exit(1);
++    }
++    free(ref);
++    worst = max_abs_diff_f32_f32(got, plain, (uint64_t)tokens * rows, &scale);
++    if (worst > 1e-4 * scale) {
++        fprintf(stderr, "bonsai cuda: fused permutation %u/%u/%u over %u rows differs from the standalone path by %g (scale %g)\n",
++                perm_hd, perm_nk, perm_rep, tokens, worst, scale);
++        exit(1);
++    }
++    q35_require(ds4_gpu_bonsai25_ptq1_0_fwht_mm_tensor(gp, gx, gs, PLANAR_SIGN_PAD,
++                                                       arena.base, arena.size, off, tokens, cols,
++                                                       rows, BONSAI_BLOCK, 0, 0, 0),
++                "fused unpermuted dispatch");
++    q35_require(ds4_gpu_tensor_read(gp, 0, plain, (uint64_t)tokens * rows * sizeof(float)) != 0,
++                "read the fused unpermuted rows");
++    const double delta = max_abs_diff_f32_f32(got, plain, (uint64_t)tokens * rows, NULL);
++    if (delta < 1e-2) {
++        fprintf(stderr, "bonsai cuda: the fused permutation changed nothing (%g)\n", delta);
++        exit(1);
++    }
++
++    ds4_gpu_tensor_free(gp);
++    ds4_gpu_tensor_free(go);
++    ds4_gpu_tensor_free(gxf);
++    ds4_gpu_tensor_free(gs);
++    ds4_gpu_tensor_free(gx);
++    q35_arena_free(&arena);
++    free(packed);
++    free(signbits);
++    free(sign_floats);
++    free(x);
++    free(w);
++}
++
++/* The three valid permutation triples, including the model's own: its 6144-wide
++ * grouped GDN output projection (48 value heads of 128, 16 key heads, three
++ * groups) is the permutation the live graph folds into ssm_out. */
++static void check_ptq1_0_fwht_perms(void) {
++    check_ptq1_0_fwht_perm(2, BONSAI_BLOCK, 32, 16, 2);
++    check_ptq1_0_fwht_perm(3, BONSAI_V, BONSAI_PERM_HD, BONSAI_PERM_NK, BONSAI_PERM_REP);
++    check_ptq1_0_fwht_perm(4, BONSAI_E, 80, 16, 4);
++}
++
++/* Non-finite sources: the transform spreads them over its 1024-value block,
++ * so the fused stage must reproduce the standalone path's codes and the
++ * product's own finite guard must still hold. */
++static void check_ptq1_0_fwht_nonfinite(void) {
++    enum { N_COLS = BONSAI_BLOCK, N_TOKENS = 6, N_ROWS = 7 };
++    const uint64_t weight_bytes = (uint64_t)N_ROWS * (N_COLS / PTQ1_0_BLOCK) * PTQ1_0_BLOCK_BYTES;
++    const uint64_t out_bytes = (uint64_t)N_TOKENS * N_ROWS * sizeof(float);
++    float *w = q35_alloc((uint64_t)N_ROWS * N_COLS * sizeof(float));
++    float *x = q35_alloc((uint64_t)N_TOKENS * N_COLS * sizeof(float));
++    float *sign_floats = q35_alloc((PLANAR_SIGN_PAD + N_COLS) * sizeof(float));
++    uint8_t *signbits = q35_alloc(N_COLS);
++    float *got = q35_stage(out_bytes);
++    unsigned char *packed = q35_alloc(weight_bytes);
++
++    for (uint64_t i = 0; i < (uint64_t)N_ROWS * N_COLS; i++) {
++        const uint32_t pick = q35_random() % 3u;
++        w[i] = pick == 0 ? -1.0f : pick == 1 ? 0.0f : 1.0f;
++    }
++    encode_ternary_ptq1_0(packed, w, N_ROWS, N_COLS);
++    fill_signs(signbits, N_COLS);
++    for (uint32_t j = 0; j < PLANAR_SIGN_PAD + N_COLS; j++) sign_floats[j] = 1.0f;
++    signs_to_floats(sign_floats + PLANAR_SIGN_PAD, signbits, N_COLS);
++    fill_random(x, (uint64_t)N_TOKENS * N_COLS);
++    for (uint32_t t = 0; t < N_TOKENS; t++) {
++        float *row = x + (uint64_t)t * N_COLS;
++        switch (t) {
++        case 0: row[N_COLS / 3] = INFINITY; break;
++        case 1: row[N_COLS / 3] = -INFINITY; break;
++        case 2: row[N_COLS / 5] = float_from_bits(0x7fc00001u); break;
++        case 3: row[0] = float_from_bits(0xff800001u); break;
++        case 4: row[N_COLS - 1] = FLT_MAX; break;
++        default: break;   /* a benign row beside the poison */
++        }
++    }
++
++    q35_arena arena;
++    q35_arena_init(&arena, weight_bytes);
++    const uint64_t off = q35_arena_add(&arena, packed, weight_bytes);
++    q35_arena_bind(&arena);
++
++    ds4_gpu_tensor *gx = q35_upload(x, (uint64_t)N_TOKENS * N_COLS);
++    ds4_gpu_tensor *gs = q35_upload(sign_floats, PLANAR_SIGN_PAD + N_COLS);
++    ds4_gpu_tensor *go_base = NULL;
++    ds4_gpu_tensor *go = gdn_ab_guarded(out_bytes, &go_base);
++    ds4_gpu_tensor *gxf = ds4_gpu_tensor_alloc((uint64_t)N_TOKENS * N_COLS * sizeof(float));
++    ds4_gpu_tensor *gold = ds4_gpu_tensor_alloc(out_bytes);
++    q35_require(gx && gs && go && gxf && gold, "fused non-finite buffers");
++    q35_require(ds4_gpu_bonsai25_ptq1_0_fwht_mm_tensor(go, gx, gs, PLANAR_SIGN_PAD,
++                                                       arena.base, arena.size, off, N_TOKENS, N_COLS,
++                                                       N_ROWS, BONSAI_BLOCK, 0, 0, 0),
++                "fused projection over non-finite sources");
++    gdn_ab_check_guards("fused non-finite guards", go_base,
++                        GDN_AB_GUARD + out_bytes + GDN_AB_GUARD, GDN_AB_GUARD, out_bytes);
++    q35_require(ds4_gpu_tensor_read(go, 0, got, out_bytes) != 0, "read fused non-finite rows");
++    for (uint64_t i = 0; i < (uint64_t)N_TOKENS * N_ROWS; i++) {
++        if (!isfinite(got[i])) {
++            fprintf(stderr, "bonsai cuda: fused non-finite source column %llu produced %.9g\n",
++                    (unsigned long long)(i / N_ROWS), got[i]);
++            exit(1);
++        }
++    }
++    q35_require(ds4_gpu_bonsai25_transform_rows_tensor(gxf, gx, gs, PLANAR_SIGN_PAD, N_TOKENS,
++                                                       N_COLS, BONSAI_BLOCK, 0, 0, 0, 0),
++                "the standalone transform over non-finite sources");
++    q35_require(ds4_gpu_bonsai25_ptq1_0_mm_tensor(gold, gxf, arena.base, arena.size, off,
++                                                  N_TOKENS, N_COLS, N_ROWS),
++                "the standalone projection over non-finite sources");
++    float *old = q35_stage(out_bytes);
++    q35_require(ds4_gpu_tensor_read(gold, 0, old, out_bytes) != 0,
++                "read the standalone non-finite rows");
++    const double worst = max_abs_diff_f32_f32(got, old, (uint64_t)N_TOKENS * N_ROWS, NULL);
++    if (worst != 0.0) {
++        fprintf(stderr, "bonsai cuda: fused non-finite rows differ from the standalone path by %g\n", worst);
++        exit(1);
++    }
++
++    ds4_gpu_tensor_free(gold);
++    ds4_gpu_tensor_free(gxf);
++    ds4_gpu_tensor_free(go);
++    ds4_gpu_tensor_free(go_base);
++    ds4_gpu_tensor_free(gs);
++    ds4_gpu_tensor_free(gx);
++    q35_arena_free(&arena);
++    free(packed);
++    free(signbits);
++    free(sign_floats);
++    free(x);
++    free(w);
++}
++
++/* Refusals: every one fails before a launch, so the guarded destination keeps
++ * its sentinel bytes. */
++static void check_ptq1_0_fwht_refusals(void) {
++    const uint32_t cols = BONSAI_BLOCK, out_rows = 2, tokens = 1;
++    const uint64_t weight_bytes = (uint64_t)out_rows * (cols / PTQ1_0_BLOCK) * PTQ1_0_BLOCK_BYTES;
++    const uint64_t out_bytes = (uint64_t)tokens * out_rows * sizeof(float);
++    unsigned char *packed = q35_alloc(weight_bytes);
++    float *x = q35_alloc((uint64_t)tokens * cols * sizeof(float));
++    float *sign_floats = q35_alloc((PLANAR_SIGN_PAD + cols) * sizeof(float));
++    memset(packed, 0, weight_bytes);
++    fill_random(x, (uint64_t)tokens * cols);
++    for (uint32_t j = 0; j < PLANAR_SIGN_PAD + cols; j++) sign_floats[j] = 1.0f;
++
++    q35_arena arena;
++    q35_arena_init(&arena, weight_bytes);
++    const uint64_t off = q35_arena_add(&arena, packed, weight_bytes);
++    q35_arena_bind(&arena);
++
++    ds4_gpu_tensor *gx = q35_upload(x, (uint64_t)tokens * cols);
++    ds4_gpu_tensor *gs = q35_upload(sign_floats, PLANAR_SIGN_PAD + cols);
++    ds4_gpu_tensor *gs_short = q35_upload(sign_floats, PLANAR_SIGN_PAD + cols - 1u);
++    ds4_gpu_tensor *gx_short = q35_upload(x, (uint64_t)tokens * cols - 32u);
++    ds4_gpu_tensor *go_base = NULL;
++    ds4_gpu_tensor *go = gdn_ab_guarded(out_bytes, &go_base);
++    ds4_gpu_tensor *small = ds4_gpu_tensor_alloc(2);
++    q35_require(gx && gs && gs_short && gx_short && go && small, "fused refusal buffers");
++    q35_require(ds4_gpu_bonsai25_ptq1_0_fwht_mm_tensor(go, gx, gs, PLANAR_SIGN_PAD,
++                                                       arena.base, arena.size, off, tokens, cols,
++                                                       out_rows, BONSAI_BLOCK, 0, 0, 0),
++                "the accepted fused baseline projection");
++
++#define FWHT_REFUSED(call, what) \
++    q35_require(!(call), what)
++    FWHT_REFUSED(ds4_gpu_bonsai25_ptq1_0_fwht_mm_tensor(NULL, gx, gs, PLANAR_SIGN_PAD,
++                                                       arena.base, arena.size, off, tokens, cols,
++                                                       out_rows, BONSAI_BLOCK, 0, 0, 0),
++                 "a null fused destination is refused");
++    FWHT_REFUSED(ds4_gpu_bonsai25_ptq1_0_fwht_mm_tensor(go, NULL, gs, PLANAR_SIGN_PAD,
++                                                       arena.base, arena.size, off, tokens, cols,
++                                                       out_rows, BONSAI_BLOCK, 0, 0, 0),
++                 "a null fused input is refused");
++    FWHT_REFUSED(ds4_gpu_bonsai25_ptq1_0_fwht_mm_tensor(go, gx, NULL, PLANAR_SIGN_PAD,
++                                                       arena.base, arena.size, off, tokens, cols,
++                                                       out_rows, BONSAI_BLOCK, 0, 0, 0),
++                 "a null fused sign table is refused");
++    FWHT_REFUSED(ds4_gpu_bonsai25_ptq1_0_fwht_mm_tensor(go, gx, gs, PLANAR_SIGN_PAD,
++                                                       NULL, arena.size, off, tokens, cols,
++                                                       out_rows, BONSAI_BLOCK, 0, 0, 0),
++                 "a null fused model map is refused");
++    FWHT_REFUSED(ds4_gpu_bonsai25_ptq1_0_fwht_mm_tensor(go, gx, gs, PLANAR_SIGN_PAD,
++                                                       arena.base, arena.size, off, 0, cols,
++                                                       out_rows, BONSAI_BLOCK, 0, 0, 0),
++                 "zero fused tokens are refused");
++    FWHT_REFUSED(ds4_gpu_bonsai25_ptq1_0_fwht_mm_tensor(go, gx, gs, PLANAR_SIGN_PAD,
++                                                       arena.base, arena.size, off, 9, cols,
++                                                       out_rows, BONSAI_BLOCK, 0, 0, 0),
++                 "nine fused tokens are refused");
++    FWHT_REFUSED(ds4_gpu_bonsai25_ptq1_0_fwht_mm_tensor(go, gx, gs, PLANAR_SIGN_PAD,
++                                                       arena.base, arena.size, off, tokens, 1536,
++                                                       out_rows, BONSAI_BLOCK, 0, 0, 0),
++                 "a fused width that is not a whole number of transform blocks is refused");
++    FWHT_REFUSED(ds4_gpu_bonsai25_ptq1_0_fwht_mm_tensor(go, gx, gs, PLANAR_SIGN_PAD,
++                                                       arena.base, arena.size, off, tokens, cols,
++                                                       out_rows, 512, 0, 0, 0),
++                 "a fused block other than 1024 is refused");
++    FWHT_REFUSED(ds4_gpu_bonsai25_ptq1_0_fwht_mm_tensor(go, gx, gs, PLANAR_SIGN_PAD,
++                                                       arena.base, arena.size, off, tokens, cols,
++                                                       0, BONSAI_BLOCK, 0, 0, 0),
++                 "zero fused output rows are refused");
++    FWHT_REFUSED(ds4_gpu_bonsai25_ptq1_0_fwht_mm_tensor(go, gx, gs, PLANAR_SIGN_PAD,
++                                                       arena.base, arena.size, off + 1, tokens, cols,
++                                                       out_rows, BONSAI_BLOCK, 0, 0, 0),
++                 "a fused weight offset whose rows run past the map is refused");
++    FWHT_REFUSED(ds4_gpu_bonsai25_ptq1_0_fwht_mm_tensor(go, gx, gs, PLANAR_SIGN_PAD,
++                                                       arena.base, arena.size - 1, off, tokens, cols,
++                                                       out_rows, BONSAI_BLOCK, 0, 0, 0),
++                 "a fused weight row that runs past the map is refused");
++    FWHT_REFUSED(ds4_gpu_bonsai25_ptq1_0_fwht_mm_tensor(small, gx, gs, PLANAR_SIGN_PAD,
++                                                       arena.base, arena.size, off, tokens, cols,
++                                                       out_rows, BONSAI_BLOCK, 0, 0, 0),
++                 "a fused destination that is too small is refused");
++    FWHT_REFUSED(ds4_gpu_bonsai25_ptq1_0_fwht_mm_tensor(go, gx_short, gs, PLANAR_SIGN_PAD,
++                                                       arena.base, arena.size, off, tokens, cols,
++                                                       out_rows, BONSAI_BLOCK, 0, 0, 0),
++                 "a fused input that is too small is refused");
++    FWHT_REFUSED(ds4_gpu_bonsai25_ptq1_0_fwht_mm_tensor(go, gx, gs_short, PLANAR_SIGN_PAD,
++                                                       arena.base, arena.size, off, tokens, cols,
++                                                       out_rows, BONSAI_BLOCK, 0, 0, 0),
++                 "a fused sign table that is too short is refused");
++    FWHT_REFUSED(ds4_gpu_bonsai25_ptq1_0_fwht_mm_tensor(go, gx, gs, PLANAR_SIGN_PAD,
++                                                       arena.base, arena.size, off, tokens, cols,
++                                                       out_rows, BONSAI_BLOCK, 0, 0, 0xffffffffu),
++                 "a fused row set that overflows the product is refused");
++    FWHT_REFUSED(ds4_gpu_bonsai25_ptq1_0_fwht_mm_tensor(go, gx, gs, PLANAR_SIGN_PAD,
++                                                       arena.base, arena.size, off, tokens, cols,
++                                                       out_rows, BONSAI_BLOCK, 32, 16, 0),
++                 "a partial fused permutation is refused");
++    FWHT_REFUSED(ds4_gpu_bonsai25_ptq1_0_fwht_mm_tensor(go, gx, gs, PLANAR_SIGN_PAD,
++                                                       arena.base, arena.size, off, tokens, cols,
++                                                       out_rows, BONSAI_BLOCK, 32, 16, 3),
++                 "a fused permutation that does not cover the row is refused");
++#undef FWHT_REFUSED
++    gdn_ab_check_guards("fused refusal guards", go_base,
++                        GDN_AB_GUARD + out_bytes + GDN_AB_GUARD, GDN_AB_GUARD, out_bytes);
++
++    ds4_gpu_tensor_free(small);
++    ds4_gpu_tensor_free(go);
++    ds4_gpu_tensor_free(go_base);
++    ds4_gpu_tensor_free(gx_short);
++    ds4_gpu_tensor_free(gs_short);
++    ds4_gpu_tensor_free(gs);
++    ds4_gpu_tensor_free(gx);
++    q35_arena_free(&arena);
++    free(sign_floats);
++    free(x);
++    free(packed);
++}
++
+ int main(void) {
+     q35_init();
+     /* A gate result only counts when it came from the GPU the gate names, so
+@@ -1907,8 +2603,16 @@ int main(void) {
+     check_gdn_permutation();
+     check_mtp_ops();
+     /* Last: it draws from the shared fixture RNG, and the PTQ graph case's
+-     * sign-flip non-vacuity check is sensitive to that sequence. */
++     * sign-flip non-vacuity check is sensitive to that sequence.  The fused
++     * cases follow it because every earlier fixture's draw order stays as it
++     * was. */
+     check_ptq1_0_finite_outputs();
++    check_ptq1_0_fwht_support();
++    check_ptq1_0_fwht_encode();
++    check_ptq1_0_fwht_products();
++    check_ptq1_0_fwht_perms();
++    check_ptq1_0_fwht_nonfinite();
++    check_ptq1_0_fwht_refusals();
+     q35_cleanup();
+     printf("all Bonsai 2.5 CUDA tests passed\n");
+     return 0;
+diff --git a/tests/test_cuda_q8_0_gemv.cu b/tests/test_cuda_q8_0_gemv.cu
+index ff9d4878..7d150f44 100644
+--- a/tests/test_cuda_q8_0_gemv.cu
++++ b/tests/test_cuda_q8_0_gemv.cu
+@@ -306,6 +306,81 @@ int main(int argc, char **argv) {
+         printf("ptq1_0 fallback gemv: M %d K %d, N %d keeps the sanitize launch, 3 kernels\n", M, K, N);
+     }
+ 
++    /* The fused forward stage: the transform and the planar Q8 encoding in one
++     * launch, then the PTQ product, so a capture holds two kernel nodes and the
++     * unfused planar path's one memset.  The transformed activation must reach
++     * the product: the fused rows differ from the untransformed product of the
++     * same activations, and every captured replay is finite and repeatable. */
++    {
++        const int M = 16384, K = 1024;
++        uint8_t *w = make_ptq1_weights(M, K);
++        float *signs = NULL;
++        CUDA_CHECK(cudaMalloc(&signs, (size_t)K * sizeof(float)));
++        std::vector<float> host_signs(K);
++        for (int i = 0; i < K; i++) host_signs[i] = (i & 1) ? 1.0f : -1.0f;
++        CUDA_CHECK(cudaMemcpy(signs, host_signs.data(), host_signs.size() * sizeof(float),
++                              cudaMemcpyHostToDevice));
++        for (int N = 1; N <= 8; N++) {
++            std::vector<float> x((size_t)N * K);
++            for (float &v : x) v = uniform(0.5f, 2.0f);
++            CUDA_CHECK(cudaMemcpy(b.x, x.data(), x.size() * sizeof(float), cudaMemcpyHostToDevice));
++            CHECK(ds4_mmq_ptq1_0_dense_vec(w, b.x, b.out, M, N, K, s) == 0);      /* untransformed */
++            CUDA_CHECK(cudaStreamSynchronize(s));
++            const std::vector<float> plain = result(b, M, N);
++            CHECK(ds4_mmq_ptq1_0_dense_vec_fwht(w, b.x, signs, b.out, M, N, K,
++                                                /*sign_offset=*/0, /*block=*/1024, 0, 0, 0, s) == 0);
++            CUDA_CHECK(cudaStreamSynchronize(s));
++            const std::vector<float> got = result(b, M, N);
++            size_t differing = 0;
++            for (size_t i = 0; i < got.size(); i++) {
++                if (!std::isfinite(got[i])) {
++                    fprintf(stderr, "ptq1_0 fused gemv: M %d K %d N %d col %zu row %zu: %.9g\n",
++                            M, K, N, i / (size_t)M, i % (size_t)M, got[i]);
++                    exit(1);
++                }
++                differing += !(std::fabs(got[i] - plain[i]) <= 1e-6 * std::fmax(1.0, std::fabs(plain[i])));
++            }
++            if (!differing) {
++                fprintf(stderr, "ptq1_0 fused gemv: M %d K %d N %d rows equal the untransformed product\n",
++                        M, K, N);
++                exit(1);
++            }
++            cudaGraph_t graph;
++            cudaGraphExec_t exec;
++            CHECK(ds4_mmq_ptq1_0_dense_vec_fwht(w, b.x, signs, b.out, M, N, K,
++                                                0, 1024, 0, 0, 0, s) == 0);      /* warm */
++            CUDA_CHECK(cudaStreamSynchronize(s));
++            CUDA_CHECK(cudaStreamBeginCapture(s, cudaStreamCaptureModeThreadLocal));
++            CHECK(ds4_mmq_ptq1_0_dense_vec_fwht(w, b.x, signs, b.out, M, N, K,
++                                                0, 1024, 0, 0, 0, s) == 0);
++            CUDA_CHECK(cudaStreamEndCapture(s, &graph));
++            const graph_nodes nodes = count_graph_nodes(graph);
++            if (nodes.kernels != 2 || nodes.memsets != 1) {
++                fprintf(stderr, "ptq1_0 fused gemv: M %d K %d N %d graph holds %u kernels and %u memsets, want 2 and 1\n",
++                        M, K, N, nodes.kernels, nodes.memsets);
++                exit(1);
++            }
++            CUDA_CHECK(cudaGraphInstantiate(&exec, graph, 0));
++            CUDA_CHECK(cudaMemset(b.out, 0xa5, (size_t)M * N * sizeof(float)));
++            CUDA_CHECK(cudaGraphLaunch(exec, s));
++            CUDA_CHECK(cudaStreamSynchronize(s));
++            const std::vector<float> replay = result(b, M, N);
++            for (size_t i = 0; i < got.size(); i++) {
++                if (memcmp(&got[i], &replay[i], 4)) {
++                    fprintf(stderr, "ptq1_0 fused gemv: M %d K %d N %d replay col %zu row %zu: %.9g vs %.9g\n",
++                            M, K, N, i / (size_t)M, i % (size_t)M, replay[i], got[i]);
++                    exit(1);
++                }
++            }
++            CUDA_CHECK(cudaGraphExecDestroy(exec));
++            CUDA_CHECK(cudaGraphDestroy(graph));
++        }
++        CUDA_CHECK(cudaFree(signs));
++        CUDA_CHECK(cudaFree(w));
++        printf("ptq1_0 fused gemv: M %d K %d, N 1..8 captured in a CUDA graph, 2 kernels "
++               "(fused FWHT/Q8, PTQ product) and 1 memset, replay finite and repeatable\n", M, K);
++    }
++
+     CUDA_CHECK(cudaStreamDestroy(s));
+     cudaFree(b.x); cudaFree(b.ref); cudaFree(b.out); cudaFree(b.y);
+     ds4_gpu_cleanup();
