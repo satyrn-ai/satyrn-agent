@@ -1,7 +1,7 @@
 From 248b5246aa07dbf8664d83a890c37a4fa737dff7 Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Roch=C3=A9=20Compaan?= <roche@upfrontsoftware.co.za>
 Date: Thu, 3 Dec 2026 21:05:59 +0200
-Subject: [PATCH 25/42] fix(ds4): rebuild built-in MTP after checkpoint
+Subject: [PATCH 25/43] fix(ds4): rebuild built-in MTP after checkpoint
  reactivation
 
 Built-in MTP could not be re-enabled once a checkpoint had been

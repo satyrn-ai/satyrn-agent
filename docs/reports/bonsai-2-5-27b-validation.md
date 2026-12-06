@@ -1720,3 +1720,176 @@ devenv shell -- ds4-export --force                                              
 The RED log is `task-4-fix1-red.log`; the GREEN build/run, both memcheck logs,
 the host log, the static-gate log, `ds4-check`, and the export log are kept with
 the stage scratch and referenced from the worker report.
+
+### Decode-parity Task 5: static Qwen3.5 GDN decode graphs
+
+Status: **DONE_WITH_CONCERNS.** The Qwen3.5 GDN layer now captures its
+position-independent front, scan and output norm as a CUDA decode graph when
+its shape, fused-front selection and write-back mode are stable.  MTP-off
+decode improves over Task 4, host/idle falls by 9.6 ms, and the graph count,
+parity, memcheck and interaction suites pass.  **Both final decode targets
+remain unmet**, and the three-draft host/idle time remains far above the 12 ms
+threshold, so this is a stage result for an author decision and Task 6 was not
+started.
+
+Native head `51a6e318aa24471bf4b3896e547295359e44dd9a` captures the islands and
+is exported as patch 0043 `perf(ds4): capture Bonsai GDN decode islands`.  The
+patch carries `Upstream: not offered, fork only`, a `Native-change:` line, a
+`Retire-when:` line, and `Carried-commits: none (authored here)`.  The series is
+43 patches; patches 0001-0042 differ only in their `[PATCH n/43]` numbering.
+The downstream commit that carries this section ships the regenerated series.
+
+#### Implemented surface
+
+`ds4.c`'s layer body is now `qwen4_graph_linear_encode`, unchanged arithmetic
+for the paired QKV/gate projection, the fused conv/alpha/beta front, the scan,
+the Qwen3.5 output norm and the output projection.  `qwen4_graph_linear` wraps
+that body in the existing decode-graph state machine only when all of these
+hold: the model is Qwen3.5, `1 <= T <= 8`, `qwen4_graph_fused(g, T)` selected
+the fused front, neither scan snapshot flag is set, and the call is not the
+verify/no-write-back path.  The key uses
+`35u | (T << 8) | (no_write_back << 16)` plus the graph's stable activation,
+qkv, scan-output and block buffers, so a different shape, layer or forward
+cannot replay.  The warm and capture passes run the same encoder, a replay
+skips it, and a refused or failed capture is aborted, retired and this call's
+layer encoded eagerly again because a capture executes no work.  Verify keeps
+its row-saving path and is never captured.  `qwen4_graph_free` calls
+`ds4_gpu_decode_graphs_invalidate()` before releasing the graph's buffers, like
+`metal_graph_free` and `ds41_graph_free`.
+
+`tests/test_bonsai25_cuda.c` gains a six-round GDN graph fixture using the
+public front, scan and output-norm entries.  It changes `mixed`, qkv and gate
+inputs between rounds; compares qkv, alpha, beta, output, recurrent state and
+conv history byte-for-byte against eager executions from the same history and
+state; checks the guard bytes around all four guarded outputs; repeats round 2
+from its exact pre-scan state so round 4 can mutate conv/alpha/beta/norm weights
+and require the replay to change only when it reads the live model map; aborts a
+capture with a short weight range, requires the eager retry, requires the dead
+entry not to replay, and captures again after invalidation.  With
+`DS4_CUDA_DECODE_GRAPHS=0`, the same suite requires `begin` to report
+unsupported and the eager path to produce the same bytes.
+
+#### Correctness, memory, and interaction gates
+
+```bash
+tools/ds4-cuda.sh make -C .ds4/tree CUDA_ARCH=sm_86 \
+  tests/test_bonsai25_cuda tests/test_bonsai25_live                     # 0
+.ds4/tree/tests/test_bonsai25_cuda                                      # 0, six-round fixture passes
+DS4_CUDA_DECODE_GRAPHS=0 .ds4/tree/tests/test_bonsai25_cuda             # 0, opt-out eager passes
+tools/ds4-cuda.sh compute-sanitizer --tool memcheck --leak-check=no \
+  .ds4/tree/tests/test_bonsai25_cuda                                    # 0, ERROR SUMMARY: 0 errors
+tools/ds4-cuda.sh make -C .ds4/tree CUDA_ARCH=sm_86 \
+  test-qwen35-cuda-quant test-qwen35-cuda-recurrent \
+  test-qwen35-cuda-attention test-qwen35-host test-qwen35-oracle        # 0, all suites pass
+uv run --frozen prek run --all-files --show-diff-on-failure             # 0, 23 hooks passed
+devenv shell -- ds4-check --model qwen35                                # 0
+devenv shell -- ds4-export --force                                      # 0, 43-patch series
+```
+
+The six-round fixture reports `capture and replay` in the default run and
+`opt-out eager` with `DS4_CUDA_DECODE_GRAPHS=0`.  It first runs as a generic
+decode-graph contract, so the live capture line below, not the fixture alone,
+is the production RED/GREEN evidence.
+
+#### Live capture gate
+
+Pre-dispatch production RED on the Task 4 head with `DS4_CUDA_DECODE_GRAPH_LOG=1`
+and default graphs: the `ordinary` prompt passed and the log contained **0**
+`decode graph captured` lines.  After the fix the same run passes and reports
+**48** lines, all `island=0`, for the GDN layer indices `0,1,2,4,5,...` that
+`ds4_qwen4_layer_is_linear` selects.  With `DS4_CUDA_DECODE_GRAPHS=0` the log
+reports the disabled notice and **0** captures, and the same prompt still passes.
+
+#### Exact live parity
+
+All 24 benchmark executions (four arms, one warmup plus five measured) ran the
+five recorded 24-token prompts against the pinned PTQ1_0 artifact
+`/tmp/bonsai25-decode-parity-PTQ1_0.gguf` (size 6 232 818 944, SHA-256
+`e0fc5f3d47b9c926d52677d303b19df356a2376614b3e1cb9973865fc04ca431`) on
+`NVIDIA GeForce RTX 3090`, `sm_86`, context 4096, MTP off and on with three
+drafts.  Every execution exited 0 and passed 5/5 prompts with 0 token
+mismatches, no truncation, exact reference token ids, and the unchanged worst
+deltas `0.079053` absolute and `0.057912` relative.  The harness has no prompt
+cache path; each execution reports its own prefill and decode times.
+
+MTP-on per-prompt counters repeat exactly in every enabled and disabled pass and
+match the Task 1 table:
+
+| Prompt | drafts_offered | verify_calls | verify_rows | max_rows | serial_calls |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| ordinary | 23 | 8 | 31 | 4 | 0 |
+| xhigh | 20 | 7 | 27 | 4 | 0 |
+| medium | 23 | 9 | 32 | 4 | 0 |
+| native-tool | 18 | 6 | 24 | 4 | 0 |
+| multi-turn | 20 | 7 | 27 | 4 | 0 |
+| **Corpus total** | **104** | **37** | **141** | **4** | **0** |
+
+MTP off reports zero for every counter.  Enabling graphs changes no token id,
+log-probability delta or counter in either mode.
+
+#### Decode and prefill benchmark
+
+One warmup plus five fresh measured executions per arm on the same source that
+became native head `51a6e318`, using the Issue 56 loop with the
+`task-5-graph-on-bench-*` / `task-5-graph-off-bench-*` prefixes.  Rates are
+total prompt tokens over total prefill time and total generated tokens over
+total decode time per execution.
+
+| MTP | Graphs | Decode tok/s, median (range) | Prefill tok/s, median | Task 4 median | Delta |
+| --- | --- | ---: | ---: | ---: | ---: |
+| off | enabled | **73.390** (73.166-73.502) | 856.98 | 69.967 | +3.42 (+4.9%) |
+| off | disabled | **70.897** (70.826-71.098) | 858.20 | 69.967 | +0.93 (+1.3%) |
+| on, three drafts | enabled | **120.797** (113.572-121.126) | 632.20 | 119.178 | +1.62 (+1.4%) |
+| on, three drafts | disabled | **120.834** (120.676-121.335) | 629.17 | 119.178 | +1.66 (+1.4%) |
+
+Raw MTP-off graph-enabled decode rates, measured runs 1-5 excluding the warmup:
+`73.354, 73.390, 73.166, 73.502, 73.421`.  Raw graph-disabled rates:
+`71.098, 70.897, 70.884, 70.826, 70.901`.  Raw MTP-on graph-enabled rates:
+`121.126, 120.797, 120.907, 120.652, 113.572`; graph-disabled:
+`120.724, 120.834, 121.298, 121.335, 120.676`.
+
+The MTP-on enabled arm captured **0** islands and is therefore a control: the
+three-draft decode dispatches its target rows through the verify/no-write-back
+path, which the brief excludes, so both arms execute the same eager path.  The
+MTP-off graph-enabled median is 3.5% above the disabled arm and 4.9% above Task
+4; the final targets remain far away.
+
+| MTP | Graphs enabled median | Prism target | Gap to target |
+| --- | ---: | ---: | ---: |
+| off | 73.390 | 100.39 | 27.00 tok/s (26.9%) |
+| on, three drafts | 120.797 | 176.71 | 55.91 tok/s (31.6%) |
+
+**Both final decode targets remain unmet after Task 5.**  This section does not
+start another optimization stage.
+
+#### CPU-idle profile
+
+CUPTI traces of the `ordinary` prompt on `NVIDIA GeForce RTX 3090` used the
+uncommitted live-harness marker from Task 4: a 50 ms profiling-only arm delay
+before `t_decode0`, marker creation at decode start and removal after
+`decode_ms`, so the CSV stop time is the decode end.  Both trace runs exited 0
+and wrote their CSVs.  Host/idle is decode wall time minus the sum of captured
+kernel durations.
+
+| MTP | Kernels | Kernel total | Decode wall | Host/idle | Task 4 host/idle |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| off | 32476 | 289.801 ms | 337.1 ms | **47.299 ms** | 56.922 ms |
+| on, three drafts | 12544 | 179.472 ms | 211.9 ms | **32.428 ms** | 33.501 ms |
+
+MTP-off host/idle falls by 9.623 ms (16.9%), consistent with one graph launch
+replacing the per-layer host encode.  Three-draft decode captures no eligible
+islands, so its host/idle is effectively unchanged and remains above the 12 ms
+threshold.  The scratch instrumentation and trace artifacts are not committed.
+
+#### Open validation caveats
+
+- **MTP-on scope.** The three-draft target never issues an eligible
+  write-back GDN forward in this harness, so the enabled A/B arm measures the
+  eager path.  The graph benefit is confined to MTP-off decode in this stage.
+- **Single-trace idle.** The CUPTI runs are single traces with profiler
+  overhead; the 9.6 ms idle reduction is directional, not an absolute timing
+  guarantee.
+- **Residual gap.** Both decode targets remain unmet, and the three-draft
+  host/idle time is still 20.4 ms above the 12 ms threshold.  Task 5 completes
+  the qualified graph stage and stops for an author decision rather than
+  claiming the performance goal or adding another stage.
