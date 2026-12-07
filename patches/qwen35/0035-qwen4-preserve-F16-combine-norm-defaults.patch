@@ -1,0 +1,177 @@
+From bbd8e9d59f25e9f3ff7fac8533a0e77bc262c82d Mon Sep 17 00:00:00 2001
+From: Koudai Aono <koxudaxi@gmail.com>
+Date: Sat, 5 Dec 2026 05:09:05 +0900
+Subject: [PATCH 35/55] qwen4: preserve F16 combine norm defaults
+
+Keep the historical F16 combine-norm default on M3 Ultra and CUDA while making BF16 opt-in on M4 Max. Share the tool-result open/close helpers across text and multimodal rendering and assert the M4 default and enable override.
+
+Upstream: not offered, fork only
+
+Retire-when: backend-specific combine-norm defaults and shared tool-result rendering are implemented upstream
+
+Carried-commits: none (authored here)
+---
+ ds4.c                      | 44 ++++++++++++++++++++++----------------
+ ds4_gpu.h                  |  3 ++-
+ ds4_metal.m                |  7 ++++++
+ ds4_qwen4_cuda.cuh         |  4 ++++
+ ds4_rocm_unavailable.cu    |  1 +
+ tests/test_qwen4_kernels.c |  2 ++
+ 6 files changed, 41 insertions(+), 20 deletions(-)
+
+diff --git a/ds4.c b/ds4.c
+index 309a196f..51c6b5cd 100644
+--- a/ds4.c
++++ b/ds4.c
+@@ -45670,6 +45670,23 @@ static void bpe_tokenize_tool_response_text(ds4_vocab *vocab, const char *conten
+     bpe_tokenize_wrapped_payload_text(vocab, content, "</tool_response>", out);
+ }
+ 
++static void qwen4_chat_tool_result_open(ds4_vocab *vocab, token_vec *out) {
++    if (vocab->compact_think) {
++        qwen4_chat_open(vocab, "tool", out);
++    } else {
++        qwen4_chat_open(vocab, "user", out);
++        tokenize_rendered_chat_vocab(vocab, "<tool_response>\n", out);
++    }
++}
++
++static void qwen4_chat_tool_result_close(ds4_vocab *vocab, token_vec *out) {
++    if (vocab->compact_think) {
++        bpe_tokenize_text(vocab, "\n", out);
++    } else {
++        tokenize_rendered_chat_vocab(vocab, "\n</tool_response>", out);
++    }
++}
++
+ void ds4_chat_append_message(ds4_engine *e, ds4_tokens *tokens, const char *role, const char *content) {
+     ds4_vocab *vocab = &e->vocab;
+     if (!role) role = "user";
+@@ -45677,19 +45694,9 @@ void ds4_chat_append_message(ds4_engine *e, ds4_tokens *tokens, const char *role
+ 
+     if (ds4_model_is_qwen4()) {
+         if (!strcmp(role, "tool") || !strcmp(role, "function")) {
+-            if (vocab->compact_think) {
+-                /* Qwen4 uses a tool role and no tool_response wrapper. Plain
+-                 * BPE keeps result text from becoming a control token. */
+-                qwen4_chat_open(vocab, "tool", tokens);
+-                bpe_tokenize_text(vocab, content, tokens);
+-                bpe_tokenize_text(vocab, "\n", tokens);
+-            } else {
+-                /* The older template wraps results in a user turn. */
+-                qwen4_chat_open(vocab, "user", tokens);
+-                tokenize_rendered_chat_vocab(vocab, "<tool_response>\n", tokens);
+-                bpe_tokenize_tool_response_text(vocab, content, tokens);
+-                tokenize_rendered_chat_vocab(vocab, "\n</tool_response>", tokens);
+-            }
++            qwen4_chat_tool_result_open(vocab, tokens);
++            bpe_tokenize_text(vocab, content, tokens);
++            qwen4_chat_tool_result_close(vocab, tokens);
+         } else {
+             const char *name = (!strcmp(role, "system") || !strcmp(role, "developer")) ? "system" :
+                                !strcmp(role, "assistant") ? "assistant" : "user";
+@@ -61709,8 +61716,8 @@ static bool qwen4_graph_forward_tokens(ds4_qwen4_gpu_graph *g, const ds4_model *
+             ok = qwen4_graph_apply_steering_attn(g, il, T);
+         }
+         QWEN4_PROF(ds4_qwen4_layer_is_linear(il) ? 2 : 3);
+-        if (T == 1u && !g->mtp_R && DS4_N_HC == 4u && ds4_gpu_qwen4_hc_combine_norm_enabled() &&
+-            (l->hc_ffn_inject->type == DS4_TENSOR_F16 || l->hc_ffn_inject->type == DS4_TENSOR_BF16)) {
++        if (T == 1u && !g->mtp_R && DS4_N_HC == 4u &&
++            ds4_gpu_qwen4_hc_combine_norm_allowed(l->hc_ffn_inject->type)) {
+             if (ok) ok = ds4_gpu_qwen4_hc_combine_norm_tensor(g->hc_u, g->blk, g->inj,
+                 g->xn, g->inj_alt, g->R, m->map, m->size, l->hc_ffn_norm->abs_offset,
+                 l->hc_ffn_inject->abs_offset, l->hc_ffn_inject->type, T, DS4_N_EMBD, DS4_N_HC, DS4_N_HC, DS4_RMS_EPS);
+@@ -75886,8 +75893,8 @@ int ds4_chat_append_multimodal_message(
+         const int old_len = tokens->len;
+         ds4_vocab *vocab = &e->vocab;
+         const bool compact = vocab->compact_think;
+-        qwen4_chat_open(vocab, tool && compact ? "tool" : "user", tokens);
+-        if (tool && !compact) bpe_tokenize_text(vocab, "<tool_response>\n", tokens);
++        if (tool) qwen4_chat_tool_result_open(vocab, tokens);
++        else qwen4_chat_open(vocab, "user", tokens);
+         size_t moved = 0;
+         for (size_t i = 0; i <= image_count; i++) {
+             const char *text = text_parts[i] ? text_parts[i] : "";
+@@ -75904,8 +75911,7 @@ int ds4_chat_append_multimodal_message(
+             }
+             moved++;
+         }
+-        if (tool && compact) bpe_tokenize_text(vocab, "\n", tokens);
+-        else if (tool) bpe_tokenize_text(vocab, "\n</tool_response>", tokens);
++        if (tool) qwen4_chat_tool_result_close(vocab, tokens);
+         qwen4_chat_close(vocab, tokens);
+         return 1;
+     }
+diff --git a/ds4_gpu.h b/ds4_gpu.h
+index 32958a16..a842228f 100644
+--- a/ds4_gpu.h
++++ b/ds4_gpu.h
+@@ -3540,8 +3540,9 @@ int ds4_gpu_qwen4_argmax_tensor(ds4_gpu_tensor *out_idx, ds4_gpu_tensor *scratch
+                                const ds4_gpu_tensor *logits, uint32_t n_vocab);
+ /* M3 Ultra decode defaults; DS4_QWEN4_DECODE_FUSIONS=0 restores old paths. */
+ int ds4_gpu_qwen4_decode_fusions_enabled(void);
+-/* Opt-in HC combine-norm; DS4_QWEN4_HC_COMBINE_NORM=1 enables it. */
++/* Opt-in BF16 HC combine-norm; historical F16 defaults are preserved. */
+ int ds4_gpu_qwen4_hc_combine_norm_enabled(void);
++int ds4_gpu_qwen4_hc_combine_norm_allowed(uint32_t type);
+ /* Single-token F16 or BF16 injection: old_R/old_inj and next_R/inj_part must be distinct. */
+ int ds4_gpu_qwen4_hc_combine_norm_tensor(
+         ds4_gpu_tensor *next_R, const ds4_gpu_tensor *blk, const ds4_gpu_tensor *old_inj,
+diff --git a/ds4_metal.m b/ds4_metal.m
+index 9dba68b8..e066c274 100644
+--- a/ds4_metal.m
++++ b/ds4_metal.m
+@@ -48902,6 +48902,13 @@ int ds4_gpu_qwen4_hc_combine_norm_enabled(void) {
+     return override >= 0 ? override : 0;
+ }
+ 
++int ds4_gpu_qwen4_hc_combine_norm_allowed(uint32_t type) {
++    /* Preserve the historical F16 default on M3 Ultra/CUDA. BF16 remains
++     * opt-in everywhere, including M4 Max. */
++    return (type == 1u && ds4_gpu_qwen4_decode_fusions_enabled()) ||
++           (type == 30u && ds4_gpu_device_name_contains("M4 Max") && ds4_gpu_qwen4_hc_combine_norm_enabled());
++}
++
+ int ds4_gpu_qwen4_hc_combine_norm_tensor(
+         ds4_gpu_tensor *next_R, const ds4_gpu_tensor *blk, const ds4_gpu_tensor *old_inj,
+         ds4_gpu_tensor *xn, ds4_gpu_tensor *inj_part, const ds4_gpu_tensor *R,
+diff --git a/ds4_qwen4_cuda.cuh b/ds4_qwen4_cuda.cuh
+index 1fe1aaba..55b33c90 100644
+--- a/ds4_qwen4_cuda.cuh
++++ b/ds4_qwen4_cuda.cuh
+@@ -2299,6 +2299,10 @@ extern "C" int ds4_gpu_qwen4_decode_fusions_enabled(void) { return 1; }
+ extern "C" int ds4_gpu_qwen4_hc_combine_norm_enabled(void) {
+     return ds4_gpu_qwen4_decode_fusions_enabled();
+ }
++extern "C" int ds4_gpu_qwen4_hc_combine_norm_allowed(uint32_t type) {
++    return (type == 1u && ds4_gpu_qwen4_decode_fusions_enabled()) ||
++           (type == 30u && ds4_gpu_device_name_contains("M4 Max") && ds4_gpu_qwen4_hc_combine_norm_enabled());
++}
+ 
+ extern "C" int ds4_gpu_qwen4_hc_combine_norm_tensor(ds4_gpu_tensor *next, const ds4_gpu_tensor *blk,
+         const ds4_gpu_tensor *oldinj, ds4_gpu_tensor *xn, ds4_gpu_tensor *inj, const ds4_gpu_tensor *R,
+diff --git a/ds4_rocm_unavailable.cu b/ds4_rocm_unavailable.cu
+index be0a578c..8f61798f 100644
+--- a/ds4_rocm_unavailable.cu
++++ b/ds4_rocm_unavailable.cu
+@@ -8,6 +8,7 @@
+ #define ROCM_UNAVAILABLE_INT(name) extern "C" int name(...) { return 0; }
+ 
+ ROCM_UNAVAILABLE_INT(ds4_gpu_qwen4_hc_combine_norm_enabled)
++ROCM_UNAVAILABLE_INT(ds4_gpu_qwen4_hc_combine_norm_allowed)
+ 
+ ROCM_UNAVAILABLE_INT(ds4_gpu_add_xdev_tensor)
+ ROCM_UNAVAILABLE_INT(ds4_gpu_attention_decode_rows_rope_tensor)
+diff --git a/tests/test_qwen4_kernels.c b/tests/test_qwen4_kernels.c
+index 390382b2..fecdf79e 100644
+--- a/tests/test_qwen4_kernels.c
++++ b/tests/test_qwen4_kernels.c
+@@ -2368,6 +2368,8 @@ static void test_decode_fusions(arena_t *a) {
+     require_ok(ds4_gpu_qwen4_hc_combine_norm_enabled(), "combine norm enabled by env");
+     unsetenv("DS4_QWEN4_HC_COMBINE_NORM");
+     require_ok(!ds4_gpu_qwen4_hc_combine_norm_enabled(), "combine norm off by default");
++    require_ok(!ds4_gpu_qwen4_hc_combine_norm_allowed(1u), "M4 F16 combine norm off by default");
++    require_ok(!ds4_gpu_qwen4_hc_combine_norm_allowed(30u), "M4 BF16 combine norm off by default");
+ #endif
+     const uint32_t hc = 4u, guard = 17u;
+     /* Check the whole residual -> normalization -> injection boundary,

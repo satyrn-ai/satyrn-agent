@@ -1,0 +1,80 @@
+From f9af2249b3a99a7807cec85d3cc5e418d6ebbe65 Mon Sep 17 00:00:00 2001
+From: Koudai Aono <koxudaxi@gmail.com>
+Date: Sun, 6 Dec 2026 02:47:42 +0900
+Subject: [PATCH 54/55] qwen4: use 512 GDN front threads on M4 Max
+
+Use the measured 512-thread GDN front geometry on M4 Max. Preserve explicit 256 rollback and M5/other-device defaults.
+
+Upstream: not offered, fork only
+
+Retire-when: M4 Max GDN front 512 default is upstream
+
+Carried-commits: none (authored here)
+---
+ ds4_gpu.h                  |  5 +++++
+ ds4_metal.m                |  9 +++++++--
+ tests/test_qwen4_kernels.c | 11 +++++++++++
+ 3 files changed, 23 insertions(+), 2 deletions(-)
+
+diff --git a/ds4_gpu.h b/ds4_gpu.h
+index 73befa14..3451a953 100644
+--- a/ds4_gpu.h
++++ b/ds4_gpu.h
+@@ -3805,6 +3805,11 @@ int ds4_gpu_qwen4_moe_mm_down_tensor(
+         const void *model_map, uint64_t model_size, uint64_t down_offset,
+         uint32_t weight_type, uint32_t n_expert, uint32_t n_tokens, uint32_t n_slots, uint32_t n_out,
+         uint32_t ff_dim, uint32_t out_dim, uint32_t list_cap);
++#ifdef __APPLE__
++uint32_t ds4_gpu_qwen4_gdn_front_threads(void);
++#else
++static inline uint32_t ds4_gpu_qwen4_gdn_front_threads(void) { return 256u; }
++#endif
+ /* weight_type covers both the alpha and the beta projection */
+ int ds4_gpu_qwen4_gdn_front_tensor(
+         ds4_gpu_tensor *qkv, ds4_gpu_tensor *state, const ds4_gpu_tensor *mixed,
+diff --git a/ds4_metal.m b/ds4_metal.m
+index 51b50731..6fce47f2 100644
+--- a/ds4_metal.m
++++ b/ds4_metal.m
+@@ -50903,12 +50903,17 @@ static int qwen4_gdn_front_impl(
+     /* One threadgroup per key head: simdgroups 0/1 normalize, the rest take
+      * the alpha/beta rows, and every channel's conv stays on one thread, so
+      * the thread count only spreads the conv wider.  M5 measured 1024. */
+-    const uint64_t nth = ds4_gpu_env_u64("DS4_QWEN4_GDN_FRONT_THREADS",
+-                                         ds4_gpu_device_is_m5_apple_silicon() ? 1024u : 256u, 96u, 1024u);
++    const uint64_t nth = ds4_gpu_qwen4_gdn_front_threads();
+     return qwen4_dispatch(QWEN4_K_GDN_FRONT, &args, sizeof(args), b, 13,
+                           MTLSizeMake(n_k_head, 1, 1), MTLSizeMake((NSUInteger)(nth / 32u * 32u), 1, 1), 0);
+ }
+ 
++uint32_t ds4_gpu_qwen4_gdn_front_threads(void) {
++    const uint32_t fallback = ds4_gpu_device_is_m4_max() ? 512u :
++                              ds4_gpu_device_is_m5_apple_silicon() ? 1024u : 256u;
++    return (uint32_t)ds4_gpu_env_u64("DS4_QWEN4_GDN_FRONT_THREADS", fallback, 96u, 1024u);
++}
++
+ int ds4_gpu_qwen4_gdn_front_tensor(
+         ds4_gpu_tensor *qkv, ds4_gpu_tensor *state, const ds4_gpu_tensor *mixed,
+         ds4_gpu_tensor *ga, ds4_gpu_tensor *gb,
+diff --git a/tests/test_qwen4_kernels.c b/tests/test_qwen4_kernels.c
+index 56a09334..3303e6f8 100644
+--- a/tests/test_qwen4_kernels.c
++++ b/tests/test_qwen4_kernels.c
+@@ -2556,6 +2556,17 @@ static void test_decode_fusions(arena_t *a) {
+                "F16 combine norm follows the decode-fusion default");
+     require_ok(!ds4_gpu_qwen4_hc_combine_norm_allowed(30u), "M4 BF16 combine norm off by default");
+ #endif
++    const uint32_t default_front = ds4_gpu_device_is_m4_max() ? 512u :
++                                   ds4_gpu_device_is_m5_apple_silicon() ? 1024u : 256u;
++    unsetenv("DS4_QWEN4_GDN_FRONT_THREADS");
++    require_ok(ds4_gpu_qwen4_gdn_front_threads() == default_front,
++               "GDN front default follows device");
++    setenv("DS4_QWEN4_GDN_FRONT_THREADS", "256", 1);
++    require_ok(ds4_gpu_qwen4_gdn_front_threads() == 256u, "GDN front explicit 256 rollback");
++    setenv("DS4_QWEN4_GDN_FRONT_THREADS", "64", 1);
++    require_ok(ds4_gpu_qwen4_gdn_front_threads() == default_front,
++               "GDN front below-minimum uses device default");
++    unsetenv("DS4_QWEN4_GDN_FRONT_THREADS");
+     const uint32_t hc = 4u, guard = 17u;
+     /* Check the whole residual -> normalization -> injection boundary,
+      * including writes at the end of each buffer and rejected aliasing. */

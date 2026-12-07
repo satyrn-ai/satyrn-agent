@@ -1,0 +1,67 @@
+From 9d729e77d242a68ccb361013f5e893218791256b Mon Sep 17 00:00:00 2001
+From: Koudai Aono <koxudaxi@gmail.com>
+Date: Sat, 5 Dec 2026 19:02:16 +0900
+Subject: [PATCH 49/55] qwen4: reject duplicate fused tensor entries
+
+Reject multiple source-directory entries with the same fused projection name before constructing views. Add a duplicate-fused GGUF regression alongside the existing fused-plus-split case.
+
+Upstream: not offered, fork only
+
+Retire-when: duplicate fused source entries are rejected upstream
+
+Carried-commits: none (authored here)
+---
+ ds4.c                    | 9 +++++++++
+ tests/test_qwen4_model.c | 5 ++++-
+ 2 files changed, 13 insertions(+), 1 deletion(-)
+
+diff --git a/ds4.c b/ds4.c
+index f1333f99..60f1131f 100644
+--- a/ds4.c
++++ b/ds4.c
+@@ -3405,6 +3405,15 @@ static void model_qwen4_split(ds4_model *m, uint32_t layer,
+     snprintf(fused_name, sizeof(fused_name), fused_fmt, layer);
+     ds4_tensor *fused = model_find_tensor(m, fused_name);
+     if (!fused) return;
++    uint64_t fused_entries = 0;
++    for (uint64_t i = 0; i < m->n_tensors; i++) {
++        const ds4_str name = m->tensors[i].name;
++        if (name.len == strlen(fused_name) &&
++            memcmp(name.ptr, fused_name, name.len) == 0)
++            fused_entries++;
++    }
++    if (fused_entries != 1u)
++        ds4_die("Qwen GGUF has duplicate fused projection entries");
+     snprintf(first_name, sizeof(first_name), first_fmt, layer);
+     snprintf(second_name, sizeof(second_name), second_fmt, layer);
+     if (model_find_tensor(m, first_name) || model_find_tensor(m, second_name))
+diff --git a/tests/test_qwen4_model.c b/tests/test_qwen4_model.c
+index f56b56a2..45186dc8 100644
+--- a/tests/test_qwen4_model.c
++++ b/tests/test_qwen4_model.c
+@@ -17,6 +17,7 @@ typedef enum {
+     LAYOUT_LEGACY,
+     LAYOUT_MTP,
+     LAYOUT_DUPLICATE_QKV,
++    LAYOUT_DUPLICATE_FUSED_QKV,
+     LAYOUT_BAD_QKV,
+     LAYOUT_BAD_VIEW_WIDTH,
+     LAYOUT_BAD_ROPE_SECTIONS,
+@@ -195,6 +196,8 @@ static void make_tensors(test_tensor *tensors, uint64_t *count, test_layout layo
+                layout == LAYOUT_BAD_QKV ? 12287 : 12288, DS4_TENSOR_Q6_K);
+     if (layout == LAYOUT_DUPLICATE_QKV)
+         add_tensor(tensors, count, "blk.0.attn_qkv.weight", 2048, 8192, DS4_TENSOR_Q6_K);
++    if (layout == LAYOUT_DUPLICATE_FUSED_QKV)
++        add_tensor(tensors, count, "blk.0.attn_qkv_gate.weight", 2048, 12288, DS4_TENSOR_Q6_K);
+     add_tensor(tensors, count, "blk.0.ssm_beta_alpha.weight", 2048,
+                layout == LAYOUT_BAD_BETA ? 65 : 64, DS4_TENSOR_BF16);
+     add_tensor(tensors, count, "blk.0.hc_attn_down_inject.weight", 8192,
+@@ -603,7 +606,7 @@ int main(void) {
+     model_close(&m);
+ 
+     const test_layout bad[] = {
+-        LAYOUT_DUPLICATE_QKV, LAYOUT_BAD_QKV, LAYOUT_BAD_VIEW_WIDTH,
++        LAYOUT_DUPLICATE_QKV, LAYOUT_DUPLICATE_FUSED_QKV, LAYOUT_BAD_QKV, LAYOUT_BAD_VIEW_WIDTH,
+         LAYOUT_BAD_ROPE_SECTIONS, LAYOUT_BAD_PLE_MULTIPLIER, LAYOUT_BAD_PLE_OFFSET,
+         LAYOUT_BAD_PLE_VOCAB, LAYOUT_BAD_BETA, LAYOUT_BAD_HC
+     };
