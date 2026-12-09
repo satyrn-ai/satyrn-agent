@@ -2394,3 +2394,106 @@ kernel-time deficits.  A separately designed FWHT/Q8 stage therefore remains the
 credible next candidate for an author decision; it is not started here, and no
 additional kernel work, stack merge or broad reconstruction follows from this
 section without that decision.
+
+## Register/warp FWHT/Q8 stage (2026-12-09)
+
+Status: **IN PROGRESS; live validation is blocked by a missing checkpoint.**  The
+native and exported changes are complete and the synthetic kernel gate passes,
+but this section does not claim live token parity, MTP parity, full-model
+throughput, or completion of issue 59.
+
+### Implementation and identities
+
+- Base outer commit: `1b0f35ad45d2a329f6bc17200d2feb86e943a5fa`.
+- Native commit: `777fc4ed` (`perf(ds4): use register warp Bonsai FWHT Q8`),
+  exported as `patches/qwen35/0046-perf-ds4-use-register-warp-Bonsai-FWHT-Q8.patch`.
+- Outer patch commit: `b67c8cf`; the other 45 patch headers changed only their
+  exporter-managed commit IDs and `[PATCH n/46]` totals.
+- The fused public C entry, support/refusal predicates, launch grid, planar
+  output layout, post-transform normalization, and fallback paths are
+  unchanged.  The fused launch now uses 512 threads and two register-held
+  values per thread.  Warp shuffles handle strides 1-16, shared scratch handles
+  32-256, and the register pair handles 512.  The standalone forward/inverse
+  butterfly is unchanged.
+
+The fresh pre-stage traces and grouping method are in
+`.superpowers/sdd/2026-12-09-bonsai-25-prismml-parity/profile-summary.md`.
+They measured DS4's main fused kernel at `4.114 us` (MTP off) and `4.183 us`
+(three drafts), against PrismML at `2.573 us` and `2.489 us`.  The red gates
+`fwht-mean-gate-{off,on}-red.txt` recorded ratios of `1.599` and `1.680`.
+
+### Correctness and compatibility
+
+The existing fused public-oracle fixture now covers eight rows and two
+1024-value blocks per row.  It compares every planar byte against the
+standalone transform plus independent planar encoder, retains a zero row, and
+checks a sign flip and a value mutation at the 512-value register boundary.
+A deliberate production mutation that reversed the widest-stage register
+outputs failed at row 0, byte 0 (`0x37` instead of `0x7f`); restoring the code
+passed again.
+
+Passed on the native head:
+
+- `test-bonsai25-cuda`, including numerical, boundary, sign/permutation,
+  mutation, zero/non-finite, support/refusal, graph, Q2_0, PQ2_0, generic FP32,
+  and `DS4_CUDA_MMQ=0` cases;
+- `test-qwen35-cuda-quant`, `test-qwen35-cuda-recurrent`, and
+  `test-qwen35-cuda-attention`;
+- `test-bonsai25-host`, the host half of `test-bonsai25-mtp`,
+  `test-qwen35-host`, and `test-qwen35-oracle`;
+- `compute-sanitizer --tool memcheck .ds4/tree/tests/test_bonsai25_cuda` with
+  `ERROR SUMMARY: 0 errors`;
+- `devenv shell -- ds4-check --model qwen35`;
+- `devenv shell -- uv run --frozen ds4-check --model qwen35 --build --backend cpu`;
+- `tools/ds4-cuda.sh env CUDA_ARCH=sm_86 uv run --frozen ds4-check --model qwen35 --build --backend cuda`.
+
+The exported outer head also passed the complete static gate (23 hooks), the
+portable shell suite (`50 passed, 0 failed`), and the model-free suite
+(`493 passed`, 100% statement and branch coverage).  The old `test-qwen4-cuda`
+target still reproduces its previously documented unrelated Linux Q4_K
+`multi gemv out0 type 12 rows 64 T=2` mismatch; no Qwen4 source or tolerance was
+changed in this stage.
+
+### Synthetic before/after CUPTI gate
+
+The ignored `fwht_bench.c` harness calls the real public fused tensor entry.
+It ran 100 launches at each `N=1/2/4/8` and `K=1024/5120` shape on native parent
+`062863a7` and native head `777fc4ed`, using the same RTX 3090, process shape,
+inputs, tracer, and 800-launch count per head.
+
+| Shape | Parent mean | Register/warp mean | New/old |
+| --- | ---: | ---: | ---: |
+| N=1, K=1024 | 4.021 us | 2.546 us | 0.633x |
+| N=1, K=5120 | 4.012 us | 2.553 us | 0.636x |
+| N=2, K=1024 | 3.996 us | 2.553 us | 0.639x |
+| N=2, K=5120 | 4.022 us | 2.555 us | 0.635x |
+| N=4, K=1024 | 4.011 us | 2.555 us | 0.637x |
+| N=4, K=5120 | 4.027 us | 2.561 us | 0.636x |
+| N=8, K=1024 | 4.019 us | 2.560 us | 0.637x |
+| N=8, K=5120 | 4.089 us | 2.601 us | 0.636x |
+| **Overall** | **4.025 us** | **2.561 us** | **0.636x** |
+
+This is a **36.4% mean kernel-time reduction**, not a throughput measurement.
+The new synthetic mean is near the pinned PrismML MTP-off live-trace mean of
+`2.573 us`, but the workloads and trace windows differ, so it is not a live
+parity claim.  The CSVs and summary are
+`.superpowers/sdd/2026-12-09-bonsai-25-fwht-register/fwht-{old,new}.0001.csv`
+and `fwht-synthetic-summary.txt`.
+
+### Missing live gates
+
+At this validation point `/home/roche/models` is empty and the previously used
+checkpoint path
+`/home/roche/models/Bonsai-2.5-27B-A3B-Q4_0-eagle3-Q4_0-unpruned-maxpatch-1024.ctxpatch.ds4`
+no longer exists.  The model-backed half of `test-bonsai25-mtp-cuda` therefore
+stops before opening a model.  The following gates remain pending restoration
+of the pinned checkpoint with SHA-256
+`e0fc5f3d47b9c926d52677d303b19df356a2376614b3e1cb9973865fc04ca431`:
+
+1. all five prompts in both modes, with exact generated tokens, unchanged MTP
+   counters, graph eligibility, and zero unexpected serial fallbacks;
+2. fresh off/on decode-only CUPTI traces and the PrismML mean-time gates;
+3. one warmup plus at least five uninstrumented measured runs per mode, with
+   medians and ranges compared against `73.006/136.783 tok/s` and the
+   `100.39/176.71 tok/s` targets;
+4. the final whole-branch review and remaining issue 59 stop decision.
