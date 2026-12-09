@@ -1,7 +1,7 @@
-From 1ae44d0169f0005cfd985eb5620722d35e70f732 Mon Sep 17 00:00:00 2001
+From Mon Sep 17 00:00:00 2001
 From: Koudai Aono <koxudaxi@gmail.com>
 Date: Sun, 6 Dec 2026 03:22:13 +0900
-Subject: [PATCH 55/55] qwen4: flatten Q4_K mid word kernel
+Subject: [PATCH 55] qwen4: flatten Q4_K mid word kernel
 
 Remove the dead two-phase arrays and loops after selecting one row and one block. Keep word loads, FMA replay, shared fallbacks, and output behavior unchanged.
 

@@ -1,7 +1,7 @@
-From 60a690dd22c374cc9e71bb9c2d2363841239e2a3 Mon Sep 17 00:00:00 2001
+From Mon Sep 17 00:00:00 2001
 From: Koudai Aono <koxudaxi@gmail.com>
 Date: Sat, 5 Dec 2026 04:20:21 +0900
-Subject: [PATCH 31/55] qwen4: preserve CUDA combine norm dispatch
+Subject: [PATCH 31] qwen4: preserve CUDA combine norm dispatch
 
 Delegate CUDA HC combine-norm enablement to the existing decode predicate instead of disabling its F16 path. Assert the opt-in default and add a compile-time kernel name/enum length check.
 

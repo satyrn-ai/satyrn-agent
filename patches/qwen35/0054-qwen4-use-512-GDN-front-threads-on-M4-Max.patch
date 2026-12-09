@@ -1,7 +1,7 @@
-From f9af2249b3a99a7807cec85d3cc5e418d6ebbe65 Mon Sep 17 00:00:00 2001
+From Mon Sep 17 00:00:00 2001
 From: Koudai Aono <koxudaxi@gmail.com>
 Date: Sun, 6 Dec 2026 02:47:42 +0900
-Subject: [PATCH 54/55] qwen4: use 512 GDN front threads on M4 Max
+Subject: [PATCH 54] qwen4: use 512 GDN front threads on M4 Max
 
 Use the measured 512-thread GDN front geometry on M4 Max. Preserve explicit 256 rollback and M5/other-device defaults.
 
