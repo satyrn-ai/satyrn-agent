@@ -1,0 +1,47 @@
+From 6252cf85f178fd4feacd245398938a91594d2198 Mon Sep 17 00:00:00 2001
+From: Koudai Aono <koxudaxi@gmail.com>
+Date: Sat, 5 Dec 2026 04:42:02 +0900
+Subject: [PATCH 33/55] qwen4: gate decode fusion tests to Metal
+
+Keep the opt-in predicate assertions and BF16 cases on Apple while preserving existing F16 and Q8 coverage on CUDA. The CUDA production predicate continues to delegate to its existing behavior.
+
+Upstream: not offered, fork only
+
+Retire-when: decode fusion tests use backend-specific predicates and tensor types upstream
+
+Carried-commits: none (authored here)
+---
+ tests/test_qwen4_kernels.c | 9 ++++++++-
+ 1 file changed, 8 insertions(+), 1 deletion(-)
+
+diff --git a/tests/test_qwen4_kernels.c b/tests/test_qwen4_kernels.c
+index edbcf625..390382b2 100644
+--- a/tests/test_qwen4_kernels.c
++++ b/tests/test_qwen4_kernels.c
+@@ -2361,18 +2361,25 @@ static void check_exact_f32(const char *what, const float *got, const float *ref
+ }
+ 
+ static void test_decode_fusions(arena_t *a) {
++#ifdef __APPLE__
+     setenv("DS4_QWEN4_HC_COMBINE_NORM", "0", 1);
+     require_ok(!ds4_gpu_qwen4_hc_combine_norm_enabled(), "combine norm disabled by env");
+     setenv("DS4_QWEN4_HC_COMBINE_NORM", "1", 1);
+     require_ok(ds4_gpu_qwen4_hc_combine_norm_enabled(), "combine norm enabled by env");
+     unsetenv("DS4_QWEN4_HC_COMBINE_NORM");
+     require_ok(!ds4_gpu_qwen4_hc_combine_norm_enabled(), "combine norm off by default");
++#endif
+     const uint32_t hc = 4u, guard = 17u;
+     /* Check the whole residual -> normalization -> injection boundary,
+      * including writes at the end of each buffer and rejected aliasing. */
+     const uint32_t widths[] = {64u, 2560u};
+     const uint32_t types[] = {1u, 30u};
+-    for (uint32_t ti = 0; ti < 2u; ++ti) for (uint32_t wi = 0; wi < 2u; ++wi) {
++#ifdef __APPLE__
++    const uint32_t n_types = 2u;
++#else
++    const uint32_t n_types = 1u;
++#endif
++    for (uint32_t ti = 0; ti < n_types; ++ti) for (uint32_t wi = 0; wi < 2u; ++wi) {
+         const uint32_t type = types[ti];
+         const uint32_t e = widths[wi], dim = hc * e, ni = hc * DS4_QWEN4_HC_CHUNKS * hc;
+         double *shadow = NULL;

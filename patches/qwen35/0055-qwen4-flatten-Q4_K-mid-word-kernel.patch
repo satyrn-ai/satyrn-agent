@@ -1,0 +1,135 @@
+From 1ae44d0169f0005cfd985eb5620722d35e70f732 Mon Sep 17 00:00:00 2001
+From: Koudai Aono <koxudaxi@gmail.com>
+Date: Sun, 6 Dec 2026 03:22:13 +0900
+Subject: [PATCH 55/55] qwen4: flatten Q4_K mid word kernel
+
+Remove the dead two-phase arrays and loops after selecting one row and one block. Keep word loads, FMA replay, shared fallbacks, and output behavior unchanged.
+
+Upstream: not offered, fork only
+
+Retire-when: flattened Q4_K mid word kernel is upstream
+
+Carried-commits: none (authored here)
+---
+ metal/qwen4.metal | 92 +++++++++++++++++++----------------------------
+ 1 file changed, 36 insertions(+), 56 deletions(-)
+
+diff --git a/metal/qwen4.metal b/metal/qwen4.metal
+index 3e26934a..5e8ddf2f 100644
+--- a/metal/qwen4.metal
++++ b/metal/qwen4.metal
+@@ -3782,27 +3782,24 @@ kernel void kernel_qwen4_moe_mid_q4k_word(
+         ushort3 ntg [[threads_per_threadgroup]],
+         ushort tiisg [[thread_index_in_simdgroup]],
+         ushort sgitg [[simdgroup_index_in_threadgroup]]) {
+-    constexpr uint NR = 1u;
+     const uint slot = tgpig.y, tok = tgpig.z;
+     const uint n_out = args.n_slots + args.has_shared;
+-    const uint row0 = (tgpig.x * (ntg.x / 32u) + (uint)sgitg) * NR;
+-    if (row0 >= args.out_rows || slot >= n_out || tok >= args.n_tokens) return;
++    const uint row = tgpig.x * (ntg.x / 32u) + (uint)sgitg;
++    if (row >= args.out_rows || slot >= n_out || tok >= args.n_tokens) return;
+     device const float *xt = x + (uint64_t)tok * args.in_dim;
+-    const uint64_t mid_base = ((uint64_t)tok * n_out + slot) * args.out_rows;
++    const uint64_t mid_index = ((uint64_t)tok * n_out + slot) * args.out_rows + row;
+     const bool shared = slot == args.n_slots;
+     const bool generic_shared = shared && args.shared_type != 12u;
+     const int32_t expert = shared ? 0 : selected[(uint64_t)tok * args.n_slots + slot];
+     if (generic_shared || (!shared && (expert < 0 || (uint)expert >= args.n_total_expert))) {
+-        for (uint r = row0; r < row0 + NR && r < args.out_rows; r++) {
+-            const uint64_t off = (uint64_t)r * args.shared_row_bytes;
+-            if (!generic_shared) {
+-                if (tiisg == 0) mid[mid_base + r] = 0.0f;
+-                continue;
+-            }
+-            const float g = qwen4_row_dot(sh_gate + off, xt, args.shared_type, args.in_dim, tiisg);
+-            const float u = qwen4_row_dot(sh_up + off, xt, args.shared_type, args.in_dim, tiisg);
+-            if (tiisg == 0) mid[mid_base + r] = qwen4_silu(g) * u;
+-        }
++        const uint64_t off = (uint64_t)row * args.shared_row_bytes;
++        if (!generic_shared) {
++            if (tiisg == 0) mid[mid_index] = 0.0f;
++            return;
++        }
++        const float g = qwen4_row_dot(sh_gate + off, xt, args.shared_type, args.in_dim, tiisg);
++        const float u = qwen4_row_dot(sh_up + off, xt, args.shared_type, args.in_dim, tiisg);
++        if (tiisg == 0) mid[mid_index] = qwen4_silu(g) * u;
+         return;
+     }
+     device const char *gb = shared ? sh_gate : gate_base;
+@@ -3812,50 +3809,33 @@ kernel void kernel_qwen4_moe_mid_q4k_word(
+     const uint nb = args.in_dim / 256u;
+     const uint group = tiisg / 4u, l = (tiisg % 4u) * 8u;
+     const uint shift = (group & 1u) * 4u;
+-    float sumg[NR] = {0.0f}, sumu[NR] = {0.0f};
+-    for (uint ib = 0; ib < nb; ib += 1u) {
+-        const uint nj = min(1u, nb - ib);
+-        uint gd[1][NR], ud[1][NR];
+-        uint3 gsc[1][NR], usc[1][NR];
+-        uint2 gq[1][NR], uq[1][NR];
+-        float y[1][8];
+-        for (uint b = 0; b < 2u; b++) {
+-            if (b >= nj) continue;
+-            for (uint r = 0; r < NR && row0 + r < args.out_rows; r++) {
+-                const uint64_t off = ebase + (uint64_t)(row0 + r) * row_bytes + (uint64_t)(ib + b) * 144u;
+-                gd[b][r] = *(device const uint *)(gb + off);
+-                ud[b][r] = *(device const uint *)(ub + off);
+-                gsc[b][r] = *(device const uint3 *)(gb + off + 4u);
+-                usc[b][r] = *(device const uint3 *)(ub + off + 4u);
+-                gq[b][r] = *(device const uint2 *)(gb + off + 16u + (group >> 1u) * 32u + l);
+-                uq[b][r] = *(device const uint2 *)(ub + off + 16u + (group >> 1u) * 32u + l);
+-            }
+-            const uint yo = (ib + b) * 256u + group * 32u + l;
+-            const float4 ya = *(device const float4 *)(xt + yo);
+-            const float4 yb = *(device const float4 *)(xt + yo + 4u);
+-            y[b][0] = ya.x; y[b][1] = ya.y; y[b][2] = ya.z; y[b][3] = ya.w;
+-            y[b][4] = yb.x; y[b][5] = yb.y; y[b][6] = yb.z; y[b][7] = yb.w;
+-        }
+-        for (uint b = 0; b < nj; b++) {
+-            for (uint r = 0; r < NR && row0 + r < args.out_rows; r++) {
+-                const float2 gs = qwen4_q4k_ds_dmin_word(gd[b][r], gsc[b][r], group);
+-                const float2 us = qwen4_q4k_ds_dmin_word(ud[b][r], usc[b][r], group);
+-                for (uint i = 0; i < 8u; i++) {
+-                    const uint qgi = ((i < 4u ? gq[b][r].x : gq[b][r].y) >> (8u * (i & 3u))) & 0xFFu;
+-                    const uint qui = ((i < 4u ? uq[b][r].x : uq[b][r].y) >> (8u * (i & 3u))) & 0xFFu;
+-                    const float wg = gs.x * (float)((qgi >> shift) & 0xFu) - gs.y;
+-                    const float wu = us.x * (float)((qui >> shift) & 0xFu) - us.y;
+-                    sumg[r] = fma(wg, y[b][i], sumg[r]);
+-                    sumu[r] = fma(wu, y[b][i], sumu[r]);
+-                }
+-            }
++    float sumg = 0.0f, sumu = 0.0f;
++    for (uint ib = 0; ib < nb; ib++) {
++        const uint64_t off = ebase + (uint64_t)row * row_bytes + (uint64_t)ib * 144u;
++        const uint gd = *(device const uint *)(gb + off);
++        const uint ud = *(device const uint *)(ub + off);
++        const uint3 gsc = *(device const uint3 *)(gb + off + 4u);
++        const uint3 usc = *(device const uint3 *)(ub + off + 4u);
++        const uint2 gq = *(device const uint2 *)(gb + off + 16u + (group >> 1u) * 32u + l);
++        const uint2 uq = *(device const uint2 *)(ub + off + 16u + (group >> 1u) * 32u + l);
++        const uint yo = ib * 256u + group * 32u + l;
++        const float4 ya = *(device const float4 *)(xt + yo);
++        const float4 yb = *(device const float4 *)(xt + yo + 4u);
++        const float y[8] = {ya.x, ya.y, ya.z, ya.w, yb.x, yb.y, yb.z, yb.w};
++        const float2 gs = qwen4_q4k_ds_dmin_word(gd, gsc, group);
++        const float2 us = qwen4_q4k_ds_dmin_word(ud, usc, group);
++        for (uint i = 0; i < 8u; i++) {
++            const uint qgi = ((i < 4u ? gq.x : gq.y) >> (8u * (i & 3u))) & 0xFFu;
++            const uint qui = ((i < 4u ? uq.x : uq.y) >> (8u * (i & 3u))) & 0xFFu;
++            const float wg = gs.x * (float)((qgi >> shift) & 0xFu) - gs.y;
++            const float wu = us.x * (float)((qui >> shift) & 0xFu) - us.y;
++            sumg = fma(wg, y[i], sumg);
++            sumu = fma(wu, y[i], sumu);
+         }
+     }
+-    for (uint r = 0; r < NR && row0 + r < args.out_rows; r++) {
+-        const float g = simd_sum(sumg[r]);
+-        const float u = simd_sum(sumu[r]);
+-        if (tiisg == 0) mid[mid_base + row0 + r] = qwen4_silu(g) * u;
+-    }
++    const float g = simd_sum(sumg);
++    const float u = simd_sum(sumu);
++    if (tiisg == 0) mid[mid_index] = qwen4_silu(g) * u;
+ }
+ 
+ #define QWEN4_MOE_MID_Q4K_INSTANCE(NR_, NAME_) \

@@ -1,0 +1,76 @@
+From 36c64575b0206689d77cc1a08a22889fb2141a59 Mon Sep 17 00:00:00 2001
+From: Koudai Aono <koxudaxi@gmail.com>
+Date: Sat, 5 Dec 2026 07:48:38 +0900
+Subject: [PATCH 37/55] qwen4: default Q6_K down on M4 Max
+
+Enable the bitwise-preserving Q6_K down kernel by default only on M4 Max after paired decode wins at both contexts. Add a device accessor with non-Apple fallback and retain explicit off/on overrides.
+
+Upstream: not offered, fork only
+
+Retire-when: upstream enables the packed Q6_K down path on M4 Max
+
+Carried-commits: none (authored here)
+---
+ ds4_gpu.h                  | 2 ++
+ ds4_metal.m                | 6 +++++-
+ tests/test_qwen4_kernels.c | 3 +++
+ 3 files changed, 10 insertions(+), 1 deletion(-)
+
+diff --git a/ds4_gpu.h b/ds4_gpu.h
+index 6553273e..e76af8f3 100644
+--- a/ds4_gpu.h
++++ b/ds4_gpu.h
+@@ -292,6 +292,7 @@ void ds4_gpu_set_glm_streaming_prefill_full_layer(bool enabled);
+ #ifdef __APPLE__
+ int ds4_gpu_device_is_pre_m5_apple_silicon(void);
+ int ds4_gpu_device_is_m5_apple_silicon(void);
++int ds4_gpu_device_is_m4_max(void);
+ int ds4_gpu_set_decode_pipeline_fast_lookup(int enabled);
+ /* Strict test oracle for the fixed decode mul_mv pipeline lookup cache. */
+ int ds4_gpu_test_decode_pipeline_fast_lookup(void);
+@@ -317,6 +318,7 @@ void ds4_gpu_release_zero_prefix_prefill_mask_cache(void);
+ #else
+ static inline int ds4_gpu_device_is_pre_m5_apple_silicon(void) { return 0; }
+ static inline int ds4_gpu_device_is_m5_apple_silicon(void) { return 0; }
++static inline int ds4_gpu_device_is_m4_max(void) { return 0; }
+ #endif
+ void ds4_gpu_set_streaming_expert_cache_budget(uint32_t experts);
+ void ds4_gpu_set_streaming_expert_cache_expert_bytes(uint64_t bytes);
+diff --git a/ds4_metal.m b/ds4_metal.m
+index 13daa680..3d8b7f90 100644
+--- a/ds4_metal.m
++++ b/ds4_metal.m
+@@ -2784,6 +2784,10 @@ static int ds4_gpu_device_name_contains(const char *needle) {
+     return g_metal_device_name[0] != '\0' && strstr(g_metal_device_name, needle) != NULL;
+ }
+ 
++int ds4_gpu_device_is_m4_max(void) {
++    return ds4_gpu_device_name_contains("M4 Max");
++}
++
+ int ds4_gpu_device_is_pre_m5_apple_silicon(void) {
+     return strncmp(g_metal_device_name, "Apple M", 7) == 0 &&
+            g_metal_device_name[7] >= '1' &&
+@@ -50244,7 +50248,7 @@ int ds4_gpu_qwen4_moe_mid_tensor(
+ 
+ int ds4_gpu_qwen4_moe_down_q6k_enabled(void) {
+     const int override = ds4_gpu_env_bool("DS4_QWEN4_Q6K_DOWN");
+-    return override >= 0 ? override != 0 : 0;
++    return override >= 0 ? override != 0 : ds4_gpu_device_is_m4_max();
+ }
+ 
+ int ds4_gpu_qwen4_moe_down_tensor(
+diff --git a/tests/test_qwen4_kernels.c b/tests/test_qwen4_kernels.c
+index e9c861b3..d9999a6c 100644
+--- a/tests/test_qwen4_kernels.c
++++ b/tests/test_qwen4_kernels.c
+@@ -2386,6 +2386,9 @@ static void test_q6k_down_rows(arena_t *a, uint32_t out_dim, uint32_t T, uint32_
+                "Q6_K down test upload");
+     float *generic = malloc(part_n * sizeof(*generic));
+     require_ok(generic != NULL, "Q6_K generic output allocation");
++    unsetenv("DS4_QWEN4_Q6K_DOWN");
++    require_ok(ds4_gpu_qwen4_moe_down_q6k_enabled() == ds4_gpu_device_is_m4_max(),
++               "Q6_K down default follows M4 Max device");
+     for (uint32_t mode = 0; mode < 2u; mode++) {
+         setenv("DS4_QWEN4_Q6K_DOWN", mode ? "1" : "0", 1);
+         require_ok(ds4_gpu_qwen4_moe_down_q6k_enabled() == (int)mode,

@@ -1,0 +1,46 @@
+From 201858338d614e37906e1f1ffba8b6b00f1065f9 Mon Sep 17 00:00:00 2001
+From: Koudai Aono <koxudaxi@gmail.com>
+Date: Sat, 5 Dec 2026 08:36:45 +0900
+Subject: [PATCH 38/55] qwen4: isolate Q6_K down geometry
+
+Keep blanket MoE specialization overrides from changing the Q6_K kernel grid and refill output sentinels between generic and candidate test arms so unwritten rows are detected.
+
+Upstream: not offered, fork only
+
+Retire-when: Q6_K down geometry is isolated from generic specialization upstream
+
+Carried-commits: none (authored here)
+---
+ ds4_metal.m                | 5 +++--
+ tests/test_qwen4_kernels.c | 2 ++
+ 2 files changed, 5 insertions(+), 2 deletions(-)
+
+diff --git a/ds4_metal.m b/ds4_metal.m
+index 3d8b7f90..531b64ba 100644
+--- a/ds4_metal.m
++++ b/ds4_metal.m
+@@ -50283,8 +50283,9 @@ int ds4_gpu_qwen4_moe_down_tensor(
+     }
+     const bool q6k = weight_type == 14u && (ff_dim % 256u) == 0 &&
+         ds4_gpu_qwen4_moe_down_q6k_enabled();
+-    const uint32_t nsg = qwen4_moe_mv_specialize(weight_type) ? qwen4_moe_mv_groups(weight_type) : 4u;
+-    const uint32_t rows_per_tg = nsg * (qwen4_moe_mv_specialize(weight_type) ? qwen4_moe_mv_rows() : 2u);
++    const bool mv_specialize = !q6k && qwen4_moe_mv_specialize(weight_type);
++    const uint32_t nsg = mv_specialize ? qwen4_moe_mv_groups(weight_type) : 4u;
++    const uint32_t rows_per_tg = nsg * (mv_specialize ? qwen4_moe_mv_rows() : 2u);
+     /* MXFP4 rows with four blocks per lane requested ahead (same lane map and
+      * chain order, byte-identical); M5 default, DS4_QWEN4_MOE_DOWN_PREFETCH=0/1
+      * overrides on any device. */
+diff --git a/tests/test_qwen4_kernels.c b/tests/test_qwen4_kernels.c
+index d9999a6c..7bc83e55 100644
+--- a/tests/test_qwen4_kernels.c
++++ b/tests/test_qwen4_kernels.c
+@@ -2393,6 +2393,8 @@ static void test_q6k_down_rows(arena_t *a, uint32_t out_dim, uint32_t T, uint32_
+         setenv("DS4_QWEN4_Q6K_DOWN", mode ? "1" : "0", 1);
+         require_ok(ds4_gpu_qwen4_moe_down_q6k_enabled() == (int)mode,
+                    mode ? "Q6_K down opt-in enabled" : "Q6_K down opt-in disabled");
++        require_ok(ds4_gpu_tensor_write(gpart, 0, initial, (part_n + guard) * sizeof(*initial)),
++                   "Q6_K down reset output before each arm");
+         require_ok(ds4_gpu_qwen4_moe_down_tensor(gpart, gmid, gsel, a->base, a->size,
+                                                  down_off, 14u, NE, T, slots, F, out_dim,
+                                                  shared_off, shared_type),

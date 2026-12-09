@@ -79,13 +79,68 @@ CUDA-only, so the Metal gate does not apply to them. The gate for those five was
 Qwen3.8-27B-Q4_K_M.gguf bash tests/ds4_e2e_test.sh` on an Apple M4 Max: the
 CUDA additions left the Metal paths working, which is what adoption required.
 
-`ds4-check --model qwen35` applies all eighteen onto a pristine clone of the pin,
-and the reconstructed tree matches `.ds4/tree` byte for byte in every file the
-series touches.
+`ds4-check --model qwen35` applies all 55 patches onto a pristine clone of the
+pin, and the reconstructed tree matches `.ds4/tree` byte for byte in every file
+the series touches.
 
-Every one of the eighteen carries `Upstream:`, `Retire-when:` and
+Every one of the 55 carries `Upstream:`, `Retire-when:` and
 `Carried-commits:`. `0014`-`0018` shipped without them and were reworded in the
 scratch tree and re-exported, not edited in their generated files.
+
+### 2.2 Stock Qwen4-35B on Metal
+
+`qwen35/0019`-`0055` add the stock 35B model, quantized n-grams, stock Metal
+quantizations, chat behavior, residency/profile hardening, Q6_K tiled MoE,
+BF16 dense prefill tiles, PLE hash validation, opt-in BF16 decode
+combine-norm, tool-result delimiters and legacy escaping, backend-specific
+fusion tests, preserved F16 combine-norm defaults, and the M4 Max Q6_K, BF16
+HC-down, BF16 HC-up, Q4_K mid, and Q4_K down decode kernels, M4 Max GDN
+front geometry, and the flattened Q4_K mid word kernel:
+
+| File | Patch | Carried commits | Upstream | Metal gate |
+| --- | --- | --- | --- | --- |
+| `qwen35/0019` | add the 35B model contract | none, authored here | not offered, fork only | pass, M4 Max |
+| `qwen35/0020` | read stock Q5_0 n-grams directly | none, authored here | not offered, fork only | pass, M4 Max |
+| `qwen35/0021` | run stock quantizations on Metal | none, authored here | not offered, fork only | pass, M4 Max |
+| `qwen35/0022` | support the tokenizer and chat template | none, authored here | not offered, fork only | pass, M4 Max |
+| `qwen35/0023` | harden stock Metal mapping and profile validation | none, authored here | not offered, fork only | pass, M4 Max |
+| `qwen35/0024` | tile Q6_K routed-down prefill | none, authored here | not offered, fork only | pass, M4 Max |
+| `qwen35/0025` | gate stock graph test on Apple | none, authored here | not offered, fork only | pass, M4 Max |
+| `qwen35/0026` | align Q6_K tile gate with Metal | none, authored here | not offered, fork only | pass, M4 Max |
+| `qwen35/0027` | add BF16 dense prefill tiles | none, authored here | not offered, fork only | pass, M4 Max |
+| `qwen35/0028` | validate stock PLE hash arrays | none, authored here | not offered, fork only | pass, M4 Max |
+| `qwen35/0029` | bound PLE table validation | none, authored here | not offered, fork only | pass, M4 Max |
+| `qwen35/0030` | add BF16 decode combine norm | none, authored here | not offered, fork only | pass, M4 Max |
+| `qwen35/0031` | preserve CUDA combine norm dispatch | none, authored here | not offered, fork only | pass, M4 Max |
+| `qwen35/0032` | close tool results with the required newline | none, authored here | not offered, fork only | pass, M4 Max |
+| `qwen35/0033` | gate decode fusion tests to Metal | none, authored here | not offered, fork only | pass, M4 Max |
+| `qwen35/0034` | align multimodal tool result rendering | none, authored here | not offered, fork only | pass, M4 Max |
+| `qwen35/0035` | preserve F16 combine norm defaults | none, authored here | not offered, fork only | pass, M4 Max |
+| `qwen35/0036` | add Q6_K decode down kernel | none, authored here | not offered, fork only | pass, M4 Max |
+| `qwen35/0037` | default Q6_K down on M4 Max | none, authored here | not offered, fork only | pass, M4 Max |
+| `qwen35/0038` | isolate Q6_K down geometry | none, authored here | not offered, fork only | pass, M4 Max |
+| `qwen35/0039` | keep CUDA combine norm F16 only | none, authored here | not offered, fork only | pass, M4 Max |
+| `qwen35/0040` | align fusion and geometry test gates | none, authored here | not offered, fork only | pass, M4 Max |
+| `qwen35/0041` | preserve legacy tool response escaping | none, authored here | not offered, fork only | pass, M4 Max |
+| `qwen35/0042` | add BF16 decode row parallel kernels | none, authored here | not offered, fork only | pass, M4 Max |
+| `qwen35/0043` | default BF16 decode on M4 Max | none, authored here | not offered, fork only | pass, M4 Max |
+| `qwen35/0044` | tighten BF16 decode dispatch | none, authored here | not offered, fork only | pass, M4 Max |
+| `qwen35/0045` | clarify BF16 combine norm device gate | none, authored here | not offered, fork only | pass, M4 Max |
+| `qwen35/0046` | add BF16 HC up prefetch kernel | none, authored here | not offered, fork only | pass, M4 Max |
+| `qwen35/0047` | default BF16 HC up on M4 Max | none, authored here | not offered, fork only | pass, M4 Max |
+| `qwen35/0048` | use canonical BF16 HC up reads | none, authored here | not offered, fork only | pass, M4 Max |
+| `qwen35/0049` | reject duplicate fused tensor entries | none, authored here | not offered, fork only | pass, M4 Max |
+| `qwen35/0050` | add Q4_K mid prefetch kernel | none, authored here | not offered, fork only | pass, M4 Max |
+| `qwen35/0051` | simplify Q4_K mid to one row | none, authored here | not offered, fork only | pass, M4 Max |
+| `qwen35/0052` | add Q4_K down word kernel | none, authored here | not offered, fork only | pass, M4 Max |
+| `qwen35/0053` | enable Q4_K mid and down on M4 Max | none, authored here | not offered, fork only | pass, M4 Max |
+| `qwen35/0054` | default GDN front 512 on M4 Max | none, authored here | not offered, fork only | pass, M4 Max |
+| `qwen35/0055` | flatten Q4_K mid word kernel | none, authored here | not offered, fork only | pass, M4 Max |
+
+The Qwen4 gate includes the reconstructed native suites, live stock-GGUF
+inference and tool calls, fixed-position logit comparisons, and three-run
+2048/8192-token benchmarks. Exact 64-token llama.cpp chat parity remains an
+open failure and is not part of the adoption claim.
 
 ## 3. Goals, non-goals, anti-goals
 

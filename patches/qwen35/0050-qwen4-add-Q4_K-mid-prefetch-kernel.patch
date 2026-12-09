@@ -1,0 +1,351 @@
+From 07a5024bf576dffe235606d5b79470ca90030208 Mon Sep 17 00:00:00 2001
+From: Koudai Aono <koxudaxi@gmail.com>
+Date: Sat, 5 Dec 2026 20:32:07 +0900
+Subject: [PATCH 50/55] qwen4: add Q4_K mid prefetch kernel
+
+Add a stock-shape Q4_K gate/up mid kernel with grouped-style word loads and two-block lookahead, preserving generic bits, shared Q4_K/Q8_0 behavior, and invalid-expert zeroing across NSG variants.
+
+Upstream: not offered, fork only
+
+Retire-when: exact Q4_K mid word-load lookahead is implemented upstream
+
+Carried-commits: none (authored here)
+---
+ ds4_gpu.h                  |  10 ++++
+ ds4_metal.m                |  16 ++++++
+ metal/qwen4.metal          | 112 ++++++++++++++++++++++++++++++++++++
+ tests/test_qwen4_kernels.c | 115 +++++++++++++++++++++++++++++++++++++
+ 4 files changed, 253 insertions(+)
+
+diff --git a/ds4_gpu.h b/ds4_gpu.h
+index b7a4163d..2c61eafd 100644
+--- a/ds4_gpu.h
++++ b/ds4_gpu.h
+@@ -3741,6 +3741,16 @@ int ds4_gpu_qwen4_moe_mid_tensor(
+         uint32_t in_dim, uint32_t ff_dim,
+         uint64_t shared_gate_offset, uint64_t shared_up_offset, uint32_t shared_type);
+ #ifdef __APPLE__
++int ds4_gpu_qwen4_moe_mid_q4k_pf_enabled(uint32_t weight_type, uint32_t in_dim,
++                                        uint32_t out_rows, uint32_t n_tokens);
++#else
++static inline int ds4_gpu_qwen4_moe_mid_q4k_pf_enabled(uint32_t weight_type, uint32_t in_dim,
++                                                      uint32_t out_rows, uint32_t n_tokens) {
++    (void)weight_type; (void)in_dim; (void)out_rows; (void)n_tokens;
++    return 0;
++}
++#endif
++#ifdef __APPLE__
+ int ds4_gpu_qwen4_moe_down_q6k_enabled(void);
+ #else
+ static inline int ds4_gpu_qwen4_moe_down_q6k_enabled(void) { return 0; }
+diff --git a/ds4_metal.m b/ds4_metal.m
+index ac7a6826..1c29f646 100644
+--- a/ds4_metal.m
++++ b/ds4_metal.m
+@@ -48583,6 +48583,7 @@ enum {
+     QWEN4_K_MULTI_GEMV_BF16,
+     QWEN4_K_MULTI_GEMV_BF16_PF4,
+     QWEN4_K_HC_GATE_MIX_BF16_PF,
++    QWEN4_K_MOE_MID_Q4K_PF,
+     QWEN4_K_COUNT,
+ };
+ 
+@@ -48703,6 +48704,7 @@ static const char *const qwen4_kernel_names[QWEN4_K_COUNT] = {
+     "kernel_qwen4_multi_gemv_bf16",
+     "kernel_qwen4_multi_gemv_bf16_pf4",
+     "kernel_qwen4_hc_gate_mix_bf16_pf",
++    "kernel_qwen4_moe_mid_q4k_pf",
+ };
+ 
+ _Static_assert(sizeof(qwen4_kernel_names) / sizeof(qwen4_kernel_names[0]) == QWEN4_K_COUNT,
+@@ -50208,6 +50210,13 @@ int ds4_gpu_qwen35_attn_verify_shared_tensor(
+                           MTLSizeMake(n_head, n_tokens, 1), MTLSizeMake(head_dim, 1, 1), 0);
+ }
+ 
++int ds4_gpu_qwen4_moe_mid_q4k_pf_enabled(uint32_t weight_type, uint32_t in_dim,
++                                        uint32_t out_rows, uint32_t n_tokens) {
++    if (weight_type != 12u || in_dim != 2048u || out_rows != 512u || n_tokens > 3u) return 0;
++    const int override = ds4_gpu_env_bool("DS4_QWEN4_Q4K_MID_PF");
++    return override >= 0 ? override != 0 : 0;
++}
++
+ int ds4_gpu_qwen4_moe_mid_tensor(
+         ds4_gpu_tensor *mid, const ds4_gpu_tensor *x, const ds4_gpu_tensor *selected,
+         const void *model_map, uint64_t model_size, uint64_t gate_offset, uint64_t up_offset,
+@@ -50261,6 +50270,13 @@ int ds4_gpu_qwen4_moe_mid_tensor(
+         (uint32_t)ds4_gpu_env_u64("DS4_QWEN4_Q4K_MID_NSG", default_nsg, 1u, 8u) :
+         (specialize ? qwen4_moe_mv_groups(weight_type) : 4u);
+     const uint32_t rows_per_tg = nr * nsg;
++    if (q4k && ds4_gpu_qwen4_moe_mid_q4k_pf_enabled(weight_type, in_dim, ff_dim, n_tokens)) {
++        uint32_t pf_nsg = (uint32_t)ds4_gpu_env_u64("DS4_QWEN4_Q4K_MID_PF_NSG", 2u, 0u, 64u);
++        if (pf_nsg != 1u && pf_nsg != 2u && pf_nsg != 4u && pf_nsg != 8u) pf_nsg = 2u;
++        return qwen4_dispatch(QWEN4_K_MOE_MID_Q4K_PF, &args, sizeof(args), b, 7,
++                              MTLSizeMake((ff_dim + 2u * pf_nsg - 1u) / (2u * pf_nsg), n_out, n_tokens),
++                              MTLSizeMake(32u * pf_nsg, 1, 1), 0);
++    }
+     const int kernel = !q4k ? QWEN4_K_MOE_MID : nr == 1u ? QWEN4_K_MOE_MID_Q4K_NR1 : QWEN4_K_MOE_MID_Q4K;
+     return qwen4_dispatch(kernel, &args, sizeof(args), b, 7,
+                           MTLSizeMake((ff_dim + rows_per_tg - 1) / rows_per_tg, n_out, n_tokens),
+diff --git a/metal/qwen4.metal b/metal/qwen4.metal
+index d4af4803..9c68868b 100644
+--- a/metal/qwen4.metal
++++ b/metal/qwen4.metal
+@@ -3746,6 +3746,118 @@ kernel void kernel_qwen4_moe_mid_q4k(
+     }
+ }
+ 
++/* Per-token Q4_K gate/up with the grouped kernel's word-load decode and two
++ * blocks of lookahead. The lane map, scale/min math, separate accumulators,
++ * and final reductions are unchanged. */
++static inline uint qwen4_q4k_scb_word(uint3 w, uint i) {
++    return ((((i < 4u) ? w.x : i < 8u ? w.y : w.z) >> (8u * (i & 3u))) & 0xFFu);
++}
++
++static inline float2 qwen4_q4k_ds_dmin_word(uint d, uint3 sc, uint group) {
++    const float d0 = (float)as_type<half>((ushort)(d & 0xFFFFu));
++    const float dmin0 = (float)as_type<half>((ushort)(d >> 16));
++    uint s, m;
++    if (group < 4u) {
++        s = qwen4_q4k_scb_word(sc, group) & 63u;
++        m = qwen4_q4k_scb_word(sc, group + 4u) & 63u;
++    } else {
++        s = (qwen4_q4k_scb_word(sc, group + 4u) & 0xFu) |
++            ((qwen4_q4k_scb_word(sc, group - 4u) & 0xC0u) >> 2);
++        m = (qwen4_q4k_scb_word(sc, group + 4u) >> 4) |
++            ((qwen4_q4k_scb_word(sc, group) & 0xC0u) >> 2);
++    }
++    return float2(d0 * (float)s, dmin0 * (float)m);
++}
++
++kernel void kernel_qwen4_moe_mid_q4k_pf(
++        constant ds4_metal_args_qwen4_moe & args,
++        device const char *gate_base,
++        device const char *up_base,
++        device const int32_t *selected,
++        device const float *x,
++        device float *mid,
++        device const char *sh_gate,
++        device const char *sh_up,
++        uint3 tgpig [[threadgroup_position_in_grid]],
++        ushort3 ntg [[threads_per_threadgroup]],
++        ushort tiisg [[thread_index_in_simdgroup]],
++        ushort sgitg [[simdgroup_index_in_threadgroup]]) {
++    constexpr uint NR = 2u;
++    const uint slot = tgpig.y, tok = tgpig.z;
++    const uint n_out = args.n_slots + args.has_shared;
++    const uint row0 = (tgpig.x * (ntg.x / 32u) + (uint)sgitg) * NR;
++    if (row0 >= args.out_rows || slot >= n_out || tok >= args.n_tokens) return;
++    device const float *xt = x + (uint64_t)tok * args.in_dim;
++    const uint64_t mid_base = ((uint64_t)tok * n_out + slot) * args.out_rows;
++    const bool shared = slot == args.n_slots;
++    const bool generic_shared = shared && args.shared_type != 12u;
++    const int32_t expert = shared ? 0 : selected[(uint64_t)tok * args.n_slots + slot];
++    if (generic_shared || (!shared && (expert < 0 || (uint)expert >= args.n_total_expert))) {
++        for (uint r = row0; r < row0 + NR && r < args.out_rows; r++) {
++            const uint64_t off = (uint64_t)r * args.shared_row_bytes;
++            if (!generic_shared) {
++                if (tiisg == 0) mid[mid_base + r] = 0.0f;
++                continue;
++            }
++            const float g = qwen4_row_dot(sh_gate + off, xt, args.shared_type, args.in_dim, tiisg);
++            const float u = qwen4_row_dot(sh_up + off, xt, args.shared_type, args.in_dim, tiisg);
++            if (tiisg == 0) mid[mid_base + r] = qwen4_silu(g) * u;
++        }
++        return;
++    }
++    device const char *gb = shared ? sh_gate : gate_base;
++    device const char *ub = shared ? sh_up : up_base;
++    const uint row_bytes = shared ? args.shared_row_bytes : args.row_bytes;
++    const uint64_t ebase = shared ? 0 : (uint64_t)(uint)expert * args.expert_bytes;
++    const uint nb = args.in_dim / 256u;
++    const uint group = tiisg / 4u, l = (tiisg % 4u) * 8u;
++    const uint shift = (group & 1u) * 4u;
++    float sumg[NR] = {0.0f}, sumu[NR] = {0.0f};
++    for (uint ib = 0; ib < nb; ib += 2u) {
++        const uint nj = min(2u, nb - ib);
++        uint gd[2][NR], ud[2][NR];
++        uint3 gsc[2][NR], usc[2][NR];
++        uint2 gq[2][NR], uq[2][NR];
++        float y[2][8];
++        for (uint b = 0; b < 2u; b++) {
++            if (b >= nj) continue;
++            for (uint r = 0; r < NR && row0 + r < args.out_rows; r++) {
++                const uint64_t off = ebase + (uint64_t)(row0 + r) * row_bytes + (uint64_t)(ib + b) * 144u;
++                gd[b][r] = *(device const uint *)(gb + off);
++                ud[b][r] = *(device const uint *)(ub + off);
++                gsc[b][r] = *(device const uint3 *)(gb + off + 4u);
++                usc[b][r] = *(device const uint3 *)(ub + off + 4u);
++                gq[b][r] = *(device const uint2 *)(gb + off + 16u + (group >> 1u) * 32u + l);
++                uq[b][r] = *(device const uint2 *)(ub + off + 16u + (group >> 1u) * 32u + l);
++            }
++            const uint yo = (ib + b) * 256u + group * 32u + l;
++            const float4 ya = *(device const float4 *)(xt + yo);
++            const float4 yb = *(device const float4 *)(xt + yo + 4u);
++            y[b][0] = ya.x; y[b][1] = ya.y; y[b][2] = ya.z; y[b][3] = ya.w;
++            y[b][4] = yb.x; y[b][5] = yb.y; y[b][6] = yb.z; y[b][7] = yb.w;
++        }
++        for (uint b = 0; b < nj; b++) {
++            for (uint r = 0; r < NR && row0 + r < args.out_rows; r++) {
++                const float2 gs = qwen4_q4k_ds_dmin_word(gd[b][r], gsc[b][r], group);
++                const float2 us = qwen4_q4k_ds_dmin_word(ud[b][r], usc[b][r], group);
++                for (uint i = 0; i < 8u; i++) {
++                    const uint qgi = ((i < 4u ? gq[b][r].x : gq[b][r].y) >> (8u * (i & 3u))) & 0xFFu;
++                    const uint qui = ((i < 4u ? uq[b][r].x : uq[b][r].y) >> (8u * (i & 3u))) & 0xFFu;
++                    const float wg = gs.x * (float)((qgi >> shift) & 0xFu) - gs.y;
++                    const float wu = us.x * (float)((qui >> shift) & 0xFu) - us.y;
++                    sumg[r] += wg * y[b][i];
++                    sumu[r] += wu * y[b][i];
++                }
++            }
++        }
++    }
++    for (uint r = 0; r < NR && row0 + r < args.out_rows; r++) {
++        const float g = simd_sum(sumg[r]);
++        const float u = simd_sum(sumu[r]);
++        if (tiisg == 0) mid[mid_base + row0 + r] = qwen4_silu(g) * u;
++    }
++}
++
+ #define QWEN4_MOE_MID_Q4K_INSTANCE(NR_, NAME_) \
+ template [[host_name(NAME_)]] \
+ kernel void kernel_qwen4_moe_mid_q4k<NR_>(constant ds4_metal_args_qwen4_moe &, \
+diff --git a/tests/test_qwen4_kernels.c b/tests/test_qwen4_kernels.c
+index 66e1bfd4..6c3a7afa 100644
+--- a/tests/test_qwen4_kernels.c
++++ b/tests/test_qwen4_kernels.c
+@@ -2886,6 +2886,109 @@ static void test_moe_grouped(arena_t *a) {
+ 
+ #endif
+ 
++#ifdef __APPLE__
++static void test_moe_mid_q4k_pf(arena_t *a, uint32_t T, uint32_t shared_type) {
++    const uint64_t arena_used = a->used;
++    const uint32_t rng = g_rng;
++    const uint32_t NE = 8, slots = 8, E = 2048, F = 512, n_out = slots + 1, guard = 16;
++    const uint64_t n = (uint64_t)T * n_out * F;
++    double *gate_w, *up_w, *sg_w, *su_w;
++    const uint64_t gate_off = arena_q4_K(a, (uint64_t)NE * F, E, &gate_w, 0.05f);
++    const uint64_t up_off = arena_q4_K(a, (uint64_t)NE * F, E, &up_w, 0.05f);
++    const uint64_t sg_off = shared_type == 12u ? arena_q4_K(a, F, E, &sg_w, 0.05f)
++                                               : arena_q8_0(a, F, E, &sg_w, 0.05f);
++    const uint64_t su_off = shared_type == 12u ? arena_q4_K(a, F, E, &su_w, 0.05f)
++                                               : arena_q8_0(a, F, E, &su_w, 0.05f);
++    float *x = rand_vec((uint64_t)T * E, 1.0f);
++    int32_t *sel = malloc((uint64_t)T * slots * sizeof(*sel));
++    double *ref = malloc((n + guard) * sizeof(*ref));
++    float *initial = malloc((n + guard) * sizeof(*initial));
++    float *generic = malloc(n * sizeof(*generic));
++    require_ok(x && sel && ref && initial && generic, "Q4_K mid PF allocation");
++    for (uint32_t t = 0; t < T; t++) {
++        for (uint32_t s = 0; s < slots; s++) {
++            sel[t * slots + s] = (int32_t)((t * 7u + s * 3u) % NE);
++        }
++        sel[t * slots + slots - 1u] = -1; /* invalid expert must write zero */
++    }
++    for (uint32_t t = 0; t < T; t++) {
++        for (uint32_t s = 0; s < n_out; s++) {
++            const bool shared = s == slots;
++            const int32_t expert = shared ? 0 : sel[t * slots + s];
++            for (uint32_t f = 0; f < F; f++) {
++                if (!shared && expert < 0) {
++                    ref[((uint64_t)t * n_out + s) * F + f] = 0.0;
++                    continue;
++                }
++                const double *gw = shared ? sg_w : gate_w + (uint64_t)expert * F * E;
++                const double *uw = shared ? su_w : up_w + (uint64_t)expert * F * E;
++                double g = 0.0, u = 0.0;
++                for (uint32_t i = 0; i < E; i++) {
++                    g += gw[(uint64_t)f * E + i] * x[(uint64_t)t * E + i];
++                    u += uw[(uint64_t)f * E + i] * x[(uint64_t)t * E + i];
++                }
++                ref[((uint64_t)t * n_out + s) * F + f] = silu_d(g) * u;
++            }
++        }
++    }
++    for (uint64_t i = 0; i < n + guard; i++) initial[i] = 127.25f;
++    for (uint64_t i = n; i < n + guard; i++) ref[i] = 127.25;
++    ds4_gpu_tensor *gx = upload(x, (uint64_t)T * E);
++    ds4_gpu_tensor *gsel = ds4_gpu_tensor_alloc((uint64_t)T * slots * sizeof(int32_t));
++    ds4_gpu_tensor *gmid = upload(initial, n + guard);
++    require_ok(ds4_gpu_tensor_write(gsel, 0, sel, (uint64_t)T * slots * sizeof(int32_t)),
++               "Q4_K mid PF selected upload");
++    unsetenv("DS4_QWEN4_Q4K_MID_PF");
++    require_ok(!ds4_gpu_qwen4_moe_mid_q4k_pf_enabled(12u, E, F, T),
++               "Q4_K mid PF initial default off");
++    const uint32_t nsgs[] = {1u, 2u, 4u, 8u};
++    for (uint32_t ni = 0; ni < 4u; ni++) {
++        char text[8];
++        snprintf(text, sizeof(text), "%u", nsgs[ni]);
++        setenv("DS4_QWEN4_Q4K_MID_NSG", text, 1);
++        setenv("DS4_QWEN4_Q4K_MID_PF_NSG", text, 1);
++        for (uint32_t mode = 0; mode < 2u; mode++) {
++            setenv("DS4_QWEN4_Q4K_MID_PF", mode ? "1" : "0", 1);
++            require_ok(ds4_gpu_qwen4_moe_mid_q4k_pf_enabled(12u, E, F, T) == (int)mode,
++                       "Q4_K mid PF shape and enable predicate");
++            require_ok(ds4_gpu_tensor_write(gmid, 0, initial, (n + guard) * sizeof(*initial)),
++                       "Q4_K mid PF output reset");
++            require_ok(ds4_gpu_qwen4_moe_mid_tensor(gmid, gx, gsel, a->base, a->size,
++                                                   gate_off, up_off, 12u, NE, T, slots, E, F,
++                                                   sg_off, su_off, shared_type),
++                       mode ? "Q4_K mid PF candidate" : "Q4_K mid PF generic");
++            char name[128];
++            snprintf(name, sizeof(name), "Q4_K mid PF T=%u NSG=%u shared=%u mode=%u +guard",
++                     T, nsgs[ni], shared_type, mode);
++            check_tensor(name, gmid, ref, n + guard, 2e-5);
++            float *got = download(gmid, n);
++            if (mode == 0u) memcpy(generic, got, n * sizeof(*generic));
++            else check_exact_f32(name, got, generic, n);
++            free(got);
++        }
++    }
++    setenv("DS4_QWEN4_Q4K_MID_PF", "1", 1);
++    require_ok(!ds4_gpu_qwen4_moe_mid_q4k_pf_enabled(12u, E, F, 4u), "Q4_K mid PF rejects T4");
++    require_ok(!ds4_gpu_qwen4_moe_mid_q4k_pf_enabled(12u, 1024u, F, 1u), "Q4_K mid PF rejects input width");
++    require_ok(!ds4_gpu_qwen4_moe_mid_q4k_pf_enabled(12u, E, 510u, 1u), "Q4_K mid PF rejects output width");
++    require_ok(!ds4_gpu_qwen4_moe_mid_q4k_pf_enabled(8u, E, F, 1u), "Q4_K mid PF rejects Q8_0 routed");
++    unsetenv("DS4_QWEN4_Q4K_MID_PF");
++    unsetenv("DS4_QWEN4_Q4K_MID_NSG");
++    unsetenv("DS4_QWEN4_Q4K_MID_PF_NSG");
++    ds4_gpu_tensor_free(gmid);
++    ds4_gpu_tensor_free(gsel);
++    ds4_gpu_tensor_free(gx);
++    free(generic);
++    free(initial);
++    free(ref);
++    free(sel);
++    free(x);
++    free(sg_w); free(su_w); free(gate_w); free(up_w);
++    a->used = arena_used;
++    g_rng = rng;
++}
++#endif
++
+ static void test_hc_pair_groups(arena_t *a) {
+     const uint32_t types[] = {1u, 0u, 8u}, widths[] = {9u, 64u, 2560u};
+     const char *groups[] = {"4", "1", "2", "8", "16"};
+@@ -5820,6 +5923,14 @@ int main(void) {
+     }
+ #endif
+ #ifdef __APPLE__
++    if (getenv("DS4_TEST_QWEN4_Q4K_MID_PF_ONLY")) {
++        test_moe_mid_q4k_pf(&arena, 1u, 12u);
++        test_moe_mid_q4k_pf(&arena, 2u, 12u);
++        test_moe_mid_q4k_pf(&arena, 3u, 12u);
++        test_moe_mid_q4k_pf(&arena, 1u, 8u);
++        printf("isolated Q4_K mid PF tests passed\n");
++        return 0;
++    }
+     if (getenv("DS4_TEST_QWEN4_HC_BF16_PF_ONLY")) {
+         test_hc_bf16_pf(&arena, 1u);
+         test_hc_bf16_pf(&arena, 2u);
+@@ -5928,6 +6039,10 @@ int main(void) {
+     test_mv_ext_groups(&arena);
+ #ifdef __APPLE__
+     test_moe_grouped(&arena);
++    test_moe_mid_q4k_pf(&arena, 1u, 12u);
++    test_moe_mid_q4k_pf(&arena, 2u, 12u);
++    test_moe_mid_q4k_pf(&arena, 3u, 12u);
++    test_moe_mid_q4k_pf(&arena, 1u, 8u);
+ #endif
+     test_hc_mix_prefetch(&arena);
+ #ifdef __APPLE__
