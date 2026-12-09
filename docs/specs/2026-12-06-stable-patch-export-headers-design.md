@@ -36,6 +36,8 @@ also removes local commit IDs from the exported files.
 - Normalize only generated candidate files. Do not edit tracked patches in
   place.
 - Preserve multi-line subjects and all other patch headers and content.
+- Pass `--subject-prefix=PATCH` so user Git configuration cannot change the
+  exported format, and reject unexpected normalized headers.
 - Run the normal candidate reconstruction before replacing the owned directory.
 
 ## Approaches
@@ -69,7 +71,8 @@ Add a regression test that exports a series, appends a commit, and exports it
 again. The test must prove these behaviors:
 
 1. Every mbox `From` line omits the source ID and retains the fixed date.
-2. Every subject uses `[PATCH N]` without a total.
+2. Every subject uses `[PATCH N]` without a total, including when the user
+   configures a non-default `format.subjectPrefix`.
 3. The earlier patch files remain byte-identical after the second export.
 4. The new patch uses the next filename and subject number.
 5. The exported series still reconstructs the source tree.

@@ -40,15 +40,15 @@
 - Consumes: `ds4_patch_files DIRECTORY`, which returns `DS4_PATCH_FILES` in apply order.
 - Produces: `_export_normalize_patch PATCH`, which rewrites one generated candidate to the approved mbox and subject format.
 
-- [ ] **Step 1: Write the failing header-format test**
+- [x] **Step 1: Write the failing header-format test**
 
-Add `test_export_omits_source_ids_and_patch_totals`. Sync a common-only fixture and export its existing one-commit range. Assert these exact values in `0001-*.patch`:
+Add `test_export_omits_source_ids_and_patch_totals`. Sync a common-only fixture, set `format.subjectPrefix=RFC`, and export its existing one-commit range. Assert these exact values in `0001-*.patch`:
 
 1. Line 1 is `From Mon Sep 17 00:00:00 2001`.
 2. The subject starts with `Subject: [PATCH 1]` and contains no patch total.
 3. The original `From: ds4 test <ds4-test@example.com>` author header remains.
 
-- [ ] **Step 2: Write the failing append-stability test**
+- [x] **Step 2: Write the failing append-stability test**
 
 Add `test_export_appending_preserves_existing_patch_bytes`. Export a nine-patch common series, snapshot its patch directory, and append a tenth commit with a long subject that folds. Include body lines that look like an mbox separator and a numbered subject. Export again and assert:
 
@@ -58,7 +58,7 @@ Add `test_export_appending_preserves_existing_patch_bytes`. Export a nine-patch 
 
 Register both tests in `DS4_MODULE_TESTS`.
 
-- [ ] **Step 3: Run the focused tests to verify RED**
+- [x] **Step 3: Run the focused tests to verify RED**
 
 Run:
 
@@ -70,25 +70,26 @@ bash tests/ds4_tools_test.sh \
 
 Expected: both tests fail because the mbox separator contains a commit ID and the subject contains `/M` or lacks `N` for a single patch.
 
-- [ ] **Step 4: Implement candidate normalization**
+- [x] **Step 4: Implement candidate normalization**
 
-Change the `format-patch` invocation to include `--numbered`. Add `_export_normalize_patch PATCH` in `tools/ds4-export.sh` and apply it to every generated candidate before `ds4_clone_at_pin`.
+Change the `format-patch` invocation to include `--numbered` and `--subject-prefix=PATCH`. Add `_export_normalize_patch PATCH` in `tools/ds4-export.sh` and apply it to every generated candidate before `ds4_clone_at_pin`.
 
 Use portable `sed` expressions and a temporary sibling file:
 
 - On line 1 only, remove exactly 40 lowercase hexadecimal characters and their trailing space after `From `.
 - Before the first blank line only, replace `Subject: [PATCH N/M]` with `Subject: [PATCH N]`. Capture `N` after any leading zeroes so it uses canonical unpadded decimal form.
-- Rename the temporary file over the candidate only after `sed` succeeds.
+- Require the exact mbox separator and a `[PATCH N]` subject after normalization.
+- Rename the temporary file over the candidate only after `sed` and both header checks succeed.
 
-- [ ] **Step 5: Run the focused tests to verify GREEN**
+- [x] **Step 5: Run the focused tests to verify GREEN**
 
 Run the command from Step 3. Expected: both tests pass.
 
-- [ ] **Step 6: Update the governing patch-series documentation**
+- [x] **Step 6: Update the governing patch-series documentation**
 
 In `docs/specs/2026-10-24-ds4-patch-series-design.md`, state that exported subjects use `[PATCH n]` without a total and that mbox separators omit local commit IDs. Do not rewrite historical plans or validation reports.
 
-- [ ] **Step 7: Run the complete portable shell suite**
+- [x] **Step 7: Run the complete portable shell suite**
 
 Run:
 
@@ -98,7 +99,7 @@ devenv shell -- bash tests/ds4_tools_test.sh
 
 Expected: `52 passed, 0 failed`.
 
-- [ ] **Step 8: Run the complete static gate**
+- [x] **Step 8: Run the complete static gate**
 
 Run:
 
@@ -108,7 +109,7 @@ devenv shell -- uv run --frozen prek run --all-files --show-diff-on-failure
 
 Expected: every hook passes. If a hook formats a file, rerun the focused tests and shell suite.
 
-- [ ] **Step 9: Commit**
+- [x] **Step 9: Commit**
 
 ```bash
 git add tools/ds4-export.sh tests/ds4_export_test.sh \
