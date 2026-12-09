@@ -117,6 +117,11 @@ _export_normalize_patch() {
         -e '1,/^$/s/^Subject: \[PATCH 0*\([1-9][0-9]*\)\/[0-9][0-9]*\]/Subject: [PATCH \1]/' \
         "$patch" > "$normalized" ||
         ds4_die "failed to normalize exported patch $patch"
+    [[ "$(head -n 1 "$normalized")" == "From Mon Sep 17 00:00:00 2001" ]] ||
+        ds4_die "unexpected mbox separator in exported patch $patch"
+    sed -n '1,/^$/p' "$normalized" |
+        grep -q '^Subject: \[PATCH [1-9][0-9]*\]' ||
+        ds4_die "unexpected subject in exported patch $patch"
     mv "$normalized" "$patch" ||
         ds4_die "failed to replace exported patch $patch"
 }
@@ -214,7 +219,8 @@ main() {
     mkdir -p "$candidate" || ds4_die "cannot create candidate directory"
 
     git -C "$DS4_TREE_DIR" format-patch --quiet --numbered --start-number 1 \
-        --no-signature "$base..$head" --output-directory "$candidate" ||
+        --subject-prefix=PATCH --no-signature "$base..$head" \
+        --output-directory "$candidate" ||
         ds4_die "failed to generate export candidate"
 
     local patch_file

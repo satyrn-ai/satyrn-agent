@@ -120,6 +120,7 @@ test_export_omits_source_ids_and_patch_totals() {
         "$TMP_ROOT/exp-headers-exportdir"
 
     _run_sync --common-only
+    git -C "$DS4_TREE_DIR" config format.subjectPrefix RFC
     _run_export
 
     ds4_patch_files "$DS4_PATCHES_DIR/common"
