@@ -1,0 +1,258 @@
+From 777fc4ed3102aa9aac563eb0cc6e32cc1a2df7f9 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Roch=C3=A9=20Compaan?= <roche@upfrontsoftware.co.za>
+Date: Wed, 9 Dec 2026 18:00:56 +0200
+Subject: [PATCH 46/46] perf(ds4): use register warp Bonsai FWHT Q8
+
+---
+ cuda/mmq/bonsai25_fwht.cuh    | 52 +++++++++++++++++++++++++++++------
+ cuda/mmq/ds4_bonsai25_fwht.cu | 45 +++++++++++++++---------------
+ tests/test_bonsai25_cuda.c    | 45 +++++++++++++++++++++++-------
+ 3 files changed, 102 insertions(+), 40 deletions(-)
+
+diff --git a/cuda/mmq/bonsai25_fwht.cuh b/cuda/mmq/bonsai25_fwht.cuh
+index 20c905d4..eef0ddf0 100644
+--- a/cuda/mmq/bonsai25_fwht.cuh
++++ b/cuda/mmq/bonsai25_fwht.cuh
+@@ -10,12 +10,12 @@
+ // additionally reads its input through the reference's value-head permutation,
+ // which the load applies before the signs.
+ //
+-// One CUDA block owns a transform block: it loads the block into shared memory,
+-// runs the stages with a barrier between them, and (in the fused stage) encodes
+-// the planar Q8_1 layout straight out of that shared memory, so the transformed
+-// row never round-trips through global memory.  The standalone transform kernel
+-// and the fused stage call the same helpers here, so the two paths cannot drift
+-// apart in sign order, permutation, stage order or normalization.
++// One CUDA block owns a transform block.  The standalone path stages its values
++// in shared memory.  The fused path keeps two values per thread in registers,
++// uses warp shuffles for the narrow stages and shared memory only across warps,
++// then encodes the planar Q8_1 layout directly from registers.  Neither path
++// round-trips the transformed row through global memory.  Both retain the same
++// sign order, permutation, ascending stage arithmetic and normalization.
+ #pragma once
+ 
+ #include <cuda_runtime.h>
+@@ -26,8 +26,9 @@ namespace ds4_bonsai25_fwht {
+  * `block` the fused path accepts. */
+ constexpr unsigned BLOCK = 1024;
+ 
+-/* One thread per value of that block. */
+-constexpr unsigned THREADS = 1024;
++/* Two register-held values per thread in the fused stage. */
++constexpr unsigned THREADS = 512;
++constexpr unsigned VALUES_PER_THREAD = BLOCK / THREADS;
+ 
+ /* Planar PTQ1_0 activation layout: a 128-value block is eight 16-byte code
+  * planes followed by four half2 (scale, exact integer sum) pairs, 144 bytes in
+@@ -94,6 +95,41 @@ __device__ __forceinline__ void butterfly(float *sh, unsigned block, int inverse
+     }
+ }
+ 
++/* The fused forward path holds values[j] at j*THREADS + threadIdx.x.  Narrow
++ * stages use warp shuffles, cross-warp stages use shared scratch, and the
++ * widest stage pairs the two registers.  Every stage retains the standalone
++ * transform's low=sum/high=difference arithmetic and ascending stride order. */
++__device__ __forceinline__ void fused_forward_butterfly(
++        float values[VALUES_PER_THREAD], float *sh) {
++    const unsigned tid = threadIdx.x;
++    const unsigned lane = tid % 32u;
++    #pragma unroll
++    for (unsigned len = 1; len < 32u; len <<= 1) {
++        #pragma unroll
++        for (unsigned j = 0; j < VALUES_PER_THREAD; j++) {
++            const float a = values[j];
++            const float b = __shfl_xor_sync(0xffffffffu, a, len);
++            values[j] = (lane & len) == 0 ? a + b : b - a;
++        }
++    }
++    #pragma unroll
++    for (unsigned len = 32; len < THREADS; len <<= 1) {
++        #pragma unroll
++        for (unsigned j = 0; j < VALUES_PER_THREAD; j++) sh[j * THREADS + tid] = values[j];
++        __syncthreads();
++        #pragma unroll
++        for (unsigned j = 0; j < VALUES_PER_THREAD; j++) {
++            const float a = values[j];
++            const float b = sh[j * THREADS + (tid ^ len)];
++            values[j] = (tid & len) == 0 ? a + b : b - a;
++        }
++        __syncthreads();
++    }
++    const float a = values[0], b = values[1];
++    values[0] = a + b;
++    values[1] = a - b;
++}
++
+ /* The forward normalization 1/sqrt(block).  Both stages compute it on the host
+  * and pass it to the kernel, so the multiply is the same float in each. */
+ __host__ __device__ __forceinline__ float forward_norm(unsigned block) {
+diff --git a/cuda/mmq/ds4_bonsai25_fwht.cu b/cuda/mmq/ds4_bonsai25_fwht.cu
+index 0989cdc3..f76fd671 100644
+--- a/cuda/mmq/ds4_bonsai25_fwht.cu
++++ b/cuda/mmq/ds4_bonsai25_fwht.cu
+@@ -5,12 +5,12 @@
+ // The decode graph used to run the transform in one launch, the planar Q8
+ // production in a second and the PTQ1_0 product in a third, with the
+ // transformed row written to and read back from global memory in between.  This
+-// stage keeps the transformed block in shared memory: one CUDA block per
+-// (row, 1024-value transform block) loads its values through the permutation
+-// and the sign table, runs the butterfly, and encodes the layout the product
+-// consumes - eight 16-byte code planes and four half2 (scale, exact integer sum)
+-// pairs per 128 values - directly from shared memory.  The product then follows
+-// in its own launch inside ds4_mmq.cu, so a captured decode graph still holds
++// stage keeps two values per thread in registers: one CUDA block per
++// (row, 1024-value transform block) loads through the permutation and signs,
++// uses warp shuffles for narrow stages and shared memory only across warps,
++// then encodes eight 16-byte code planes and four half2 (scale, exact integer
++// sum) pairs per 128 values directly from registers.  The product follows in
++// its own launch inside ds4_mmq.cu, so a captured decode graph still holds
+ // exactly two kernel nodes for this stage.
+ //
+ // Nothing here allocates: the caller owns the activation buffer and the output,
+@@ -48,11 +48,11 @@ bool fwht_mapped(int N, int K, uint32_t block, uint32_t hd, uint32_t nk, uint32_
+     return true;
+ }
+ 
+-/* One CUDA block per (row, transform block).  The first stage loads the block
+- * through the permutation and the signs, the second runs the butterfly in
+- * shared memory, the third walks one warp per 32-value group and writes the
+- * planar Q8_1 layout: the nearest signed-byte code into its code plane, and the
+- * group's fp16 scale and exact integer sum into its (scale, sum) pair.
++/* One CUDA block per (row, transform block).  Each thread loads two values
++ * through the permutation and signs, keeps them in registers through the
++ * butterfly, and writes their 32-value groups into the planar Q8_1 layout.
++ * Normalization remains after the transform, preserving the previous rounding
++ * order.  Scale, code and exact integer sum expressions are unchanged.
+  *
+  * The scale and the code are the same expressions the standalone producer
+  * (quantize_q8_1<true>) uses - amax / 127 over the group, a zero code for a
+@@ -65,22 +65,23 @@ __global__ void fwht_q8_kernel(const float * __restrict__ x,
+     extern __shared__ float sh[];
+     const unsigned base = blockIdx.y * BLOCK;
+     const unsigned row = blockIdx.x;
++    const unsigned tid = threadIdx.x;
+     const float *xrow = x + (uint64_t) row * K;
+-    for (unsigned i = threadIdx.x; i < BLOCK; i += blockDim.x) {
+-        const unsigned o = base + i;
+-        sh[i] = signs[sign_offset + o] * xrow[source_index(o, hd, nk, rep)];
++    float values[VALUES_PER_THREAD];
++    #pragma unroll
++    for (unsigned j = 0; j < VALUES_PER_THREAD; j++) {
++        const unsigned o = base + j * THREADS + tid;
++        values[j] = signs[sign_offset + o] * xrow[source_index(o, hd, nk, rep)];
+     }
+-    __syncthreads();
+-    butterfly(sh, BLOCK, 0);
++    fused_forward_butterfly(values, sh);
+ 
+     const unsigned nblk = K / PTQ_BLOCK;
+-    const unsigned groups = BLOCK / Q8_GROUP;
+-    const unsigned warps = blockDim.x / 32u;
+     char *yrow = y + (uint64_t) row * ((uint64_t) nblk * PTQ_BLOCK_BYTES);
+-    const unsigned lane = threadIdx.x % 32u;
+-    for (unsigned g = threadIdx.x / 32u; g < groups; g += warps) {
+-        const unsigned i = g * Q8_GROUP + lane;
+-        const float v = sh[i] * norm;
++    const unsigned lane = tid % 32u;
++    #pragma unroll
++    for (unsigned j = 0; j < VALUES_PER_THREAD; j++) {
++        const unsigned i = j * THREADS + tid;
++        const float v = values[j] * norm;
+         float amax = fabsf(v);
+         #pragma unroll
+         for (int offset = 16; offset > 0; offset >>= 1) {
+diff --git a/tests/test_bonsai25_cuda.c b/tests/test_bonsai25_cuda.c
+index e099ea5c..ed270186 100644
+--- a/tests/test_bonsai25_cuda.c
++++ b/tests/test_bonsai25_cuda.c
+@@ -1999,7 +1999,7 @@ static void planar_group(const uint8_t *y, uint32_t cols, uint32_t group,
+ }
+ 
+ static void check_ptq1_0_fwht_encode(void) {
+-    enum { E_COLS = BONSAI_BLOCK, E_TOKENS = 2 };
++    enum { E_COLS = 2 * BONSAI_BLOCK, E_TOKENS = 8 };
+     const uint64_t row_bytes = planar_row_bytes(E_COLS);
+     float *desired = q35_alloc(E_COLS * sizeof(float));
+     float *x = q35_alloc((uint64_t)E_TOKENS * E_COLS * sizeof(float));
+@@ -2010,14 +2010,19 @@ static void check_ptq1_0_fwht_encode(void) {
+     uint8_t *got = q35_stage((uint64_t)E_TOKENS * row_bytes);
+     uint8_t *flipped = q35_stage((uint64_t)E_TOKENS * row_bytes);
+ 
+-    fill_q8_1_exact(desired, E_COLS);
+     fill_signs(signbits, E_COLS);
+     for (uint32_t j = 0; j < PLANAR_SIGN_PAD + E_COLS; j++) sign_floats[j] = (j & 1u) ? 1.0f : -1.0f;
+     signs_to_floats(sign_floats + PLANAR_SIGN_PAD, signbits, E_COLS);
+-    desired_inverse(desired, x, E_COLS, signbits);
+-    /* The second row is all zeros: the transform of a zero block is zero, so
+-     * every one of its groups must store scale zero and integer sum zero. */
+-    memset(x + E_COLS, 0, (uint64_t)E_COLS * sizeof(float));
++    for (uint32_t t = 0; t < E_TOKENS; t++) {
++        if (t == E_TOKENS - 1) {
++            /* The last row is all zeros: the transform of zero blocks is zero,
++             * so every group must store scale zero and integer sum zero. */
++            memset(x + (uint64_t)t * E_COLS, 0, (uint64_t)E_COLS * sizeof(float));
++            continue;
++        }
++        fill_q8_1_exact(desired, E_COLS);
++        desired_inverse(desired, x + (uint64_t)t * E_COLS, E_COLS, signbits);
++    }
+ 
+     ds4_gpu_tensor *gx = q35_upload(x, (uint64_t)E_TOKENS * E_COLS);
+     ds4_gpu_tensor *gs = q35_upload(sign_floats, PLANAR_SIGN_PAD + E_COLS);
+@@ -2052,7 +2057,7 @@ static void check_ptq1_0_fwht_encode(void) {
+     }
+     for (uint32_t g = 0; g < E_COLS / 32u; g++) {
+         uint16_t halves[2];
+-        planar_group(got + row_bytes, E_COLS, g, halves);
++        planar_group(got + (uint64_t)(E_TOKENS - 1) * row_bytes, E_COLS, g, halves);
+         if (halves[0] != 0 || halves[1] != 0) {
+             fprintf(stderr, "bonsai cuda: zero fused block group %u stores scale %u and sum %u\n",
+                     g, halves[0], halves[1]);
+@@ -2060,9 +2065,9 @@ static void check_ptq1_0_fwht_encode(void) {
+         }
+     }
+     for (uint64_t i = 0; i < row_bytes; i++) {
+-        if (got[row_bytes + i] != 0) {
++        if (got[(uint64_t)(E_TOKENS - 1) * row_bytes + i] != 0) {
+             fprintf(stderr, "bonsai cuda: zero fused block byte %llu is 0x%02x\n",
+-                    (unsigned long long)i, got[row_bytes + i]);
++                    (unsigned long long)i, got[(uint64_t)(E_TOKENS - 1) * row_bytes + i]);
+             exit(1);
+         }
+     }
+@@ -2070,7 +2075,7 @@ static void check_ptq1_0_fwht_encode(void) {
+     /* Non-vacuity: one flipped sign entry changes the encoded buffer. */
+     float *wrong = q35_alloc((PLANAR_SIGN_PAD + E_COLS) * sizeof(float));
+     memcpy(wrong, sign_floats, (PLANAR_SIGN_PAD + E_COLS) * sizeof(float));
+-    wrong[PLANAR_SIGN_PAD + E_COLS / 2] = -wrong[PLANAR_SIGN_PAD + E_COLS / 2];
++    wrong[PLANAR_SIGN_PAD + BONSAI_BLOCK / 2] = -wrong[PLANAR_SIGN_PAD + BONSAI_BLOCK / 2];
+     ds4_gpu_tensor *gsw = q35_upload(wrong, PLANAR_SIGN_PAD + E_COLS);
+     q35_require(gsw != NULL, "fused wrong-sign table");
+     q35_require(ds4_gpu_bonsai25_test_fwht_q8_tensor(gyf, gx, gsw, PLANAR_SIGN_PAD, E_TOKENS,
+@@ -2083,6 +2088,26 @@ static void check_ptq1_0_fwht_encode(void) {
+         exit(1);
+     }
+ 
++    /* A value at the register-pair boundary must also be observable.  This
++     * catches a swapped or dropped widest-stage partner in the 512-thread
++     * implementation without adding a test-only production entry. */
++    float *wrong_x = q35_alloc((uint64_t)E_TOKENS * E_COLS * sizeof(float));
++    memcpy(wrong_x, x, (uint64_t)E_TOKENS * E_COLS * sizeof(float));
++    wrong_x[BONSAI_BLOCK / 2] = -3.0f * wrong_x[BONSAI_BLOCK / 2] + 0.125f;
++    ds4_gpu_tensor *gxw = q35_upload(wrong_x, (uint64_t)E_TOKENS * E_COLS);
++    q35_require(gxw != NULL, "fused boundary-mutated activations");
++    q35_require(ds4_gpu_bonsai25_test_fwht_q8_tensor(gyf, gxw, gs, PLANAR_SIGN_PAD, E_TOKENS,
++                                                     E_COLS, BONSAI_BLOCK, 0, 0, 0),
++                "fused encode with a boundary-mutated activation");
++    q35_require(ds4_gpu_tensor_read(gyf, 0, flipped, (uint64_t)E_TOKENS * row_bytes) != 0,
++                "read the boundary-mutated planar buffer");
++    if (memcmp(flipped, got, (uint64_t)E_TOKENS * row_bytes) == 0) {
++        fprintf(stderr, "bonsai cuda: a register-boundary value left the fused planar buffer unchanged\n");
++        exit(1);
++    }
++
++    ds4_gpu_tensor_free(gxw);
++    free(wrong_x);
+     ds4_gpu_tensor_free(gsw);
+     free(wrong);
+     ds4_gpu_tensor_free(gyf);
