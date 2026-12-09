@@ -1,7 +1,7 @@
 From 1adb40eb004a0412215adcbd794af9657c4e38b9 Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Roch=C3=A9=20Compaan?= <roche@upfrontsoftware.co.za>
 Date: Sun, 6 Dec 2026 15:07:26 +0200
-Subject: [PATCH 44/46] fix(ds4): refuse decode graphs under verify modes
+Subject: [PATCH 44/47] fix(ds4): refuse decode graphs under verify modes
 
 qwen4_graph_linear checked the no-write-back variant but not the forward's
 verify kernel mode.  An ordinary write-back forward under DS4_QWEN35_VERIFY_T1

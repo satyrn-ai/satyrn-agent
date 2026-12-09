@@ -1,7 +1,7 @@
 From 777fc4ed3102aa9aac563eb0cc6e32cc1a2df7f9 Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Roch=C3=A9=20Compaan?= <roche@upfrontsoftware.co.za>
 Date: Wed, 9 Dec 2026 18:00:56 +0200
-Subject: [PATCH 46/46] perf(ds4): use register warp Bonsai FWHT Q8
+Subject: [PATCH 46/47] perf(ds4): use register warp Bonsai FWHT Q8
 
 ---
  cuda/mmq/bonsai25_fwht.cuh    | 52 +++++++++++++++++++++++++++++------

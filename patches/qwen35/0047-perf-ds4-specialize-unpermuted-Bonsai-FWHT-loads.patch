@@ -1,0 +1,52 @@
+From 2de7b867217318379f0afbb07944affa54cbdd5e Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Roch=C3=A9=20Compaan?= <roche@upfrontsoftware.co.za>
+Date: Wed, 9 Dec 2026 19:35:07 +0200
+Subject: [PATCH 47/47] perf(ds4): specialize unpermuted Bonsai FWHT loads
+
+---
+ cuda/mmq/ds4_bonsai25_fwht.cu | 18 ++++++++++++++----
+ 1 file changed, 14 insertions(+), 4 deletions(-)
+
+diff --git a/cuda/mmq/ds4_bonsai25_fwht.cu b/cuda/mmq/ds4_bonsai25_fwht.cu
+index f76fd671..131d7139 100644
+--- a/cuda/mmq/ds4_bonsai25_fwht.cu
++++ b/cuda/mmq/ds4_bonsai25_fwht.cu
+@@ -57,7 +57,10 @@ bool fwht_mapped(int N, int K, uint32_t block, uint32_t hd, uint32_t nk, uint32_
+  * The scale and the code are the same expressions the standalone producer
+  * (quantize_q8_1<true>) uses - amax / 127 over the group, a zero code for a
+  * zero group, and the fp16 scale the product reads back - so the fused buffer is
+- * the buffer the unfused path would have produced for the same activations. */
++ * the buffer the unfused path would have produced for the same activations.
++ * The unpermuted instantiation keeps runtime division and modulo out of the
++ * common load path; grouped GDN retains the permuted instantiation. */
++template <bool PERMUTED>
+ __global__ void fwht_q8_kernel(const float * __restrict__ x,
+         const float * __restrict__ signs, char * __restrict__ y,
+         unsigned K, unsigned sign_offset, unsigned hd, unsigned nk, unsigned rep,
+@@ -71,7 +74,9 @@ __global__ void fwht_q8_kernel(const float * __restrict__ x,
+     #pragma unroll
+     for (unsigned j = 0; j < VALUES_PER_THREAD; j++) {
+         const unsigned o = base + j * THREADS + tid;
+-        values[j] = signs[sign_offset + o] * xrow[source_index(o, hd, nk, rep)];
++        unsigned source = o;
++        if constexpr (PERMUTED) source = source_index(o, hd, nk, rep);
++        values[j] = signs[sign_offset + o] * xrow[source];
+     }
+     fused_forward_butterfly(values, sh);
+ 
+@@ -114,8 +119,13 @@ bool launch(const float * X, const float * signs, void * Y, int N, int K,
+         cudaStream_t stream) {
+     const dim3 grid((unsigned) N, (unsigned) K / BLOCK);
+     const float norm = forward_norm(BLOCK);
+-    fwht_q8_kernel<<<grid, THREADS, BLOCK * sizeof(float), stream>>>(
+-        X, signs, (char *) Y, (unsigned) K, sign_offset, hd, nk, rep, norm);
++    if (hd) {
++        fwht_q8_kernel<true><<<grid, THREADS, BLOCK * sizeof(float), stream>>>(
++            X, signs, (char *) Y, (unsigned) K, sign_offset, hd, nk, rep, norm);
++    } else {
++        fwht_q8_kernel<false><<<grid, THREADS, BLOCK * sizeof(float), stream>>>(
++            X, signs, (char *) Y, (unsigned) K, sign_offset, hd, nk, rep, norm);
++    }
+     const cudaError_t err = cudaGetLastError();
+     if (err != cudaSuccess) {
+         fprintf(stderr, "ds4_mmq_ptq1_0_fwht_q8: launch failed: %s\n", cudaGetErrorString(err));
