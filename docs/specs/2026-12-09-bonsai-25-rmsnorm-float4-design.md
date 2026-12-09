@@ -1,6 +1,6 @@
 # Bonsai 2.5 weighted RMSNorm float4 design
 
-Status: proposed for author approval
+Status: approved 2026-12-09
 Author-approved approach: Bonsai-only PrismML-style float4 kernel
 
 ## Intent
@@ -238,8 +238,10 @@ add/norm work, and the remaining full decode gaps.
 
 Export the native change as patch `0048` with a focused description. Its
 metadata must include `Reference`, `Upstream`,
-`Native-change: ds4_bonsai25_cuda.cuh,ds4.c,ds4_gpu.h,tests/test_bonsai25_cuda.c,tools/rms_norm_mean_gate.py`,
-`Retire-when`, and `Carried-commits`. Cite PrismML commit
+`Native-change: ds4_bonsai25_cuda.cuh,ds4.c,ds4_gpu.h,tests/test_bonsai25_cuda.c`,
+`Retire-when`, and `Carried-commits`. Keep the CUPTI comparison script and
+synthetic harness as evidence under `.superpowers/sdd/`, not exported native
+production files. Cite PrismML commit
 `41c86f7d6d0ab27c5d0529958d7ee7aa3091309f` and the specific
 `ggml/src/ggml-cuda/norm.cu` and `common.cuh` arithmetic used.
 
