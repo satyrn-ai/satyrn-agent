@@ -157,12 +157,18 @@ test_export_appending_preserves_existing_patch_bytes() {
 
     printf 'common-b\n' >> "$DS4_TREE_DIR/notes.txt"
     git -C "$DS4_TREE_DIR" add notes.txt
-    local long_subject body_from body_subject
-    long_subject="common edit b with a deliberately long subject that keeps enough words before continuation-token to fold"
+    local long_subject long_tail body_from body_subject message_file
+    long_tail="$(awk 'BEGIN { for (i = 0; i < 50000; i++) printf "folded-header-payload " }')"
+    long_subject="common edit b with a deliberately long subject that keeps enough words before continuation-token to fold $long_tail"
     body_from="From 0123456789012345678901234567890123456789 body separator"
     body_subject="Subject: [PATCH 99/100] body subject"
-    git -C "$DS4_TREE_DIR" commit -qm "$long_subject" \
-        -m "$body_from" -m "$body_subject"
+    message_file="$TMP_ROOT/exp-append-message"
+    {
+        printf '%s\n\n' "$long_subject"
+        printf '%s\n\n' "$body_from"
+        printf '%s\n' "$body_subject"
+    } > "$message_file"
+    git -C "$DS4_TREE_DIR" commit -qF "$message_file"
     _run_export
 
     local old_patch name

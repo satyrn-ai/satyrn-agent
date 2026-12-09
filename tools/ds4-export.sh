@@ -120,7 +120,7 @@ _export_normalize_patch() {
     [[ "$(head -n 1 "$normalized")" == "From Mon Sep 17 00:00:00 2001" ]] ||
         ds4_die "unexpected mbox separator in exported patch $patch"
     sed -n '1,/^$/p' "$normalized" |
-        grep -q '^Subject: \[PATCH [1-9][0-9]*\]' ||
+        grep '^Subject: \[PATCH [1-9][0-9]*\]' >/dev/null ||
         ds4_die "unexpected subject in exported patch $patch"
     mv "$normalized" "$patch" ||
         ds4_die "failed to replace exported patch $patch"
