@@ -2397,24 +2397,37 @@ section without that decision.
 
 ## Register/warp FWHT/Q8 stage (2026-12-09)
 
-Status: **IN PROGRESS; live validation is blocked by a missing checkpoint.**  The
-native and exported changes are complete and the synthetic kernel gate passes,
-but this section does not claim live token parity, MTP parity, full-model
-throughput, or completion of issue 59.
+Status: **STAGE MEASURED; ISSUE 59 REMAINS IN PROGRESS.**  The final native and
+exported changes preserve exact live tokens and improve both decode medians,
+but the strict fused-kernel mean gate remains red and neither full-model decode
+target is met.  This section does not claim completion of issue 59.
 
 ### Implementation and identities
 
 - Base outer commit: `1b0f35ad45d2a329f6bc17200d2feb86e943a5fa`.
-- Native commit: `777fc4ed` (`perf(ds4): use register warp Bonsai FWHT Q8`),
+- Native commit: `c3d1997f` (`perf(ds4): use register warp Bonsai FWHT Q8`),
   exported as `patches/qwen35/0046-perf-ds4-use-register-warp-Bonsai-FWHT-Q8.patch`.
 - Outer patch commit: `b67c8cf`; the other 45 patch headers changed only their
   exporter-managed commit IDs and `[PATCH n/46]` totals.
+- Follow-up native commit: `088b0943` (`perf(ds4): specialize unpermuted Bonsai
+  FWHT loads`), exported as
+  `patches/qwen35/0047-perf-ds4-specialize-unpermuted-Bonsai-FWHT-loads.patch`.
+- Outer patch commit: `990fc83`; the earlier headers changed only their
+  exporter-managed commit IDs and `[PATCH n/47]` totals.
+- Review metadata commit: `6377c640dea7d158b409443abbc5df0df0df4f9a`. It adds
+  the required upstream, retirement, carried-commit, and pinned PrismML
+  provenance to both patch ledgers. The native message-only reword preserves
+  the tested tree IDs `16ccac4a7680076b0f97b82cbaa4aad5846cd41e` and
+  `47f149b0f73034fd21e6e6a7ca02e2b45f933354`; no kernel or test bytes changed.
+  A repeated export was byte-idempotent and canonical `ds4-check` passed.
 - The fused public C entry, support/refusal predicates, launch grid, planar
   output layout, post-transform normalization, and fallback paths are
   unchanged.  The fused launch now uses 512 threads and two register-held
   values per thread.  Warp shuffles handle strides 1-16, shared scratch handles
   32-256, and the register pair handles 512.  The standalone forward/inverse
-  butterfly is unchanged.
+  butterfly is unchanged.  A private template specialization removes runtime
+  permutation division/modulo from unpermuted loads; grouped GDN retains the
+  permuted instantiation.
 
 The fresh pre-stage traces and grouping method are in
 `.superpowers/sdd/2026-12-09-bonsai-25-prismml-parity/profile-summary.md`.
@@ -2458,7 +2471,7 @@ changed in this stage.
 
 The ignored `fwht_bench.c` harness calls the real public fused tensor entry.
 It ran 100 launches at each `N=1/2/4/8` and `K=1024/5120` shape on native parent
-`062863a7` and native head `777fc4ed`, using the same RTX 3090, process shape,
+`062863a7` and native head `c3d1997f`, using the same RTX 3090, process shape,
 inputs, tracer, and 800-launch count per head.
 
 | Shape | Parent mean | Register/warp mean | New/old |
@@ -2480,20 +2493,145 @@ parity claim.  The CSVs and summary are
 `.superpowers/sdd/2026-12-09-bonsai-25-fwht-register/fwht-{old,new}.0001.csv`
 and `fwht-synthetic-summary.txt`.
 
-### Missing live gates
+### Final live correctness and native gates
 
-At this validation point `/home/roche/models` is empty and the previously used
-checkpoint path
-`/home/roche/models/Bonsai-2.5-27B-A3B-Q4_0-eagle3-Q4_0-unpruned-maxpatch-1024.ctxpatch.ds4`
-no longer exists.  The model-backed half of `test-bonsai25-mtp-cuda` therefore
-stops before opening a model.  The following gates remain pending restoration
-of the pinned checkpoint with SHA-256
-`e0fc5f3d47b9c926d52677d303b19df356a2376614b3e1cb9973865fc04ca431`:
+The pinned artifact is now
+`/home/roche/projects/satyrn/models/Ternary-Bonsai-2.5-27B-PTQ1_0-mtp.gguf`,
+size `6 232 818 944` bytes, SHA-256
+`e0fc5f3d47b9c926d52677d303b19df356a2376614b3e1cb9973865fc04ca431`.
+It was copied from `/mnt/external/bonsai25-reference/models/` and verified
+against that source.  The alternate same-named file under
+`Bonsai-demo/models/bonsai25-gguf/27B/` has a different hash and was not used.
 
-1. all five prompts in both modes, with exact generated tokens, unchanged MTP
-   counters, graph eligibility, and zero unexpected serial fallbacks;
-2. fresh off/on decode-only CUPTI traces and the PrismML mean-time gates;
-3. one warmup plus at least five uninstrumented measured runs per mode, with
-   medians and ranges compared against `73.006/136.783 tok/s` and the
-   `100.39/176.71 tok/s` targets;
-4. the final whole-branch review and remaining issue 59 stop decision.
+On final native head `088b0943`:
+
+- `test-bonsai25-cuda` passed, including both private kernel instantiations,
+  the public byte-exact fixture, grouped permutations, graph replay, fallback,
+  refusal, Q2_0, PQ2_0, generic FP32, and `DS4_CUDA_MMQ=0` coverage;
+- the model-backed `test-bonsai25-mtp-cuda` passed, including off/on token
+  equality, full/partial/zero acceptance, mismatch replacement, short
+  continuation sync, OFF-to-ON replay, RF3 snapshot round-trip, open-verify
+  refusals, and `serial_calls=0`;
+- all twelve uninstrumented benchmark executions passed all five prompts with
+  exact 24-token continuations, no truncation, and zero token mismatches.
+  Worst selected-log-probability deltas remained `0.079053` absolute and
+  `0.057912` relative, within the unchanged `0.120000/0.066000` bounds.
+
+The three-draft counters repeated exactly in every execution:
+
+| Prompt | Drafts offered | Verify calls | Verify rows | Max rows | Serial calls |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| ordinary | 23 | 8 | 31 | 4 | 0 |
+| xhigh | 20 | 7 | 27 | 4 | 0 |
+| medium | 23 | 9 | 32 | 4 | 0 |
+| native-tool | 18 | 6 | 24 | 4 | 0 |
+| multi-turn | 20 | 7 | 27 | 4 | 0 |
+| **Total** | **104** | **37** | **141** | **4** | **0** |
+
+MTP off reported zero for every counter.  The final traced MTP-off run captured
+48 eligible decode islands and replayed them 1 008 times; the three-draft
+verify path captured none, as required.  The traced `ordinary` results retained
+exact tokens and the `23/8/31/4/0` counters.  Both tracer processes exited
+cleanly, wrote complete nonzero CSVs, and left no marker change in the native
+source.  Exact native, trace, gate, and benchmark commands are in
+`.superpowers/sdd/2026-12-09-bonsai-25-fwht-register/task-2-commands.txt`.
+
+### Final live CUPTI gate and grouped comparison
+
+The final traces compare the same `ordinary` decode windows and launch counts
+as the pre-stage DS4 traces.  The strict gate still fails, so no kernel-level
+PrismML parity claim is made:
+
+| Mode | Pre-stage DS4 mean | Final DS4 mean | PrismML mean | Final ratio | Gate |
+| --- | ---: | ---: | ---: | ---: | --- |
+| off | 4.113670 us | 2.625775 us | 2.572855 us | 1.021x | **RED** |
+| on, three drafts | 4.183181 us | 2.675972 us | 2.489259 us | 1.075x | **RED** |
+
+Thus the main kernel mean fell **36.2% off** and **36.0% on**.  The follow-up
+specialization reduced the unpermuted register count from 28 to PrismML's 26;
+the grouped permutation remains at 28.  A separate static-shared-memory probe
+changed the synthetic mean from `2.477980` to `2.478399 us`, so it was reverted
+as neutral.  The final specialization's synthetic mean is `2.478 us`, but the
+live gate above is the acceptance result.
+
+The grouped comparison is:
+
+| Mode | Pre-stage FWHT/Q8 | Final FWHT/Q8 | PrismML | Pre-stage deficit | Final deficit |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| off | 38.033 ms | 24.317 ms | 15.919 ms | 22.114 ms | **8.398 ms** |
+| on, three drafts | 14.020 ms | 9.148 ms | 6.116 ms | 7.905 ms | **3.032 ms** |
+
+This closes about **62% of the original FWHT/Q8 deficit in each mode**.  Final
+DS4 first-to-last host gaps are `48.766 ms` off and `33.225 ms` on, versus
+`85.750/37.729 ms` in the pre-stage traces.  These are single-trace observations,
+not host-overhead optimizations: the PrismML spans remain a different server
+window with cached prefill, and trace-to-trace host variation is not a
+like-for-like end-to-end measurement.  Full launch counts, groups, and spans
+are in `profile-group-summary.txt`; the red gate output is preserved in
+`fwht-specialized-mean-gate-{off,on}.txt`.
+
+### Final uninstrumented benchmark
+
+One warmup plus five fresh measured executions per mode ran on the tree now
+identified by native `088b0943`, with final outer metadata commit `6377c64`,
+RTX 3090 / `sm_86`, context 4096,
+default graphs, greedy seed 1, and the pinned model.  Three-draft runs used
+`p_min=0`.  Rates are total prompt tokens over total prefill time and total
+generated tokens over total decode time for each execution; pass 0 is excluded
+from every median and range.
+
+| MTP | Previous decode median | Final decode median (range) | Delta | PrismML target | Remaining gap |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| off | 73.006 | **75.945** (75.738-76.142) | +2.939 (+4.0%) | 100.39 | 24.445 tok/s (24.4%) |
+| on, three drafts | 136.783 | **138.809** (138.090-139.828) | +2.026 (+1.5%) | 176.71 | 37.901 tok/s (21.4%) |
+
+| MTP | Previous prefill median | Final prefill median (range) |
+| --- | ---: | ---: |
+| off | 856.37 | **854.314** (849.986-861.503) |
+| on, three drafts | 719.99 | **710.170** (693.376-722.834) |
+
+Raw measured decode rates are off `75.738, 75.945, 75.873, 75.949, 76.142`
+and on `138.408, 139.828, 138.090, 139.066, 138.809` tok/s.  Warmups reported
+`76.002` and `138.809` tok/s respectively.  No successful measured run was
+discarded and no traced execution contributed to these rates.  Raw JSONL, logs, and
+`benchmark-summary.txt` are under the stage evidence directory.
+
+One earlier warmup attempt refused an unexpected transient artifact hash before
+opening the model; it supplied no benchmark sample.  The local and reference
+files then compared byte-for-byte equal, three consecutive local hashes matched
+the pin, and the inode/timestamps showed no write.  The successful retry
+overwrote the failed attempt's JSONL/log pair; the refusal remains in the
+session record and no artifact from that attempt is included in the evidence.
+
+### Final compatibility and export gates
+
+The final branch passed the complete static gate (23 hooks), portable shell
+suite (50/50), and model-free suite (493 tests, 100% statement and branch
+coverage).  Bonsai host tests, Qwen 3.5 host gates and graph oracle, and Qwen
+3.5 CUDA quant, recurrent, and attention suites passed.  Final
+`compute-sanitizer --tool memcheck .ds4/tree/tests/test_bonsai25_cuda` reported
+`ERROR SUMMARY: 0 errors`.
+
+A repeated `ds4-export` made no patch changes.  Canonical
+`ds4-check --model qwen35`, a pristine CPU reconstruction, and a pristine
+`sm_86` CUDA reconstruction passed.  The native tree is clean; no profiling,
+benchmark, build, or scratch-tree artifacts are staged.  `test-qwen4-cuda`
+still exits 2 at the previously documented Linux Q4_K `multi gemv` failure;
+the pristine pre-FWHT baseline `062863a7` reproduces the same exit at the same
+point.  This section does not claim that suite passes or attribute the failure
+to this Bonsai-only patch pair.
+
+### Remaining gaps and issue 59 stop decision
+
+**Both full issue 59 decode targets remain unmet, and the strict fused-kernel
+mean gate is still red.**  This stage is retained because exact correctness and
+MTP behavior hold and both uninstrumented decode medians improve.  It is not a
+claim of full PrismML parity.
+
+On the final grouped basis, the largest remaining off deficits are RMSNorm
+`16.487 ms`, GDN/convolution `8.585 ms`, and FWHT/Q8 `8.398 ms`; with three
+drafts they are attention/position `11.041 ms`, GDN/convolution `7.750 ms`,
+RMSNorm `3.430 ms`, and FWHT/Q8 `3.032 ms`.  PTQ1_0 products remain ahead of
+PrismML in both modes.  These rankings guide a separate author-approved stage;
+this FWHT stage does not start another optimization or claim that closing its
+remaining kernel gap would reach the end-to-end targets.

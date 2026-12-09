@@ -65,7 +65,7 @@ In `bonsai25_fwht.cuh`, add a private fused-forward helper over two register flo
 
 In `ds4_bonsai25_fwht.cu`, set `THREADS=512`, load `values[0]` at `tid` and `values[1]` at `512+tid` through `source_index` and signs, call the helper, then quantize both registers with `value * norm`. Keep the existing planar index expressions, zero handling, exact integer sum, validation, C entry, and 1024-float shared allocation.
 
-- [ ] **Step 6: Prove the fixture, then run focused native correctness and memory gates**
+- [x] **Step 6: Prove the fixture, then run focused native correctness and memory gates**
 
 Temporarily swap the two register values at the widest-stage boundary in the production kernel and confirm the new public-oracle fixture fails at the intended transform/Q8 bytes; restore the mutation and rerun. Then run the Bonsai CUDA and MTP CUDA suites, the Qwen CUDA suites affected by shared headers, and `compute-sanitizer --tool memcheck` for `test_bonsai25_cuda`.
 Expected: the mutation fails for the intended reason; restored code passes all suites with zero memcheck errors and no changed support/refusal behavior.
@@ -85,27 +85,29 @@ Expected: patch 0046 is created; reconstruction passes; outer tree contains no g
 - Consumes: Task 1's exported native head and local baseline traces/scripts.
 - Produces: fresh off/on parity JSONL, CUPTI CSVs, performance-gate results, and uninstrumented benchmark summaries.
 
-- [ ] **Step 1: Run all five prompts in both decode modes**
+- [x] **Step 1: Run all five prompts in both decode modes**
 
 Use the pinned model/reference with MTP off and on/three drafts/`p_min=0`, graphs at their default.
 Expected: 10/10 prompt results pass, exact generated tokens, unchanged per-prompt MTP counters, no truncation or unexpected serial fallback.
 
-- [ ] **Step 2: Repeat the decode-only CUPTI profile**
+- [x] **Step 2: Repeat the decode-only CUPTI profile**
 
 Apply `profile-decode-marker.diff` only to the scratch tree, rebuild the live harness, and rerun `ordinary` off/on using `commands.txt`. Reverse the marker immediately afterward.
 Expected: clean tracer exits, complete nonzero CSVs, exact parity; native source has no marker modification.
 
-- [ ] **Step 3: Run the green performance gate and group comparison**
+- [x] **Step 3: Run the green performance gate and group comparison**
 
 Run `fwht_mean_gate.py` for both modes and recompute the kernel groups and first-to-last host gaps.
 Expected: DS4 mean no longer exceeds PrismML for the fused kernel. Record total group time, launch counts, ratios, and the single-trace/different-window limitations. If the gate remains red, inspect the kernel before proceeding to throughput claims.
 
-- [ ] **Step 4: Benchmark one warmup plus five measured runs per mode**
+Result: **RED** at 1.021x off and 1.075x on after inspection and the exported unpermuted-load specialization. The stage proceeds to throughput with this residual gate explicitly recorded; full issue 59 parity remains unmet.
+
+- [x] **Step 4: Benchmark one warmup plus five measured runs per mode**
 
 Use fresh full-model executions, default graphs, and three drafts when enabled.
 Expected: publish median and inclusive range for decode and prefill, all prompts passing, stable MTP counters, and comparison with 73.006/136.783 tok/s baselines and 100.39/176.71 targets. Do not use traced runs as throughput samples.
 
-- [ ] **Step 5: Update the validation report**
+- [x] **Step 5: Update the validation report**
 
 Add the exact native/outer identities, commands, correctness results, launch shapes, before/after groups, host gaps and limitations, benchmark evidence, and remaining gaps. State explicitly whether full issue 59 parity is met; do not claim it from kernel gains alone.
 
@@ -119,21 +121,25 @@ Add the exact native/outer identities, commands, correctness results, launch sha
 - Consumes: Tasks 1-2 commits and evidence.
 - Produces: a clean, reviewable stacked branch for PR #58's base.
 
-- [ ] **Step 1: Run portable and native compatibility suites**
+- [x] **Step 1: Run portable and native compatibility suites**
 
 Run the complete static gate, portable shell suite, model-free suite with 100% coverage, applicable abnormal/refusal suites, Bonsai host/MTP suites, Qwen regressions, Q2_0/PQ2_0/FP32/`DS4_CUDA_MMQ=0` cases, and CPU/CUDA reconstruction builds.
 Expected: all applicable gates pass with counts recorded.
 
-- [ ] **Step 2: Review the final diff and generated artifacts**
+- [x] **Step 2: Review the final diff and generated artifacts**
 
 Check `git status`, `git diff --check`, exported patch identity, and the canonical `ds4-check --model qwen35` result.
 Expected: only intended patches/spec/plan/report changes; no scratch-tree files, build output, core dumps, or profiling artifacts staged.
 
-- [ ] **Step 3: Request a fresh adversarial review**
+- [x] **Step 3: Request a fresh adversarial review**
 
 Use the canonical `reviewer` role with the issue requirements, design, plan, base/head refs, diff, and evidence. Address Critical and Important findings through focused red/green checks.
 Expected: no unresolved Critical or Important findings.
 
-- [ ] **Step 4: Commit documentation and report readiness**
+Result: the fresh reviewer found no Critical issues and one Important issue: patches 0046-0047 lacked the required ledger metadata and PrismML provenance. The two native messages were reworded without changing either tree, the patches were re-exported in outer commit `6377c640dea7d158b409443abbc5df0df0df4f9a`, and a second export was byte-idempotent. Canonical `ds4-check --model qwen35` passed after the correction. No Critical or Important finding remains unresolved.
+
+- [x] **Step 4: Commit documentation and report readiness**
 
 Commit the spec, plan, and validation report separately from mechanical formatting. Report the measured result and remaining issue 59 work; do not open or retarget a PR without user approval.
+
+Result: the final documentation state passed all 23 static hooks after the review metadata correction. The report retains the red fused-kernel gate and both unmet decode targets; issue 59 remains open and no PR was opened or retargeted.
