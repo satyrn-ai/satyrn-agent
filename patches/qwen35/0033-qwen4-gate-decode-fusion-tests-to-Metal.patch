@@ -1,7 +1,7 @@
-From 6252cf85f178fd4feacd245398938a91594d2198 Mon Sep 17 00:00:00 2001
+From Mon Sep 17 00:00:00 2001
 From: Koudai Aono <koxudaxi@gmail.com>
 Date: Sat, 5 Dec 2026 04:42:02 +0900
-Subject: [PATCH 33/55] qwen4: gate decode fusion tests to Metal
+Subject: [PATCH 33] qwen4: gate decode fusion tests to Metal
 
 Keep the opt-in predicate assertions and BF16 cases on Apple while preserving existing F16 and Q8 coverage on CUDA. The CUDA production predicate continues to delegate to its existing behavior.
 

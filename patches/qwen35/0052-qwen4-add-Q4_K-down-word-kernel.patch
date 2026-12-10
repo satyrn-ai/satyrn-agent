@@ -1,7 +1,7 @@
-From fbaea2662ab753da7f19264d454b4dd349f0be92 Mon Sep 17 00:00:00 2001
+From Mon Sep 17 00:00:00 2001
 From: Koudai Aono <koxudaxi@gmail.com>
 Date: Sat, 5 Dec 2026 22:27:01 +0900
-Subject: [PATCH 52/55] qwen4: add Q4_K down word kernel
+Subject: [PATCH 52] qwen4: add Q4_K down word kernel
 
 Add an exact stock-shape Q4_K down kernel with word-load decode and fixed geometry, preserving shared-slot behavior and generic-bitwise output. Pin the mid candidate multiply-accumulate with explicit FMA to avoid compiler drift.
 
