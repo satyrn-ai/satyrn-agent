@@ -1,7 +1,7 @@
 From c09544d36b2597bb44164445b1259c44ca130df9 Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Roch=C3=A9=20Compaan?= <roche@upfrontsoftware.co.za>
 Date: Sun, 6 Dec 2026 01:21:35 +0200
-Subject: [PATCH 36/47] test(ds4): restore PTQ activation regression coverage
+Subject: [PATCH 36/48] test(ds4): restore PTQ activation regression coverage
 
 Retain exact Q8 fixtures while adding non-dyadic randomized activations and pinned half-way cases that distinguish fast division, exact division, and reciprocal multiplication in narrow and wide paths. Build the graph oracle from the actual transformed device floats instead of a second host prediction.
 

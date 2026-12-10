@@ -2635,3 +2635,200 @@ RMSNorm `3.430 ms`, and FWHT/Q8 `3.032 ms`.  PTQ1_0 products remain ahead of
 PrismML in both modes.  These rankings guide a separate author-approved stage;
 this FWHT stage does not start another optimization or claim that closing its
 remaining kernel gap would reach the end-to-end targets.
+
+## Float4 weighted RMSNorm stage (2026-12-10)
+
+Status: **STAGE ACCEPTED; BOTH STRICT STANDALONE TARGETS PASS; ISSUE 59 REMAINS
+OPEN.** Exact tokens and built-in MTP behavior hold. Both uninstrumented decode
+medians improve, but neither full decode target is met.
+
+### Implementation and identities
+
+- Outer base commit: `923532e8fb61a7c0086ba85660353b4b5ee4a611`.
+- Native commit: `8cf37412e47e16d94a0acc4c265f398db8373915`
+  (`perf(ds4): add float4 Bonsai RMSNorm`).
+- Exported patch:
+  `patches/qwen35/0048-perf-ds4-add-float4-Bonsai-RMSNorm.patch`.
+- Reference: PrismML `41c86f7d6d0ab27c5d0529958d7ee7aa3091309f`,
+  specifically the weighted float4 arithmetic in `norm.cu` and `common.cuh`.
+- The patch changes only `ds4_bonsai25_cuda.cuh`, `ds4.c`, `ds4_gpu.h`,
+  `Makefile`, `tests/test_bonsai25_cuda.c`, and
+  `tests/test_bonsai25_rms_norm_dispatch.c`.
+
+The public native entry accepts aligned 5120-wide F32 tensors with one through
+eight rows. It returns `1` after a launch, `0` for unsupported input before a
+launch, and `-1` for a launch failure. One 1024-thread block handles each row.
+Two register float4 slots hold every input before any output store. The kernel
+uses the approved float4 expression and 32-warp shuffle reduction.
+
+The CUDA-only dispatch helper changes the attention, FFN, and output norm calls
+in `qwen35_graph_forward_tokens`. Qwen and other models retain the generic
+entry. Unsupported Bonsai inputs also retain that entry. No other RMSNorm call
+site changes.
+
+The patch carries `Reference`, `Upstream`, `Native-change`, `Retire-when`, and
+`Carried-commits` trailers. Its `From` line records the final native hash.
+`Carried-commits: none (authored here)` follows the series convention for an
+authored commit. A repeated forced export was byte-idempotent across the full
+series. The first 47 patches changed only their exporter-managed totals.
+
+### Numerical and native gates
+
+The native tests cover rows 1, 2, 3, 4, and 8, disjoint and exact in-place
+buffers, zero and mixed-magnitude rows, negative values, non-unit weights,
+changed inputs, guard bytes, NaN, and infinity. Expected binary32 values use an
+independent emulation of the approved float4 and reduction order. A separate
+double-precision calculation supplies the scale-aware `1e-5` bound. Refusal
+cases cover invalid ranges, short buffers, unsupported shapes, misalignment,
+and partial overlap without modifying the output canaries.
+
+A separate CUDA-only dispatch test includes the engine translation unit and
+uses linker wrapping, with no production test hook. It proves that supported
+Bonsai input selects only the specialized entry, unsupported Bonsai input falls
+through to the generic entry, Qwen selects only the generic entry, and a
+supported-launch failure returns false without a generic retry. Accepted calls
+also preserve four trailing guard floats in both in-place and out-of-place
+modes.
+
+Four discriminating mutations failed as intended: reordered vector sums, an
+omitted second vector, an early second-store position, and a skipped final warp
+reduction. The separate first-store mutation still passed and is recorded as
+non-discriminating, so it is not counted as a failed mutant. Three dispatch
+mutations also failed at their intended assertions: lost generic fallback,
+Qwen routed to the specialized entry, and an ignored launch failure. The
+restored implementation passed the Bonsai CUDA and host suites. The final tree also
+passed Bonsai built-in MTP CUDA, Qwen host, Qwen graph oracle, and Qwen CUDA
+quant, recurrent, and attention suites. Final memcheck of both updated CUDA
+test executables reported `ERROR SUMMARY: 0 errors`.
+
+Ordinary live calls passed with default graphs and with
+`DS4_CUDA_DECODE_GRAPHS=0` in both MTP modes. Their tokens and counters matched
+exactly. `test-qwen35-graph` is Metal-only in this Makefile and was not run on
+Linux. The Linux graph oracle passed. This stage did not rerun the known Qwen4
+CUDA Q4_K `multi gemv` failure and does not claim that it passes.
+
+### Synthetic public-entry benchmark
+
+The same pointers, inputs, 20 warmups, and 100 measured launches per shape ran
+for both entries. Each mode produced exactly 400 weighted-norm launches.
+
+| Rows | Generic mean | Specialized mean | Speedup |
+| ---: | ---: | ---: | ---: |
+| 1 | 21.033920 us | 5.775800 us | 3.642x |
+| 2 | 21.456970 us | 7.251560 us | 2.959x |
+| 4 | 22.060840 us | 10.087150 us | 2.187x |
+| 8 | 25.324180 us | 16.504830 us | 1.534x |
+
+These synthetic timings are diagnostic. The live launch gate and fresh
+full-corpus benchmarks determine acceptance.
+
+### Live launches and strict standalone targets
+
+The ordinary-decode CUPTI traces used the pinned model and the temporary decode
+marker. The marker was reversed after the captures, and its source file had no
+remaining diff.
+
+| Mode | Pre-stage generic | Specialized | Residual generic | Specialized mean | PrismML standalone mean | Strict target | Result |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| off | 2967 | 2967 | 0 | **2.977274 us** | 3.590100 us | 3.590287 us | **PASS** |
+| on, three drafts | 1115 | 1032 | 83 | **2.918537 us** | 3.213648 us | 3.213649 us | **PASS** |
+
+The off specialized total is `8.833572 ms`. The on specialized total is
+`3.011930 ms`. The 83 residual on launches total `0.855266 ms` at
+`10.304410 us` each on average. They come from the three separate weighted
+norms in `builtin_mtp_forward_rows`: 30 attention, 30 FFN, and 23 output norms.
+Those call sites are outside the approved three-call-site scope. The evidence
+gate allows exactly this documented residue for the on ordinary trace. It
+still rejects any generic launch by default. This report does not claim zero
+generic launches with MTP on.
+
+The strict comparison includes only PrismML's standalone
+`rms_norm_f32<1024, 4, true, true, ...>` kernel. It excludes PrismML's
+`add_rms_norm_f32` kernels. Standalone kernel parity therefore passes in both
+modes, but full model parity does not follow from that result.
+
+### Grouped RMSNorm result
+
+The grouped basis uses the same PrismML traces as the FWHT stage. The PrismML
+RMSNorm group includes standalone and add-fused norms. The final DS4 group
+includes the specialized launches and the 83 residual MTP launches.
+
+| Mode | Previous DS4 group | Final DS4 group | PrismML group | Final DS4 minus PrismML |
+| --- | ---: | ---: | ---: | ---: |
+| off | 31.577252 ms | **8.833572 ms** | 15.090744 ms | **-6.257172 ms** |
+| on, three drafts | 11.333020 ms | **3.867196 ms** | 7.902646 ms | **-4.035450 ms** |
+
+DS4 is ahead of PrismML for the grouped RMSNorm line on this measured basis.
+This does not replace the strict standalone gate or the end-to-end targets.
+
+### Full-corpus parity and fresh benchmarks
+
+Seven complete executions per mode passed: one parity run, one warmup, and five
+measured runs. Every prompt produced the exact 24 reference tokens within the
+existing log-probability bounds. No prompt truncated or used serial decode.
+The five-prompt on counters remained `104/37/141/4/0` as
+`drafts_offered/verify_calls/verify_rows/max_rows/serial_calls`.
+
+Per-prompt on counters also remained exact: ordinary `23/8/31/4/0`, xhigh
+`20/7/27/4/0`, medium `23/9/32/4/0`, native-tool `18/6/24/4/0`, and multi-turn
+`20/7/27/4/0`. The off counters were zero throughout. The two graph-disabled
+ordinary runs matched the same tokens and counters.
+
+Benchmark rates use total generated tokens over total decode time per
+execution. Pass 0 is excluded from every median and range.
+
+| MTP | Previous decode median | Final decode median (range) | Delta | PrismML target | Remaining gap |
+| --- | ---: | ---: | ---: | ---: | --- |
+| off | 75.945 | **81.878** (79.156-82.542) | +5.933 (+7.8%) | 100.39 | 18.512 tok/s (18.4%) |
+| on, three drafts | 138.809 | **147.565** (144.196-148.093) | +8.756 (+6.3%) | 176.71 | 29.145 tok/s (16.5%) |
+
+| MTP | Final prefill median (range) |
+| --- | ---: |
+| off | **854.919** (835.639-871.699) tok/s |
+| on, three drafts | **719.905** (707.923-725.962) tok/s |
+
+Raw measured decode rates are off `82.423, 79.381, 82.542, 81.878, 79.156`
+and on `148.057, 144.196, 148.093, 146.449, 147.565` tok/s. Warmups reported
+`82.113` and `147.692` tok/s. No successful run was discarded, and no traced
+execution contributed to these rates.
+
+| MTP | Prompt | Decode median | Inclusive range |
+| --- | --- | ---: | ---: |
+| off | ordinary | 81.716 | 77.369-82.902 |
+| off | xhigh | 82.136 | 79.655-82.220 |
+| off | medium | 82.136 | 78.150-83.045 |
+| off | native-tool | 81.549 | 80.241-82.361 |
+| off | multi-turn | 81.855 | 79.497-82.787 |
+| on | ordinary | 141.426 | 140.187-141.677 |
+| on | xhigh | 159.787 | 159.046-160.107 |
+| on | medium | 134.078 | 129.450-134.454 |
+| on | native-tool | 149.719 | 148.057-150.754 |
+| on | multi-turn | 157.480 | 138.889-159.257 |
+
+All rates in this table are tok/s. The complete JSONL and log pairs,
+`benchmark-summary.txt`, `benchmark-per-prompt.txt`, and `parity-summary.txt`
+are under the stage evidence directory.
+
+### Export and outer gates
+
+Canonical `ds4-check --model qwen35` passed. Pristine CPU and `sm_86` CUDA
+reconstructions built successfully through the uv-provided `ds4py`. The outer
+static gate passed all hooks. The portable shell suite passed 50/50. The
+model-free suite passed 493 tests with 100% statement and branch coverage.
+
+### Remaining gaps and stop decision
+
+Retain this stage. Both strict standalone targets pass, exact correctness and
+MTP behavior hold, and both fresh decode medians improve. Issue 59 remains open
+because the `100.39` and `176.71` tok/s full decode targets remain unmet.
+
+With RMSNorm now ahead on the grouped basis, the remaining off deficits include
+GDN/convolution `8.585 ms`, FWHT/Q8 `8.398 ms`, and attention/position
+`6.840 ms`. The on deficits include attention/position `11.041 ms`,
+GDN/convolution `7.750 ms`, FWHT/Q8 `3.032 ms`, and Q4_0 `2.348 ms`. These
+values reuse the other groups from the final FWHT traces and replace only the
+RMSNorm group with fresh evidence. PTQ1_0 products remain ahead in both modes.
+
+The 83 generic built-in-MTP launches are also a bounded follow-up candidate.
+They need a separate design because this stage explicitly excludes other call
+sites. No further optimization or PR action starts here.
