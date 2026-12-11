@@ -2832,3 +2832,131 @@ RMSNorm group with fresh evidence. PTQ1_0 products remain ahead in both modes.
 The 83 generic built-in-MTP launches are also a bounded follow-up candidate.
 They need a separate design because this stage explicitly excludes other call
 sites. No further optimization or PR action starts here.
+
+## Split-key grouped attention (2026-12-11)
+
+Status: **STAGE MEASURED; STRICT ATTENTION GATES PASS; ISSUE 59 REMAINS IN
+PROGRESS.** The split-key tile improves both fresh decode medians, but the
+`100.39` and `176.71` tok/s full-model targets remain unmet.
+
+### Implementation and export
+
+- Native commit: `d11f7669010b7ffefe421455d38547329795fc7e`.
+- Exported patch:
+  `patches/qwen35/0049-perf-ds4-split-Bonsai-short-row-tensor-attention.patch`.
+- `attention_group` accepts contiguous key splits and writes the existing
+  `(max, denominator, accumulator)` partial layout. One through eight dense
+  Qwen3.5 rows use at most eight splits and the existing `attn_merge` gate.
+  Generic Qwen dispatch remains unchanged.
+- Qwen3.5 partial scratch now covers eight rows. Only CUDA trunk short
+  attention and built-in NextN attention use the new public entry; Metal keeps
+  its old generic calls. A separate flag preserves split scalar fallback only
+  for trunk rows 1-2, with unsplit fallback for trunk rows 3-8 and NextN.
+  Quality mode, sparse handling, and prefill FA behavior remain.
+- The public entry refuses dense key counts above `INT32_MAX`, proving its
+  32-bit split endpoints and tile offsets cannot wrap. Apple preprocessing
+  leaves only the shared header declaration and no short-entry call. This is a
+  source-level audit, not a macOS link or `test-qwen35-graph` run.
+- The forced second export was byte-idempotent across all 49 patches.
+  Canonical patch reconstruction passed, and pristine CPU and `sm_86` CUDA
+  trees built through the locked uv-provided `ds4py`.
+
+### Numerical and memory gates
+
+Twenty public-entry cases compare against an independent double oracle at
+one through eight rows and depths through 2600. The worst absolute error was
+`1.14e-6`, within the `5e-5` limit. Empty splits, NaN-poisoned unused cache,
+partial canaries, null/undersized and wrapping-position refusal without a
+launch passed. Forced fallbacks are byte-equal to the exact baseline generic
+calls for both trunk and NextN policies at every row count.
+
+The native head passed Bonsai host/CUDA, model-backed built-in MTP CUDA, Qwen
+host, Qwen graph oracle, and Qwen CUDA quant/recurrent/attention suites.
+`test-qwen35-graph` is Metal-only in this Makefile and was not applicable on
+Linux. Compute-sanitizer memcheck reported zero errors for both the changed
+short-row tests and the complete built-in MTP CUDA test.
+
+The full Qwen4 CUDA binary still stops at the previously reproduced unrelated
+`multi gemv out0 type 12 rows 64 T=2` mismatch: got `0.027601`, reference
+`0.023279`. Baseline test source with scalar attention reproduces the same
+values. This stage does not claim that full binary passes.
+
+### Strict standalone and live launch gates
+
+The evidence benchmark covers one and four rows at exactly 64, 65, 96, and
+127 keys, with one warm-up and eight measured repetitions. Each logical call
+includes its grouped launch and merge. The parser self-test rejects missing
+and unmatched merges.
+
+| Rows | Calls | Failed unsplit mean | Split grouped + merge mean | PrismML limit | Result |
+| ---: | ---: | ---: | ---: | ---: | --- |
+| 1 | 32 | 13.468 us | **10.802063 us** | 11.085 us | **PASS** |
+| 4 | 32 | 13.438 us | **12.626063 us** | 12.638 us | **PASS** |
+
+These are fresh post-review results from the bounded 32-bit device loop. An
+intermediate 64-bit-loop run failed at `11.955063/13.343000 us`; it added
+device arithmetic and included three large outliers. The final implementation
+rejects unsupported ranges on the host instead and retains the original
+32-bit loop. The failed trace remains in the evidence and no limit changed.
+
+Fresh ordinary CUPTI traces also passed. MTP off had 368 one-row calls at
+`8.984571 us`. Three-draft mode had 38 one-row, 2 two-row, 4 three-row, and
+112 four-row calls; the four-row mean was `10.757143 us`. Every grouped launch
+had grid `z=8` and exactly one following merge. A forced-scalar live run used
+only the old scalar kernel and passed parity. The generic grouped numerical
+suite passed; a separate short generic CUPTI capture missed its marker window
+and is not used as evidence.
+
+Raw evidence is under
+`.superpowers/sdd/2026-12-10-bonsai-25-split-attention/`, including
+`review32-short-attention-gate.log`, `live-split-{off,on}-summary.json`,
+`final-live-{off,on}.log`, and the parser self-test and baseline RED logs.
+
+### Full-corpus parity and fresh benchmarks
+
+Twelve complete uninstrumented executions passed: one warm-up and five
+measured runs per mode. Every prompt produced the exact 24 reference tokens
+with no truncation. Worst selected-log-probability deltas stayed `0.079053`
+absolute and `0.057912` relative, within the unchanged `0.120000/0.066000`
+bounds. No traced execution contributed to the rates.
+
+The on counters were stable in every run at `102/37/139/4/0` for drafts
+offered, verify calls, verify rows, max rows, and serial calls. Per-prompt
+counters were ordinary `21/8/29/4/0`, xhigh `20/7/27/4/0`, medium
+`23/9/32/4/0`, native-tool `18/6/24/4/0`, and multi-turn `20/7/27/4/0`.
+Off counters were zero. The small acceptance-change from the prior stage did
+not alter final tokens or violate the log-probability contract. After the
+review fixes, one additional complete run per mode also passed with identical
+worst deltas, exact untruncated tokens, and on counters `102/37/139/4/0`.
+
+Rates use total generated tokens over total decode time. Pass 0 is excluded
+from medians and ranges.
+
+| MTP | Previous median | Split-key median (range) | Improvement | Full target | Remaining gap |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| off | 81.878 | **83.641** (77.595-84.264) | +1.763 (+2.2%) | 100.39 | 16.749 tok/s |
+| on, three drafts | 147.565 | **159.681** (158.940-160.449) | +12.116 (+8.2%) | 176.71 | 17.029 tok/s |
+
+Measured decode rates were off `84.151, 83.641, 78.714, 77.595, 84.264` and
+on `160.449, 158.940, 159.681, 159.405, 160.128` tok/s. Warmups reported
+`82.833` and `160.321` tok/s. Prefill medians were `841.812` off and
+`703.635` on tok/s. Per-prompt medians and ranges are in
+`benchmark-per-prompt.txt`; aggregate rates and parity are in
+`benchmark-summary.txt` and `parity-summary.txt`.
+
+### Outer gates and decision
+
+The complete static gate passed, the portable shell suite passed 50/50, and
+the model-free suite passed 493 tests with 100% statement and branch coverage.
+
+The first fresh whole-change reviewer required Metal dispatch, fallback,
+overflow, and metadata fixes. The amended second review found no Critical,
+Important, or Minor issues and approved proceeding. It preserved two residual
+limits: no macOS link/runtime test was available on this Linux host, and the
+four-row standalone mean has about `0.012 us` headroom, so this result must
+not be generalized to other GPUs or future runs without fresh measurement.
+
+Retain this bounded optimization: its strict kernel gates, correctness,
+sanitizers, reconstruction, and live improvement checks pass. Issue 59 stays
+open because neither full decode target is met. No further optimization or PR
+action follows from this stage without a separate decision.

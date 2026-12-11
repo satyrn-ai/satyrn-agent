@@ -1,7 +1,7 @@
 From 926ef5b028f17e0e8dcd43832f1513cd85fdd572 Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Roch=C3=A9=20Compaan?= <roche@upfrontsoftware.co.za>
 Date: Sun, 6 Dec 2026 00:16:03 +0200
-Subject: [PATCH 31/48] perf(ds4): add planar PTQ1 decode kernels
+Subject: [PATCH 31/49] perf(ds4): add planar PTQ1 decode kernels
 
 Upstream: not offered, fork only
 Retire-when: Bonsai PTQ1_0 MMVQ/MMQ support is upstream

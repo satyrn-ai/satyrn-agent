@@ -1,7 +1,7 @@
 From f3dfcf3cbcf857fb524bfda5607668b96dd10f7d Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Roch=C3=A9=20Compaan?= <roche@upfrontsoftware.co.za>
 Date: Fri, 4 Dec 2026 13:37:52 +0200
-Subject: [PATCH 26/48] fix(ds4): budget CUDA model residency against the
+Subject: [PATCH 26/49] fix(ds4): budget CUDA model residency against the
  context plan
 
 cuda_model_make_resident copies the whole model into device memory once and

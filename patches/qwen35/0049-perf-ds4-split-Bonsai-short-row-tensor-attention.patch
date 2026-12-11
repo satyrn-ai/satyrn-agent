@@ -1,0 +1,439 @@
+From d11f7669010b7ffefe421455d38547329795fc7e Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Roch=C3=A9=20Compaan?= <roche@upfrontsoftware.co.za>
+Date: Fri, 11 Dec 2026 10:30:55 +0200
+Subject: [PATCH 49/49] perf(ds4): split Bonsai short-row tensor attention
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Split the existing grouped tensor-core attention over up to eight contiguous key ranges and reuse the existing merge for dense Qwen3.5 trunk and built-in NextN rows. Preserve generic dispatch, Metal calls, and each production caller’s scalar fallback policy. Refuse ranges whose 32-bit split endpoints could wrap.
+
+Reference: PrismML-Eng/llama.cpp 41c86f7d6d0ab27c5d0529958d7ee7aa3091309f (prism-b12220-41c86f7), flash-attention split/fixup launch shape and arithmetic
+Upstream: not offered, fork only
+Native-change: ds4_qwen4_cuda.cuh,ds4_qwen35_cuda.cuh,ds4.c,ds4_gpu.h,tests/test_qwen4_kernels.c
+Retire-when: upstream dense Qwen3.5 short-row attention provides equivalent or better split grouped execution and merging
+Carried-commits: none (authored here)
+---
+ ds4.c                      |  14 +++-
+ ds4_gpu.h                  |  10 +++
+ ds4_qwen35_cuda.cuh        |  12 +++
+ ds4_qwen4_cuda.cuh         |  56 +++++++++----
+ tests/test_qwen4_kernels.c | 164 ++++++++++++++++++++++++++++++++++++-
+ 5 files changed, 238 insertions(+), 18 deletions(-)
+
+diff --git a/ds4.c b/ds4.c
+index 920cb745..0073edb6 100644
+--- a/ds4.c
++++ b/ds4.c
+@@ -60680,7 +60680,7 @@ static bool qwen35_graph_alloc(ds4_qwen4_gpu_graph *g, uint32_t ctx_cap, uint32_
+     QWEN35_ALLOC(q, T * q_dim);
+     QWEN35_ALLOC(gate, T * q_dim);
+     QWEN35_ALLOC(attn_o, T * q_dim);
+-    QWEN35_ALLOC(attn_part, ds4_gpu_qwen4_attn_part_floats(3u, DS4_N_HEAD, DS4_N_HEAD_DIM));
++    QWEN35_ALLOC(attn_part, ds4_gpu_qwen4_attn_part_floats(8u, DS4_N_HEAD, DS4_N_HEAD_DIM));
+     QWEN35_ALLOC(ffn_gate, T * F);
+     QWEN35_ALLOC(ffn_up, T * F);
+     QWEN35_ALLOC(ffn_mid, T * F);
+@@ -61847,9 +61847,15 @@ static bool qwen35_graph_attention(ds4_qwen4_gpu_graph *g, const ds4_model *m, c
+     const bool attn = (T > 8u
+         ? ds4_gpu_qwen35_attn_fa_tensor(g->attn_o, g->q, g->gate, g->layer_k_cache[il], g->layer_v_cache[il],
+                                         T, DS4_N_HEAD, DS4_N_HEAD_KV, DS4_N_HEAD_DIM, pos0, scale)
++#if defined(DS4_HAS_QWEN4_METAL)
+         : ds4_gpu_qwen4_attn_decode_tensor(g->attn_o, g->q, g->gate, g->layer_k_cache[il], g->layer_v_cache[il],
+                                            NULL, NULL, T <= 2u ? g->attn_part : NULL, T,
+                                            DS4_N_HEAD, DS4_N_HEAD_KV, DS4_N_HEAD_DIM, pos0, false, 0u, scale)) != 0;
++#else
++        : ds4_gpu_qwen35_attn_short_tensor(g->attn_o, g->q, g->gate, g->layer_k_cache[il], g->layer_v_cache[il],
++                                           g->attn_part, T <= 2u, T,
++                                           DS4_N_HEAD, DS4_N_HEAD_KV, DS4_N_HEAD_DIM, pos0, scale)) != 0;
++#endif
+     return attn && qwen4_graph_gemv(g, g->blk, m, l->attn_output, g->attn_o, T);
+ }
+ 
+@@ -62174,9 +62180,15 @@ static bool builtin_mtp_forward_rows(ds4_qwen4_gpu_graph *g, const ds4_model *m,
+                                              T, H, Hkv, D, DS4_N_ROT, pos0, g->ctx_cap,
+                                              layer_rope_freq_base(DS4_N_LAYER - 1u),
+                                              DS4_RMS_EPS) != 0 &&
++#if defined(DS4_HAS_QWEN4_METAL)
+              ds4_gpu_qwen4_attn_decode_tensor(mtp->attn, mtp->q, mtp->gate, mtp->k_cache, mtp->v_cache,
+                                               NULL, NULL, NULL, T, H, Hkv, D, pos0, false, 0u,
+                                               1.0f / sqrtf((float)D)) != 0 &&
++#else
++             ds4_gpu_qwen35_attn_short_tensor(mtp->attn, mtp->q, mtp->gate, mtp->k_cache, mtp->v_cache,
++                                              g->attn_part, false, T, H, Hkv, D, pos0,
++                                              1.0f / sqrtf((float)D)) != 0 &&
++#endif
+              qwen4_graph_gemv(g, mtp->blk, m, l->attn_output, mtp->attn, T) &&
+              ds4_gpu_add_tensor(mtp->proj, mtp->proj, mtp->blk, T * E) != 0;
+     }
+diff --git a/ds4_gpu.h b/ds4_gpu.h
+index bbe6877a..406c6e44 100644
+--- a/ds4_gpu.h
++++ b/ds4_gpu.h
+@@ -3649,6 +3649,16 @@ int ds4_gpu_qwen35_attn_verify_shared_tensor(
+ /* The keys per split of a row with n_keys keys under the shared-tile verify
+  * attention: a multiple of 16, at least 32, for at most 8 splits. */
+ uint32_t ds4_gpu_qwen35_attn_verify_split_keys(uint32_t n_keys);
++/* Dense qwen35 short-row causal attention over the f16 caches.  part is
++ * required scratch of ds4_gpu_qwen4_attn_part_floats() floats; the grouped
++ * CUDA tile uses at most eight key splits and the existing merge.  The separate
++ * fallback flag preserves each caller's old scalar split policy.  Key counts
++ * above INT32_MAX are refused so 32-bit split endpoints cannot wrap. */
++int ds4_gpu_qwen35_attn_short_tensor(
++        ds4_gpu_tensor *out, const ds4_gpu_tensor *q, const ds4_gpu_tensor *gate,
++        const ds4_gpu_tensor *k_cache, const ds4_gpu_tensor *v_cache, ds4_gpu_tensor *part,
++        bool split_scalar_fallback, uint32_t n_tokens, uint32_t n_head,
++        uint32_t n_head_kv, uint32_t head_dim, uint32_t pos0, float scale);
+ /* Dense qwen35 prefill attention with llama.cpp's flash-attention tiling
+  * (kernel_flash_attn_ext: 8 queries of one head per threadgroup, 64 keys per
+  * step): causal over the f16 caches' rows 0..pos0+n_tokens-1, out =
+diff --git a/ds4_qwen35_cuda.cuh b/ds4_qwen35_cuda.cuh
+index f895caec..39431ff6 100644
+--- a/ds4_qwen35_cuda.cuh
++++ b/ds4_qwen35_cuda.cuh
+@@ -131,6 +131,18 @@ extern "C" int ds4_gpu_qwen35_attn_prep_tensor(
+     return launched();
+ }
+ 
++extern "C" int ds4_gpu_qwen35_attn_short_tensor(
++        ds4_gpu_tensor *out, const ds4_gpu_tensor *q, const ds4_gpu_tensor *gate,
++        const ds4_gpu_tensor *kc, const ds4_gpu_tensor *vc, ds4_gpu_tensor *partial,
++        bool split_scalar_fallback, uint32_t T, uint32_t H, uint32_t Hkv, uint32_t D,
++        uint32_t pos0, float scale) {
++    /* Keep every dense split endpoint and tile offset representable in u32. */
++    if (!partial || !T || T > 8 || (uint64_t)pos0 + T > 0x7fffffffULL) return 0;
++    return qwen4_attn_decode_dispatch(out, q, gate, kc, vc, NULL, NULL, partial,
++                                      split_scalar_fallback ? partial : NULL,
++                                      T, H, Hkv, D, pos0, false, 0u, scale, true);
++}
++
+ extern "C" int ds4_gpu_qwen35_attn_fa_tensor(
+         ds4_gpu_tensor *out, const ds4_gpu_tensor *q, const ds4_gpu_tensor *gate,
+         const ds4_gpu_tensor *kc, const ds4_gpu_tensor *vc,
+diff --git a/ds4_qwen4_cuda.cuh b/ds4_qwen4_cuda.cuh
+index a65ce412..1af43efd 100644
+--- a/ds4_qwen4_cuda.cuh
++++ b/ds4_qwen4_cuda.cuh
+@@ -233,14 +233,16 @@ __global__ void attn_merge(float *out, const float *partial, const float *gate,
+  * accumulators in registers and use tensor cores for both products. Scaled
+  * residual components retain the fine part of the FP32 queries/probabilities;
+  * K and V are already half, so neither requires further rounding. */
+-__global__ void attention_group(float *out, const float *q, const float *gate,
++__global__ void attention_group(float *out, float *partial, const float *q, const float *gate,
+         const __half *kc, const __half *vc, const int *sel, const unsigned *counts,
+-        unsigned H, unsigned Hkv, unsigned pos0, unsigned stride, bool sparse, float scale) {
++        unsigned H, unsigned Hkv, unsigned pos0, unsigned stride, bool sparse,
++        unsigned splits, unsigned per, float scale) {
+ #if __CUDA_ARCH__ >= 800
+     const unsigned D = 256, tid = threadIdx.x, lane = tid&31, warp = tid/32;
+-    const unsigned t = blockIdx.y, kh = blockIdx.x, group = H/Hkv;
++    const unsigned t = blockIdx.y, kh = blockIdx.x, key_split = blockIdx.z, group = H/Hkv;
+     const unsigned qr = tid/16, col = tid%16, h = kh*group+qr;
+-    const unsigned n = sparse ? counts[t] : pos0+t+1;
++    const unsigned row_n = sparse ? counts[t] : pos0+t+1;
++    const unsigned n = min(row_n, (key_split+1)*per);
+     __shared__ __align__(32) __half qh[16][264], ql[16][264], kv[32][264];
+     union Scores { float part[2][16][32]; __half prob[2][16][40]; };
+     __shared__ __align__(32) Scores scores;
+@@ -260,7 +262,7 @@ __global__ void attention_group(float *out, const float *q, const float *gate,
+     }
+     float result[4][4] = {};
+     __syncthreads();
+-    for (unsigned j0 = 0; j0 < n; j0 += 32) {
++    for (unsigned j0 = key_split*per; j0 < n; j0 += 32) {
+         if (tid < 32) {
+             const unsigned j = j0+tid;
+             const unsigned p = j < n ? (sparse ? (unsigned)sel[(uint64_t)t*stride+j] : j) : UINT_MAX;
+@@ -347,9 +349,13 @@ __global__ void attention_group(float *out, const float *q, const float *gate,
+         #pragma unroll
+         for (unsigned i = 0; i < 4; i++) {
+             const unsigned r = tt_mma_c_i(lane,i), d = warp*32+tile*8+tt_mma_c_j(lane,i);
+-            if (r < group) {
++            if (r < group && splits == 1) {
+                 const uint64_t dst = ((uint64_t)t*H+kh*group+r)*D+d;
+                 out[dst] = (denom[r] > 0 ? result[tile][i]/denom[r] : 0)*sigmoid(gate[dst]);
++            } else if (r < group) {
++                float *dst = partial + (((uint64_t)t*H+kh*group+r)*splits+key_split)*(D+2);
++                if (!d) { dst[0] = max_score[r]; dst[1] = denom[r]; }
++                dst[2+d] = result[tile][i];
+             }
+         }
+     }
+@@ -2434,30 +2440,40 @@ extern "C" int ds4_gpu_qwen4_vision_encode(float *out, const float *patches, con
+     return ok;
+ }
+ 
+-extern "C" int ds4_gpu_qwen4_attn_decode_tensor(ds4_gpu_tensor *out, const ds4_gpu_tensor *q,
++static int qwen4_attn_decode_dispatch(ds4_gpu_tensor *out, const ds4_gpu_tensor *q,
+         const ds4_gpu_tensor *gate, const ds4_gpu_tensor *kc, const ds4_gpu_tensor *vc,
+         const ds4_gpu_tensor *sel, const ds4_gpu_tensor *count, ds4_gpu_tensor *partial,
+-        uint32_t T, uint32_t H, uint32_t Hkv, uint32_t D, uint32_t pos0, bool sparse, uint32_t stride, float scale) {
++        ds4_gpu_tensor *scalar_partial, uint32_t T, uint32_t H, uint32_t Hkv, uint32_t D, uint32_t pos0, bool sparse,
++        uint32_t stride, float scale, bool allow_qwen35_short) {
+     using namespace qwen4_cuda;
+     const uint64_t n = (uint64_t)T * H * D * 4, cb = ((uint64_t)pos0 + T) * Hkv * D * 2;
+     if (!T || !H || !Hkv || H % Hkv || (D != 32 && D != 128 && D != 256) ||
+         !tensor(out, n) || !tensor(q, n) || !tensor(gate, n) || !tensor(kc, cb) || !tensor(vc, cb) ||
+         (sparse && (!stride || !tensor(sel, (uint64_t)T * stride * 4) || !tensor(count, (uint64_t)T * 4)))) return 0;
+     const unsigned keys = sparse ? stride : pos0 + T;
+-    if (!partial && T >= 32 && D == 256 && H/Hkv <= 16 &&
++    const bool short_tile = allow_qwen35_short && !sparse && T <= 8 && H == 24 && Hkv == 4 && D == 256;
++    if (D == 256 && H/Hkv <= 16 &&
+         !((uintptr_t)kc->ptr&15) && !((uintptr_t)vc->ptr&15) &&
+-        ds4_cuda_attn_tokentile_arch_ok() && !g_quality_mode && !getenv("DS4_QWEN4_NO_ATTN_MM")) {
+-        attention_group<<<dim3(Hkv,T),256,0,cuda_decode_stream()>>>((float *)out->ptr,
++        ds4_cuda_attn_tokentile_arch_ok() && !g_quality_mode && !getenv("DS4_QWEN4_NO_ATTN_MM") &&
++        ((!partial && T >= 32) || (short_tile && partial))) {
++        const unsigned splits = short_tile ? std::min(8u, keys) : 1;
++        const unsigned per = (unsigned)(((uint64_t)keys + splits - 1) / splits);
++        if (short_tile && !tensor(partial, (uint64_t)T * H * splits * (D + 2) * 4)) return 0;
++        attention_group<<<dim3(Hkv,T,splits),256,0,cuda_decode_stream()>>>((float *)out->ptr,
++            splits > 1 ? (float *)partial->ptr : NULL,
+             (const float *)q->ptr,(const float *)gate->ptr,(const __half *)kc->ptr,(const __half *)vc->ptr,
+             sparse ? (const int *)sel->ptr : NULL,sparse ? (const unsigned *)count->ptr : NULL,
+-            H,Hkv,pos0,stride,sparse,scale);
++            H,Hkv,pos0,stride,sparse,splits,per,scale);
++        if (!launched()) return 0;
++        if (splits > 1) attn_merge<<<dim3(H, T), D, 0, cuda_decode_stream()>>>((float *)out->ptr,
++            (const float *)partial->ptr, (const float *)gate->ptr, H, D, splits);
+         return launched();
+     }
+-    const unsigned splits = partial ? std::min(64u, (keys + 31) / 32) : 1;
+-    if (partial && !tensor(partial, (uint64_t)T * H * splits * (D + 2) * 4)) return 0;
++    const unsigned splits = scalar_partial ? std::min(64u, (keys + 31) / 32) : 1;
++    if (scalar_partial && !tensor(scalar_partial, (uint64_t)T * H * splits * (D + 2) * 4)) return 0;
+     const dim3 grid((H + 3) / 4, T, splits);
+ #define QWEN_ATTN(DIM) attention<DIM><<<grid, 128, 0, cuda_decode_stream()>>>((float *)out->ptr, \
+-        partial ? (float *)partial->ptr : NULL, (const float *)q->ptr, (const float *)gate->ptr, \
++        scalar_partial ? (float *)scalar_partial->ptr : NULL, (const float *)q->ptr, (const float *)gate->ptr, \
+         (const __half *)kc->ptr, (const __half *)vc->ptr, sparse ? (const int *)sel->ptr : NULL, \
+         sparse ? (const unsigned *)count->ptr : NULL, H, Hkv, pos0, stride, sparse, splits, (keys + splits - 1) / splits, scale)
+     if (D == 32) { QWEN_ATTN(32); }
+@@ -2466,6 +2482,14 @@ extern "C" int ds4_gpu_qwen4_attn_decode_tensor(ds4_gpu_tensor *out, const ds4_g
+ #undef QWEN_ATTN
+     if (!launched()) return 0;
+     if (splits > 1) attn_merge<<<dim3(H, T), D, 0, cuda_decode_stream()>>>((float *)out->ptr,
+-        (const float *)partial->ptr, (const float *)gate->ptr, H, D, splits);
++        (const float *)scalar_partial->ptr, (const float *)gate->ptr, H, D, splits);
+     return launched();
+ }
++
++extern "C" int ds4_gpu_qwen4_attn_decode_tensor(ds4_gpu_tensor *out, const ds4_gpu_tensor *q,
++        const ds4_gpu_tensor *gate, const ds4_gpu_tensor *kc, const ds4_gpu_tensor *vc,
++        const ds4_gpu_tensor *sel, const ds4_gpu_tensor *count, ds4_gpu_tensor *partial,
++        uint32_t T, uint32_t H, uint32_t Hkv, uint32_t D, uint32_t pos0, bool sparse, uint32_t stride, float scale) {
++    return qwen4_attn_decode_dispatch(out, q, gate, kc, vc, sel, count, partial, partial,
++                                      T, H, Hkv, D, pos0, sparse, stride, scale, false);
++}
+diff --git a/tests/test_qwen4_kernels.c b/tests/test_qwen4_kernels.c
+index 2257c7a2..9dcbe2fe 100644
+--- a/tests/test_qwen4_kernels.c
++++ b/tests/test_qwen4_kernels.c
+@@ -5032,8 +5032,16 @@ static void test_q4_K_mma_word(arena_t *a) {
+     g_rng = rng;
+ }
+ 
++#endif
++
+ /* causal gated attention of query row t, head h in double; q_half rounds the
+  * query to half (round to nearest even) as both GPU kernels stage it */
++#ifdef __APPLE__
++typedef __fp16 qwen35_attn_query_half;
++#else
++typedef _Float16 qwen35_attn_query_half;
++#endif
++
+ static void qwen35_attn_ref_row(const float *q, const float *gate, const _Float16 *kc, const _Float16 *vc,
+                                 uint32_t H, uint32_t Hkv, uint32_t pos0, uint32_t t, uint32_t h, bool q_half,
+                                 double scale, double *scores, double *out) {
+@@ -5041,7 +5049,8 @@ static void qwen35_attn_ref_row(const float *q, const float *gate, const _Float1
+     const uint32_t kh = h / (H / Hkv), n = pos0 + t + 1;
+     const uint64_t row = ((uint64_t)t * H + h) * D;
+     double qd[D], acc[D] = {0}, peak = -1e300, denom = 0.0;
+-    for (uint32_t d = 0; d < D; d++) qd[d] = q_half ? (double)(float)(__fp16)q[row + d] : (double)q[row + d];
++    for (uint32_t d = 0; d < D; d++)
++        qd[d] = q_half ? (double)(float)(qwen35_attn_query_half)q[row + d] : (double)q[row + d];
+     for (uint32_t j = 0; j < n; j++) {
+         const _Float16 *k = kc + ((uint64_t)j * Hkv + kh) * D;
+         double dot = 0.0;
+@@ -5065,6 +5074,7 @@ static bool f32_finite(float f) {
+     return (u & 0x7f800000u) != 0x7f800000u;
+ }
+ 
++#ifdef __APPLE__
+ static double seconds_since(const struct timespec *t0) {
+     struct timespec t1;
+     clock_gettime(CLOCK_MONOTONIC, &t1);
+@@ -5162,6 +5172,152 @@ static void test_qwen35_attn_fa_case(uint32_t T, uint32_t pos0) {
+     ds4_gpu_tensor_free(go_fa); ds4_gpu_tensor_free(go_mm);
+ }
+ 
++#endif
++
++#ifndef __APPLE__
++static void qwen35_attn_short_canary(const ds4_gpu_tensor *part, uint64_t total, uint64_t used) {
++    const float canary = 123456.0f;
++    require_ok(used <= total, "qwen35 attn short canary range");
++    if (used == total) return;
++    float *tail = malloc((total - used) * sizeof(float));
++    require_ok(tail && ds4_gpu_tensor_read(part, used * sizeof(float), tail,
++                                          (total - used) * sizeof(float)), "qwen35 attn short canary read");
++    for (uint64_t i = 0; i < total - used; i++) {
++        if (memcmp(&tail[i], &canary, sizeof(float)) != 0) {
++            fprintf(stderr, "qwen35 attn short: partial write past active region at float %llu\n",
++                    (unsigned long long)(used + i));
++            exit(1);
++        }
++    }
++    free(tail);
++}
++
++/* Short dense attention against the independent double oracle.  Byte-exact
++ * comparisons preserve both trunk and NextN diagnostic fallback policies. */
++static void test_qwen35_attn_short_case(uint32_t T, uint32_t pos0) {
++    const uint32_t H = 24, Hkv = 4, D = 256, n_kv = pos0 + T, cap = n_kv + 37;
++    const float scale = 0.0625f;
++    const uint64_t qn = (uint64_t)T * H * D, kvn = (uint64_t)cap * Hkv * D;
++    const uint64_t part_floats = ds4_gpu_qwen4_attn_part_floats(T, H, D);
++    const uint32_t splits = n_kv < 8 ? n_kv : 8;
++    const uint64_t active_floats = (uint64_t)T * H * splits * (D + 2);
++    float *q = rand_vec(qn, 4.0f), *gate = rand_vec(qn, 2.0f);
++    _Float16 *kc = malloc(kvn * 2), *vc = malloc(kvn * 2);
++    require_ok(kc && vc, "qwen35 attn short cache allocation");
++    const uint16_t nan_bits = 0x7e00u;
++    for (uint64_t i = 0; i < kvn; i++) {
++        if (i >= (uint64_t)n_kv * Hkv * D) {
++            memcpy(&kc[i], &nan_bits, 2);
++            memcpy(&vc[i], &nan_bits, 2);
++        } else {
++            kc[i] = (_Float16)(2.0f * frand());
++            vc[i] = (_Float16)frand();
++        }
++    }
++    ds4_gpu_tensor *gq = upload(q, qn), *gg = upload(gate, qn);
++    ds4_gpu_tensor *gk = ds4_gpu_tensor_alloc(kvn * 2), *gv = ds4_gpu_tensor_alloc(kvn * 2);
++    ds4_gpu_tensor *got = upload(NULL, qn), *scalar = upload(NULL, qn), *scalar_nextn = upload(NULL, qn);
++    ds4_gpu_tensor *part = upload(NULL, part_floats), *scalar_part = upload(NULL, part_floats);
++    require_ok(gk && gv && got && scalar && scalar_nextn && part && scalar_part &&
++               ds4_gpu_tensor_write(gk, 0, kc, kvn * 2) && ds4_gpu_tensor_write(gv, 0, vc, kvn * 2) &&
++               ds4_gpu_tensor_fill_f32(part, 123456.0f, part_floats), "qwen35 attn short setup");
++    require_ok(ds4_gpu_qwen35_attn_short_tensor(got, gq, gg, gk, gv, part, T <= 2,
++                                                T, H, Hkv, D, pos0, scale),
++               "qwen35 attn short");
++    require_ok(ds4_gpu_qwen4_attn_decode_tensor(scalar, gq, gg, gk, gv, NULL, NULL,
++                                                T <= 2 ? scalar_part : NULL,
++                                                T, H, Hkv, D, pos0, false, 0, scale),
++               "qwen35 attn short scalar reference");
++    require_ok(ds4_gpu_qwen4_attn_decode_tensor(scalar_nextn, gq, gg, gk, gv, NULL, NULL, NULL,
++                                                T, H, Hkv, D, pos0, false, 0, scale),
++               "qwen35 attn short NextN scalar reference");
++    float *actual = download(got, qn), *expected_scalar = download(scalar, qn);
++    float *expected_nextn = download(scalar_nextn, qn);
++    double *scores = malloc((size_t)n_kv * sizeof(double)), ref[256];
++    double worst = 0.0;
++    uint32_t worst_t = 0, worst_h = 0;
++    for (uint32_t t = 0; t < T; t++) {
++        for (uint32_t h = 0; h < H; h++) {
++            qwen35_attn_ref_row(q, gate, kc, vc, H, Hkv, pos0, t, h, false, scale, scores, ref);
++            for (uint32_t d = 0; d < D; d++) {
++                const uint64_t i = ((uint64_t)t * H + h) * D + d;
++                require_ok(f32_finite(actual[i]) && f32_finite(expected_scalar[i]) &&
++                           f32_finite(expected_nextn[i]), "qwen35 attn short finite output");
++                const double error = fabs((double)actual[i] - ref[d]);
++                if (error > worst) { worst = error; worst_t = t; worst_h = h; }
++            }
++        }
++    }
++    if (worst > 5e-5) {
++        fprintf(stderr, "qwen35 attn short T=%u pos0=%u: max|d|=%.9g at token %u head %u\n",
++                T, pos0, worst, worst_t, worst_h);
++        require_ok(0, "qwen35 attn short against double, 5e-5 absolute");
++    }
++    qwen35_attn_short_canary(part, part_floats, active_floats);
++
++    ds4_gpu_tensor *rejected = upload(NULL, qn);
++    require_ok(rejected && ds4_gpu_tensor_fill_f32(rejected, 7.0f, qn), "qwen35 attn short rejection setup");
++    require_ok(!ds4_gpu_qwen35_attn_short_tensor(rejected, gq, gg, gk, gv, NULL, true,
++                                                 T, H, Hkv, D, pos0, scale), "qwen35 attn short null partial refusal");
++    ds4_gpu_tensor *small = ds4_gpu_tensor_alloc((active_floats - 1) * sizeof(float));
++    require_ok(small && !ds4_gpu_qwen35_attn_short_tensor(rejected, gq, gg, gk, gv, small, true,
++                                                          T, H, Hkv, D, pos0, scale),
++               "qwen35 attn short undersized partial refusal");
++    require_ok(!ds4_gpu_qwen35_attn_short_tensor(rejected, gq, gg, gk, gv, part, true,
++                                                 T, H, Hkv, D, UINT32_MAX - T, scale),
++               "qwen35 attn short wrapping position refusal");
++    float *untouched = download(rejected, qn);
++    for (uint64_t i = 0; i < qn; i++) require_ok(untouched[i] == 7.0f, "qwen35 attn short refusal launched work");
++
++    const char *saved = getenv("DS4_QWEN4_NO_ATTN_MM");
++    char *restore = saved ? strdup(saved) : NULL;
++    setenv("DS4_QWEN4_NO_ATTN_MM", "1", 1);
++    ds4_gpu_tensor *fallback = upload(NULL, qn), *fallback_nextn = upload(NULL, qn);
++    require_ok(fallback && fallback_nextn &&
++               ds4_gpu_qwen35_attn_short_tensor(fallback, gq, gg, gk, gv, part, T <= 2,
++                                                T, H, Hkv, D, pos0, scale) &&
++               ds4_gpu_qwen35_attn_short_tensor(fallback_nextn, gq, gg, gk, gv, part, false,
++                                                T, H, Hkv, D, pos0, scale),
++               "qwen35 attn short forced scalar fallbacks");
++    if (restore) { setenv("DS4_QWEN4_NO_ATTN_MM", restore, 1); free(restore); }
++    else unsetenv("DS4_QWEN4_NO_ATTN_MM");
++    float *fallback_host = download(fallback, qn), *fallback_nextn_host = download(fallback_nextn, qn);
++    for (uint64_t i = 0; i < qn; i++) {
++        if (memcmp(&fallback_host[i], &expected_scalar[i], sizeof(float)) != 0 ||
++            memcmp(&fallback_nextn_host[i], &expected_nextn[i], sizeof(float)) != 0) {
++            fprintf(stderr, "qwen35 attn short fallback differs at token %llu head %llu dim %llu\n",
++                    (unsigned long long)(i / ((uint64_t)H * D)),
++                    (unsigned long long)(i / D % H), (unsigned long long)(i % D));
++            exit(1);
++        }
++    }
++    printf("  qwen35 attn short T=%u pos0=%u splits=%u: max|d|=%.2e; canary, bounds, fallback passed\n",
++           T, pos0, splits, worst);
++    free(fallback_nextn_host); free(fallback_host); free(untouched); free(scores); free(actual);
++    free(expected_nextn); free(expected_scalar); free(q); free(gate); free(kc); free(vc);
++    ds4_gpu_tensor_free(fallback_nextn); ds4_gpu_tensor_free(fallback);
++    ds4_gpu_tensor_free(small); ds4_gpu_tensor_free(rejected);
++    ds4_gpu_tensor_free(scalar_part); ds4_gpu_tensor_free(part);
++    ds4_gpu_tensor_free(scalar_nextn); ds4_gpu_tensor_free(scalar);
++    ds4_gpu_tensor_free(got); ds4_gpu_tensor_free(gv); ds4_gpu_tensor_free(gk);
++    ds4_gpu_tensor_free(gg); ds4_gpu_tensor_free(gq);
++}
++
++static void test_qwen35_attn_short(void) {
++    const uint32_t rng = g_rng;
++    const uint32_t cases[][2] = {
++        {1, 0}, {2, 0}, {3, 0}, {4, 0}, {5, 0}, {6, 0}, {7, 0}, {8, 0},
++        {1, 31}, {2, 32}, {8, 31}, {1, 63}, {1, 64},
++        {1, 95}, {1, 126}, {4, 60}, {4, 61}, {4, 92}, {4, 123}, {4, 2600},
++    };
++    for (uint32_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++)
++        test_qwen35_attn_short_case(cases[i][0], cases[i][1]);
++    g_rng = rng;
++}
++
++#endif
++
++#ifdef __APPLE__
+ /* runs on a saved random stream, like test_q6_K_mm */
+ static void test_qwen35_attn_fa(void) {
+     const uint32_t rng = g_rng;
+@@ -5417,6 +5573,11 @@ int main(void) {
+ 
+ #ifndef __APPLE__
+     if (getenv("DS4_TEST_QWEN4_ATTN_GROUPS")) { test_attn_groups(); return 0; }
++    if (getenv("DS4_TEST_QWEN35_ATTN_SHORT_ONLY")) {
++        test_qwen35_attn_short();
++        printf("all qwen35 short attention tests passed\n");
++        return 0;
++    }
+     if (getenv("DS4_TEST_QWEN4_DENSE_ONLY")) {
+         test_dense_mm_large(&arena, 1u);
+         test_dense_mm_large(&arena, 8u);
+@@ -5550,6 +5711,7 @@ int main(void) {
+     test_attn_mm(9, 128, false);
+ #ifndef __APPLE__
+     test_attn_groups();
++    test_qwen35_attn_short();
+ #endif
+     test_gdn(&arena, 2, 6, 32, 7);
+     test_gdn(&arena, 2, 6, 64, 9);

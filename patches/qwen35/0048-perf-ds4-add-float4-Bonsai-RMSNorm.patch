@@ -1,7 +1,7 @@
 From 8cf37412e47e16d94a0acc4c265f398db8373915 Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Roch=C3=A9=20Compaan?= <roche@upfrontsoftware.co.za>
 Date: Thu, 10 Dec 2026 10:01:24 +0200
-Subject: [PATCH 48/48] perf(ds4): add float4 Bonsai RMSNorm
+Subject: [PATCH 48/49] perf(ds4): add float4 Bonsai RMSNorm
 
 Reference: PrismML-Eng/llama.cpp 41c86f7d6d0ab27c5d0529958d7ee7aa3091309f (prism-b12220-41c86f7), norm.cu and common.cuh weighted float4 RMSNorm arithmetic
 Upstream: not offered, fork only
