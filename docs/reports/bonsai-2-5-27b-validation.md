@@ -2960,3 +2960,20 @@ Retain this bounded optimization: its strict kernel gates, correctness,
 sanitizers, reconstruction, and live improvement checks pass. Issue 59 stays
 open because neither full decode target is met. No further optimization or PR
 action follows from this stage without a separate decision.
+
+## 2026-12-12 GDN conv/prep experiment: rejected
+
+The follow-up shared-window convolution/prep experiment passed byte equality,
+mutation, memcheck, graph, MTP, and Apple-source checks, but failed both strict
+standalone performance gates. Fresh 100-sample CUPTI means with resident
+weights were `3.746940 µs` for ordinary T=1 (limit `2.866 µs`) and
+`7.354280 µs` for four-row verify (limit `3.423 µs`). Verify was also
+`1.354190 µs` slower than its old `conv_verify + gdn_prep` pair. Ordinary T=2
+was supplementary at `5.019230 µs`, versus `5.538560 µs` old.
+
+The ordinary complete front improved from `8.788035` to `7.367325 µs`, but
+could not waive the standalone failure. The verify complete front regressed
+from `11.525415` to `12.879605 µs`. The native experiment was reset to
+`d11f7669010b7ffefe421455d38547329795fc7e`; no live throughput, patch export,
+or issue-level acceptance claim follows. Full measurements and commands are
+in `.superpowers/sdd/2026-12-11-bonsai-25-gdn-conv-prep/`.
