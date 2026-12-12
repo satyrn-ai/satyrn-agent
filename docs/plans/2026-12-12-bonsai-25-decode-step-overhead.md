@@ -75,6 +75,27 @@ a second identical decode step and assert the MLP-tail island replayed. Pick the
 observation point (a replay counter or the existing graph support/state entry)
 before writing the test, so the test cannot pass on a fixture-only change.
 
+### Task 1 test seam (decided)
+
+`ds4_cuda.cu` already counts `g_decode_graph_captures` and
+`g_decode_graph_replays`, but nothing exposes them, and the island logic lives
+inline in the `ds4.c` dispatcher where a test cannot reach it.
+
+Decision: implement the MLP tail's capture/replay as one production entry in the
+CUDA layer (a Bonsai-named function that owns its island key), and let the
+dispatcher call it. The test calls the same entry twice with the same weights
+and buffers, then asserts:
+
+1. the first call runs eagerly and writes the expected bytes,
+2. the second call replays (counters show one capture and one replay),
+3. replay output and guard bytes equal an eager encode from the same inputs,
+4. a changed weight range or a refused shape falls back to eager instead of
+   replaying a stale graph.
+
+That test fails today because the entry does not exist, and it cannot pass on a
+fixture-only change. The counters stay internal; the test reads them through the
+new entry's return value, not through a new test-only API.
+
 ## Task 2 — Capture the eager prefix up to attention
 
 Norms and QKV projections before attention are position-independent, but the
