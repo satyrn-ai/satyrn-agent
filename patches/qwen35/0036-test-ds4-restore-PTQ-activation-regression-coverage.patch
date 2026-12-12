@@ -1,0 +1,210 @@
+From c09544d36b2597bb44164445b1259c44ca130df9 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Roch=C3=A9=20Compaan?= <roche@upfrontsoftware.co.za>
+Date: Sun, 6 Dec 2026 01:21:35 +0200
+Subject: [PATCH 36/49] test(ds4): restore PTQ activation regression coverage
+
+Retain exact Q8 fixtures while adding non-dyadic randomized activations and pinned half-way cases that distinguish fast division, exact division, and reciprocal multiplication in narrow and wide paths. Build the graph oracle from the actual transformed device floats instead of a second host prediction.
+
+Upstream: not offered, fork only
+Retire-when: Bonsai PTQ1_0 MMVQ/MMQ support is upstream
+Carried-commits: none (authored here)
+---
+ tests/test_bonsai25_cuda.c | 125 +++++++++++++++++++++++++++++++++----
+ 1 file changed, 113 insertions(+), 12 deletions(-)
+
+diff --git a/tests/test_bonsai25_cuda.c b/tests/test_bonsai25_cuda.c
+index dee0aa57..cd0fc7fe 100644
+--- a/tests/test_bonsai25_cuda.c
++++ b/tests/test_bonsai25_cuda.c
+@@ -56,6 +56,30 @@ static void fill_q8_1_exact(float *x, uint64_t n) {
+     }
+ }
+ 
++/* Non-dyadic scales and fractional codes away from half-way boundaries retain
++ * general activation coverage without making the host oracle ambiguous. */
++static void fill_q8_1_random(float *x, uint64_t n) {
++    static const float fractions[] = {-0.37f, -0.21f, 0.13f, 0.29f, 0.41f};
++    q35_require(n % 32u == 0, "Q8 random fixture blocks");
++    for (uint64_t base = 0; base < n; base += 32u) {
++        const uint64_t block = base / 32u;
++        const float d = 0.01f + (float)(block % 17u) * 0.003f;
++        for (uint32_t j = 0; j < 32u; j++) {
++            const int q = (int)(q35_random() % 241u) - 120;
++            const float fraction = fractions[q35_random() % (sizeof(fractions) / sizeof(fractions[0]))];
++            x[base + j] = ((float)q + fraction) * d;
++        }
++        const uint32_t peak = (uint32_t)block % 32u;
++        x[base + peak] = (block & 1u) ? -127.0f * d : 127.0f * d;
++    }
++}
++
++static float float_from_bits(uint32_t bits) {
++    float value;
++    memcpy(&value, &bits, sizeof(value));
++    return value;
++}
++
+ static bool ptq1_0_q8_oracle_enabled(void) {
+     const char *mmq = getenv("DS4_CUDA_MMQ");
+     return !mmq || mmq[0] != '0';
+@@ -612,7 +636,7 @@ static void encode_ternary_ptq1_0(unsigned char *dst, const float *w, unsigned r
+     }
+ }
+ 
+-static void check_ptq1_0_rows_mode(uint32_t tokens, uint32_t cols, uint32_t out_rows, bool extreme_activations) {
++static void check_ptq1_0_rows_mode(uint32_t tokens, uint32_t cols, uint32_t out_rows, int activation_mode) {
+     float *w = q35_alloc((uint64_t)out_rows * cols * sizeof(float));
+     float *x = q35_alloc((uint64_t)tokens * cols * sizeof(float));
+     float *got = q35_alloc((uint64_t)tokens * out_rows * sizeof(float));
+@@ -621,12 +645,13 @@ static void check_ptq1_0_rows_mode(uint32_t tokens, uint32_t cols, uint32_t out_
+     unsigned char *packed = q35_alloc(weight_bytes);
+ 
+     fill_random(w, (uint64_t)out_rows * cols);
+-    fill_q8_1_exact(x, (uint64_t)tokens * cols);
+-    if (extreme_activations) {
++    if (activation_mode == 2) fill_q8_1_random(x, (uint64_t)tokens * cols);
++    else fill_q8_1_exact(x, (uint64_t)tokens * cols);
++    if (activation_mode == 1) {
+         for (uint64_t j = 0; j < (uint64_t)tokens * cols; j++) x[j] = j % 32u == 0 ? 126.0f : 127.0f;
+     }
+     ptq1_0_encode(packed, w, out_rows, cols);
+-    if (extreme_activations) {
++    if (activation_mode == 1) {
+         uint8_t *trits = q35_alloc(cols);
+         for (uint32_t r = 0; r < out_rows; r++) {
+             for (uint32_t j = 0; j < cols; j++) trits[j] = r == 0 ? 2 : 1;
+@@ -768,10 +793,85 @@ static void check_ptq1_0_positions(void) {
+     free(packed);
+ }
+ 
++/* Pinned GPU-derived half-way cases independently distinguish the three Q8
++ * formulas: fast division, exact division, and reciprocal multiplication.
++ * Row 0 catches replacing division with a reciprocal; row 1 catches forcing
++ * round-to-nearest division. The wide path intentionally uses its reciprocal
++ * formula, so its first golden code differs from the narrow path. */
++static void check_ptq1_0_activation_golden_rows(uint32_t tokens) {
++    if (!ptq1_0_q8_oracle_enabled()) return;
++    const uint32_t cols = 256, out_rows = 2;
++    float *w = q35_alloc((uint64_t)out_rows * cols * sizeof(float));
++    float *x = q35_alloc((uint64_t)tokens * cols * sizeof(float));
++    float *got = q35_alloc((uint64_t)tokens * out_rows * sizeof(float));
++    double *ref = q35_alloc((uint64_t)tokens * out_rows * sizeof(double));
++    const uint64_t weight_bytes = (uint64_t)out_rows * (cols / PTQ1_0_BLOCK) * PTQ1_0_BLOCK_BYTES;
++    unsigned char *packed = q35_alloc(weight_bytes);
++    memset(w, 0, (uint64_t)out_rows * cols * sizeof(float));
++    memset(x, 0, (uint64_t)tokens * cols * sizeof(float));
++    w[1] = 1.0f;
++    w[cols + 33] = 1.0f;
++    const float amax[2] = {float_from_bits(0x409570ecu), float_from_bits(0x41e3e97bu)};
++    const float tie[2] = {float_from_bits(0xbfe447b4u), float_from_bits(0xc12a7c41u)};
++    for (uint32_t t = 0; t < tokens; t++) {
++        float *row = x + (uint64_t)t * cols;
++        row[0] = amax[0];
++        row[1] = tie[0];
++        row[32] = amax[1];
++        row[33] = tie[1];
++    }
++    ptq1_0_encode(packed, w, out_rows, cols);
++
++    q35_arena arena;
++    q35_arena_init(&arena, weight_bytes);
++    const uint64_t off = q35_arena_add(&arena, packed, weight_bytes);
++    q35_arena_bind(&arena);
++    ds4_gpu_tensor *gx = q35_upload(x, (uint64_t)tokens * cols);
++    ds4_gpu_tensor *go = ds4_gpu_tensor_alloc((uint64_t)tokens * out_rows * sizeof(float));
++    q35_require(go != NULL, "PTQ1_0 golden activation output buffer");
++    q35_require(ds4_gpu_bonsai25_ptq1_0_mm_tensor(go, gx, arena.base, arena.size, off, tokens, cols, out_rows),
++                "PTQ1_0 golden activation dispatch");
++    q35_require(ds4_gpu_tensor_read(go, 0, got, (uint64_t)tokens * out_rows * sizeof(float)) != 0,
++                "read PTQ1_0 golden activation rows");
++
++    const int narrow_q[2] = {-48, -48};
++    const int wide_q[2] = {-49, -48};
++    for (uint32_t t = 0; t < tokens; t++) {
++        for (uint32_t r = 0; r < out_rows; r++) {
++            const float d = tokens > 8u ? 1.0f / (127.0f / amax[r]) : amax[r] / 127.0f;
++            const float stored_d = tokens > 8u ? d : q35_half_to_float(q35_float_to_half(d));
++            const int q = tokens > 8u ? wide_q[r] : narrow_q[r];
++            ref[(uint64_t)t * out_rows + r] = (double)q * stored_d;
++        }
++    }
++    double scale = 1.0;
++    const double worst = max_abs_diff_f32(got, ref, (uint64_t)tokens * out_rows, &scale);
++    if (worst > 1e-6 * scale) {
++        fprintf(stderr, "bonsai cuda: PTQ1_0 golden Q8 activations for %u tokens differ by %g\n", tokens, worst);
++        for (uint32_t r = 0; r < out_rows; r++) {
++            fprintf(stderr, "  row %u got %.9g want %.9g\n", r, got[r], ref[r]);
++        }
++        exit(1);
++    }
++
++    ds4_gpu_tensor_free(go);
++    ds4_gpu_tensor_free(gx);
++    q35_arena_free(&arena);
++    free(packed);
++    free(ref);
++    free(got);
++    free(x);
++    free(w);
++}
++
+ static void check_ptq1_0_mm(void) {
+     check_ptq1_0_positions();
+-    check_ptq1_0_rows_mode(1, 128, 3, true);
+-    check_ptq1_0_rows_mode(4, 128, 3, true);
++    check_ptq1_0_activation_golden_rows(1);
++    check_ptq1_0_activation_golden_rows(9);
++    check_ptq1_0_rows_mode(1, 128, 3, 1);
++    check_ptq1_0_rows_mode(4, 128, 3, 1);
++    check_ptq1_0_rows_mode(1, 512, 3, 2);
++    check_ptq1_0_rows_mode(9, 512, 3, 2);
+     const uint32_t tokens[] = {1, 2, 4, 8, 31, 32, 33};
+     const uint32_t cols[] = {128, 512, BONSAI_BLOCK};
+     const uint32_t out_rows[] = {1, 3, 17};
+@@ -947,7 +1047,7 @@ static void check_ptq1_0_graph_rows(uint32_t tokens, uint32_t cols, uint32_t out
+     float *w = q35_alloc((uint64_t)out_rows * cols * sizeof(float));
+     float *x = q35_alloc((uint64_t)tokens * cols * sizeof(float));
+     float *got = q35_alloc((uint64_t)tokens * out_rows * sizeof(float));
+-    double *x_ref = q35_alloc((uint64_t)tokens * cols * sizeof(double));
++    float *transformed = q35_alloc((uint64_t)tokens * cols * sizeof(float));
+     double *row_ref = q35_alloc((uint64_t)cols * sizeof(double));
+     float *row_q8 = q35_alloc((uint64_t)cols * sizeof(float));
+     double *ref = q35_alloc((uint64_t)tokens * out_rows * sizeof(double));
+@@ -972,7 +1072,6 @@ static void check_ptq1_0_graph_rows(uint32_t tokens, uint32_t cols, uint32_t out
+         bonsai25_transform_row_ref(row_ref, cols, signs, !inverse);
+         for (uint32_t j = 0; j < cols; j++) row[j] = (float)row_ref[j];
+     }
+-    for (uint64_t i = 0; i < (uint64_t)tokens * cols; i++) x_ref[i] = (double)x[i];
+ 
+     q35_arena arena;
+     q35_arena_init(&arena, weight_bytes);
+@@ -986,15 +1085,17 @@ static void check_ptq1_0_graph_rows(uint32_t tokens, uint32_t cols, uint32_t out
+     q35_require(gxf && gs && go, "PTQ1_0 graph buffers");
+     q35_require(ds4_gpu_bonsai25_transform_rows_tensor(gxf, gx, gs, 0, tokens, cols, cols,
+                                                        0, 0, 0, inverse), "PTQ1_0 graph transform dispatch");
++    q35_require(ds4_gpu_tensor_read(gxf, 0, transformed, (uint64_t)tokens * cols * sizeof(float)) != 0,
++                "read the actual PTQ1_0 transformed activations");
+     q35_require(ds4_gpu_bonsai25_ptq1_0_mm_tensor(go, gxf, arena.base, arena.size, off, tokens, cols, out_rows),
+                 "PTQ1_0 graph projection dispatch");
+     q35_require(ds4_gpu_tensor_read(go, 0, got, (uint64_t)tokens * out_rows * sizeof(float)) != 0,
+                 "read PTQ1_0 graph rows");
+ 
+     for (uint32_t t = 0; t < tokens; t++) {
+-        memcpy(row_ref, x_ref + (uint64_t)t * cols, (uint64_t)cols * sizeof(double));
+-        bonsai25_transform_row_ref(row_ref, cols, signs, inverse != 0);
+-        for (uint32_t j = 0; j < cols; j++) row_q8[j] = (float)row_ref[j];
++        const float *actual = transformed + (uint64_t)t * cols;
++        memcpy(row_q8, actual, (uint64_t)cols * sizeof(float));
++        for (uint32_t j = 0; j < cols; j++) row_ref[j] = (double)actual[j];
+         const bool ok = ptq1_0_q8_oracle_enabled() ?
+             bonsai25_ptq1_0_q8_product_ref(packed, row_q8,
+                                            ref + (uint64_t)t * out_rows, out_rows, cols) :
+@@ -1042,7 +1143,7 @@ static void check_ptq1_0_graph_rows(uint32_t tokens, uint32_t cols, uint32_t out
+     free(ref);
+     free(row_q8);
+     free(row_ref);
+-    free(x_ref);
++    free(transformed);
+     free(got);
+     free(x);
+     free(w);

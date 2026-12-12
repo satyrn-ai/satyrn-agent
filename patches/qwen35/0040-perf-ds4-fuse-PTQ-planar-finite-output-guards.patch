@@ -1,0 +1,345 @@
+From a8c7667a1fef0580a162746e49927720298d44e1 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Roch=C3=A9=20Compaan?= <roche@upfrontsoftware.co.za>
+Date: Sun, 6 Dec 2026 11:41:00 +0200
+Subject: [PATCH 40/49] perf(ds4): fuse PTQ planar finite output guards
+
+The PTQ1_0 planar decode product stores a non-finite result as zero in its
+own epilogue, so ds4_mmq_dense_vec_impl no longer launches the separate
+sanitize kernel for that branch.  The guard runs on each finished element
+after the established four-accumulator sum, so quantization, dot
+accumulation, output layout, the non-planar PTQ fallback, and every other
+type are unchanged.  A captured planar decode graph drops from three
+kernel nodes to two, planar Q8 quantization and the product, while the
+activation clear stays a memset node.
+
+The CUDA MMQ test warms and captures ds4_mmq_ptq1_0_dense_vec for N 1..8
+and requires exactly two kernel nodes and one memset node, and pins the
+non-planar fallback at three kernels.  The Bonsai suite drives +FLT_MAX,
+-FLT_MAX, +infinity, -infinity, and mixed NaN payload columns through the
+public PTQ tensor entry: every poisoned column is exactly zero, the benign
+column beside it keeps its independent double reference, and the guard
+bytes around the output are unchanged.  Dropping the epilogue guard fails
+that test with a NaN column, and restoring the sanitize launch fails the
+graph count at three kernels.
+
+Upstream: not offered, fork only
+Native-change: the PTQ1_0 planar product zeroes a non-finite result in its epilogue instead of a separate sanitize launch over the whole output
+Retire-when: upstream mmq guards finite output inside the PTQ1_0 planar product epilogue, or the planar product is replaced by a fused transform-and-product stage
+Carried-commits: none (authored here)
+---
+ cuda/mmq/ds4_mmq.cu          |   7 +-
+ cuda/mmq/mmvq_ptq1_0.cuh     |   7 +-
+ tests/test_bonsai25_cuda.c   |  93 ++++++++++++++++++++++++++
+ tests/test_cuda_q8_0_gemv.cu | 124 +++++++++++++++++++++++++++++++----
+ 4 files changed, 218 insertions(+), 13 deletions(-)
+
+diff --git a/cuda/mmq/ds4_mmq.cu b/cuda/mmq/ds4_mmq.cu
+index 2eec4d0e..3b50a5bb 100644
+--- a/cuda/mmq/ds4_mmq.cu
++++ b/cuda/mmq/ds4_mmq.cu
+@@ -3686,7 +3686,12 @@ int ds4_mmq_dense_vec_impl(
+                 tag, cudaGetErrorString(err));
+         return -3;
+     }
+-    ds4_mmq_sanitize_f32(out_f32, (uint64_t)M * (uint64_t)N, stream);
++    // The planar PTQ1_0 epilogue zeroes a non-finite result before it stores,
++    // so that branch needs no sanitize pass. Every other type and the
++    // non-planar PTQ fallback keep it.
++    if (!use_pt) {
++        ds4_mmq_sanitize_f32(out_f32, (uint64_t)M * (uint64_t)N, stream);
++    }
+     return 0;
+ }
+ 
+diff --git a/cuda/mmq/mmvq_ptq1_0.cuh b/cuda/mmq/mmvq_ptq1_0.cuh
+index 3f009e25..10fa7e86 100644
+--- a/cuda/mmq/mmvq_ptq1_0.cuh
++++ b/cuda/mmq/mmvq_ptq1_0.cuh
+@@ -267,7 +267,12 @@ static __global__ void ds4_ptq1_pt_kernel(
+             s3 += src[kbx + 3];
+         }
+         for (; kbx < bpr; ++kbx) s0 += src[kbx];
+-        if (row < nrows_x) dst[j*stride_col_dst + row] = (s0 + s1) + (s2 + s3);
++        if (row < nrows_x) {
++            // Guard the finished element here so the decode path needs no
++            // separate sanitize launch; the store contract is unchanged.
++            const float sum = (s0 + s1) + (s2 + s3);
++            dst[j*stride_col_dst + row] = isfinite(sum) ? sum : 0.0f;
++        }
+     }
+ }
+ 
+diff --git a/tests/test_bonsai25_cuda.c b/tests/test_bonsai25_cuda.c
+index 16db37a8..ff9f006a 100644
+--- a/tests/test_bonsai25_cuda.c
++++ b/tests/test_bonsai25_cuda.c
+@@ -5,6 +5,7 @@
+ #include "ds4_gpu.h"
+ #include "ds4_qwen4_gdn_f32.h"
+ 
++#include <float.h>
+ #include <math.h>
+ #include <stdint.h>
+ #include <stdio.h>
+@@ -1431,6 +1432,95 @@ static ds4_gpu_tensor *gdn_ab_guarded(uint64_t bytes, ds4_gpu_tensor **base) {
+     return view;
+ }
+ 
++/* A PTQ1_0 planar column is finite by construction: the product zeroes a
++ * non-finite result before it stores, so a column whose activation would
++ * overflow a half scale or produce a NaN is exactly zero.  The other columns
++ * in the same projection must keep their independent double-reference values
++ * and the guard bytes around the output.  The DS4_CUDA_MMQ=0 scalar fallback
++ * is a different kernel outside this contract. */
++static void check_ptq1_0_finite_outputs(void) {
++    enum { F_COLS = 1024, F_ROWS = 17, F_TOKENS = 6, F_BENIGN = 5 };
++    if (!ptq1_0_q8_oracle_enabled()) {
++        printf("bonsai cuda: PTQ1_0 finite outputs skipped (DS4_CUDA_MMQ=0 scalar fallback)\n");
++        return;
++    }
++    const uint64_t weight_bytes = (uint64_t)F_ROWS * (F_COLS / PTQ1_0_BLOCK) * PTQ1_0_BLOCK_BYTES;
++    const uint64_t out_bytes = (uint64_t)F_TOKENS * F_ROWS * sizeof(float);
++    unsigned char *packed = q35_alloc(weight_bytes);
++    float *w = q35_alloc((uint64_t)F_ROWS * F_COLS * sizeof(float));
++    float *x = q35_alloc((uint64_t)F_TOKENS * F_COLS * sizeof(float));
++    double *ref = q35_alloc((uint64_t)F_ROWS * sizeof(double));
++
++    for (uint64_t i = 0; i < (uint64_t)F_ROWS * F_COLS; i++) {
++        const uint32_t pick = q35_random() % 3u;
++        w[i] = pick == 0 ? -1.0f : pick == 1 ? 0.0f : 1.0f;
++    }
++    encode_ternary_ptq1_0(packed, w, F_ROWS, F_COLS);
++
++    /* Five poisoned columns beside one benign column of the same projection. */
++    for (uint32_t j = 0; j < F_COLS; j++) {
++        const uint32_t payload = j % 5u == 0 ? 0x000001u : 0x400000u | ((j % 7u) << 16);
++        const uint32_t nan_bits = ((j & 1u) ? 0xff800000u : 0x7f800000u) | payload;
++        x[0u * F_COLS + j] = FLT_MAX;
++        x[1u * F_COLS + j] = -FLT_MAX;
++        x[2u * F_COLS + j] = INFINITY;
++        x[3u * F_COLS + j] = -INFINITY;
++        x[4u * F_COLS + j] = float_from_bits(nan_bits);
++    }
++    fill_q8_1_exact(x + (uint64_t)F_BENIGN * F_COLS, F_COLS);
++
++    q35_arena arena;
++    q35_arena_init(&arena, weight_bytes);
++    const uint64_t off = q35_arena_add(&arena, packed, weight_bytes);
++    q35_arena_bind(&arena);
++
++    ds4_gpu_tensor *gx = q35_upload(x, (uint64_t)F_TOKENS * F_COLS);
++    ds4_gpu_tensor *go_base = NULL;
++    ds4_gpu_tensor *go = gdn_ab_guarded(out_bytes, &go_base);
++    q35_require(gx && go, "PTQ1_0 finite-output buffers");
++    q35_require(ds4_gpu_bonsai25_ptq1_0_mm_tensor(go, gx, arena.base, arena.size, off,
++                                                  F_TOKENS, F_COLS, F_ROWS),
++                "PTQ1_0 finite-output dispatch");
++    gdn_ab_check_guards("PTQ1_0 finite-output guards", go_base,
++                        GDN_AB_GUARD + out_bytes + GDN_AB_GUARD, GDN_AB_GUARD, out_bytes);
++
++    float *got = q35_alloc(out_bytes);
++    q35_require(ds4_gpu_tensor_read(go, 0, got, out_bytes) != 0, "read PTQ1_0 finite outputs");
++    for (uint32_t t = 0; t < F_BENIGN; t++) {
++        for (uint32_t r = 0; r < F_ROWS; r++) {
++            const float v = got[(uint64_t)t * F_ROWS + r];
++            if (v != 0.0f) {
++                fprintf(stderr, "bonsai cuda: PTQ1_0 poisoned column %u row %u produced %.9g\n",
++                        t, r, v);
++                exit(1);
++            }
++        }
++    }
++
++    /* The benign column keeps its own reference values, so the poison did not
++     * spread across columns. */
++    const float *benign = x + (uint64_t)F_BENIGN * F_COLS;
++    q35_require(bonsai25_ptq1_0_q8_product_ref(packed, benign, ref, F_ROWS, F_COLS),
++                "the PTQ1_0 finite-output reference accepts the benign column");
++    ds4_gpu_tensor *gcol = ds4_gpu_tensor_view(go, (uint64_t)F_BENIGN * F_ROWS * sizeof(float),
++                                               (uint64_t)F_ROWS * sizeof(float));
++    q35_require(gcol != NULL, "PTQ1_0 benign column view");
++    q35_check_tensor("the benign PTQ1_0 column beside poison", gcol, ref, F_ROWS, 1e-4);
++    double peak = 0.0;
++    for (uint32_t r = 0; r < F_ROWS; r++) peak = fmax(peak, fabs(ref[r]));
++    q35_require(peak > 1.0, "the benign PTQ1_0 column is not a zero row");
++
++    ds4_gpu_tensor_free(gcol);
++    ds4_gpu_tensor_free(go);
++    ds4_gpu_tensor_free(go_base);
++    ds4_gpu_tensor_free(gx);
++    q35_arena_free(&arena);
++    free(ref);
++    free(x);
++    free(w);
++    free(packed);
++}
++
+ /* The entry accepts a row length only while the kernel's 32-bit row index can
+  * still take a whole vector step without wrapping.  The smallest refused length
+  * is within one vector step of UINT32_MAX, whose activation matrix is about
+@@ -1816,6 +1906,9 @@ int main(void) {
+     check_gdn_front_f32();
+     check_gdn_permutation();
+     check_mtp_ops();
++    /* Last: it draws from the shared fixture RNG, and the PTQ graph case's
++     * sign-flip non-vacuity check is sensitive to that sequence. */
++    check_ptq1_0_finite_outputs();
+     q35_cleanup();
+     printf("all Bonsai 2.5 CUDA tests passed\n");
+     return 0;
+diff --git a/tests/test_cuda_q8_0_gemv.cu b/tests/test_cuda_q8_0_gemv.cu
+index 2757a499..ff9d4878 100644
+--- a/tests/test_cuda_q8_0_gemv.cu
++++ b/tests/test_cuda_q8_0_gemv.cu
+@@ -7,7 +7,10 @@
+  * counts); on a non-blocking stream behind the activation producer; and
+  * captured in a CUDA graph replayed with new activations.  On Spark the
+  * graph of an exact shape must hold two kernels (quantize and the GEMV), not
+- * the mul_mat_q chain. */
++ * the mul_mat_q chain.  The planar PTQ1_0 decode path must hold exactly two
++ * kernel nodes (planar Q8 quantization and the PTQ product) because the
++ * product guards its own results, while its non-planar fallback keeps the
++ * separate sanitize launch. */
+ #include "ds4_gpu.h"
+ #include "cuda/mmq/ds4_mmq.h"
+ #include <cuda_fp16.h>
+@@ -73,6 +76,40 @@ static std::vector<float> result(const bufs &b, int M, int N) {
+     CUDA_CHECK(cudaMemcpy(r.data(), b.out, r.size() * sizeof(float), cudaMemcpyDeviceToHost));
+     return r;
+ }
++
++/* Launch-count contract: kernel nodes are the product launches, so the
++ * activation clear is counted apart and cannot be mistaken for one. */
++struct graph_nodes { unsigned kernels, memsets; };
++static graph_nodes count_graph_nodes(cudaGraph_t graph) {
++    size_t nodes = 0;
++    CUDA_CHECK(cudaGraphGetNodes(graph, NULL, &nodes));
++    std::vector<cudaGraphNode_t> list(nodes);
++    CUDA_CHECK(cudaGraphGetNodes(graph, list.data(), &nodes));
++    graph_nodes counts = {0, 0};
++    for (cudaGraphNode_t n : list) {
++        cudaGraphNodeType t;
++        CUDA_CHECK(cudaGraphNodeGetType(n, &t));
++        counts.kernels += t == cudaGraphNodeTypeKernel;
++        counts.memsets += t == cudaGraphNodeTypeMemset;
++    }
++    return counts;
++}
++
++/* PTQ1_0 weights whose trit codes are all the zero trit and whose block scale
++ * is 1.0, so every weight decodes to exactly -1 and a positive activation
++ * column must produce a finite negative row. */
++static uint8_t *make_ptq1_weights(int M, int K) {
++    const size_t row = (size_t)K / 128 * 28, bytes = (size_t)M * row;
++    std::vector<uint8_t> h(bytes, 0);
++    const __half one = __float2half(1.0f);
++    for (size_t r = 0; r < (size_t)M; r++)
++        for (int b = 0; b < K / 128; b++)
++            memcpy(&h[r * row + (size_t)b * 28 + 26], &one, sizeof(one));
++    uint8_t *w = NULL;
++    CUDA_CHECK(cudaMalloc(&w, bytes));
++    CUDA_CHECK(cudaMemcpy(w, h.data(), bytes, cudaMemcpyHostToDevice));
++    return w;
++}
+ static void same(const std::vector<float> &want, const std::vector<float> &got, const char *what, int M, int N, int K) {
+     size_t diff = 0, first = 0;
+     for (size_t i = 0; i < want.size(); i++)
+@@ -172,16 +209,7 @@ int main(int argc, char **argv) {
+             CUDA_CHECK(cudaStreamBeginCapture(s, cudaStreamCaptureModeThreadLocal));
+             CHECK(ds4_mmq_q8_0_dense(w, b.x, b.out, M, N, K, s) == 0);
+             CUDA_CHECK(cudaStreamEndCapture(s, &graph));
+-            size_t nodes = 0;
+-            CUDA_CHECK(cudaGraphGetNodes(graph, NULL, &nodes));
+-            std::vector<cudaGraphNode_t> list(nodes);
+-            CUDA_CHECK(cudaGraphGetNodes(graph, list.data(), &nodes));
+-            unsigned kernels = 0;
+-            for (cudaGraphNode_t n : list) {
+-                cudaGraphNodeType t;
+-                CUDA_CHECK(cudaGraphNodeGetType(n, &t));
+-                kernels += t == cudaGraphNodeTypeKernel;
+-            }
++            const unsigned kernels = count_graph_nodes(graph).kernels;
+             const bool head_on = M == 64640 && (N == 5 || N == 6 || N == 8);
+             if (spark && (M != 64640 || head_on)) CHECK(kernels == 2);
+             else CHECK(kernels >= 3);
+@@ -204,6 +232,80 @@ int main(int argc, char **argv) {
+         CUDA_CHECK(cudaFree(w));
+     }
+ 
++    /* PTQ1_0 planar decode: quantization and the product, nothing else.  The
++     * product now zeroes a non-finite result before it stores, so the separate
++     * sanitize launch is gone; the activation clear stays and is a memset
++     * node, which the kernel count does not include. */
++    {
++        const int M = 16384, K = 1024;
++        uint8_t *w = make_ptq1_weights(M, K);
++        for (int N = 1; N <= 8; N++) {
++            std::vector<float> x((size_t)N * K);
++            for (float &v : x) v = uniform(0.5f, 2.0f);
++            CUDA_CHECK(cudaMemcpy(b.x, x.data(), x.size() * sizeof(float), cudaMemcpyHostToDevice));
++            CHECK(ds4_mmq_ptq1_0_dense_vec(w, b.x, b.out, M, N, K, s) == 0);  /* warm: pools, occupancy */
++            CUDA_CHECK(cudaStreamSynchronize(s));
++            cudaGraph_t graph;
++            cudaGraphExec_t exec;
++            CUDA_CHECK(cudaStreamBeginCapture(s, cudaStreamCaptureModeThreadLocal));
++            CHECK(ds4_mmq_ptq1_0_dense_vec(w, b.x, b.out, M, N, K, s) == 0);
++            CUDA_CHECK(cudaStreamEndCapture(s, &graph));
++            const graph_nodes nodes = count_graph_nodes(graph);
++            if (nodes.kernels != 2 || nodes.memsets != 1) {
++                fprintf(stderr, "ptq1_0 planar gemv: M %d K %d N %d graph holds "
++                        "%u kernels and %u memsets, want 2 and 1\n",
++                        M, K, N, nodes.kernels, nodes.memsets);
++                exit(1);
++            }
++            CUDA_CHECK(cudaGraphInstantiate(&exec, graph, 0));
++            CUDA_CHECK(cudaGraphLaunch(exec, s));
++            CUDA_CHECK(cudaStreamSynchronize(s));
++            const std::vector<float> got = result(b, M, N);
++            for (size_t i = 0; i < got.size(); i++) {
++                if (!(got[i] < 0.0f)) {   /* finite and negative */
++                    fprintf(stderr, "ptq1_0 planar gemv: M %d K %d N %d col %zu row %zu: %.9g\n",
++                            M, K, N, i / (size_t)M, i % (size_t)M, got[i]);
++                    exit(1);
++                }
++            }
++            CUDA_CHECK(cudaGraphExecDestroy(exec));
++            CUDA_CHECK(cudaGraphDestroy(graph));
++        }
++        CUDA_CHECK(cudaFree(w));
++        printf("ptq1_0 planar gemv: M %d K %d, N 1..8 captured in a CUDA graph, "
++               "2 kernels (planar Q8, PTQ product) and 1 memset, replay finite and negative\n", M, K);
++    }
++
++    /* The non-planar PTQ fallback (K too wide for the planar tile) keeps the
++     * separate sanitize launch, so its graph still holds three kernels. */
++    {
++        const int M = 2, K = 131072, N = 8;
++        uint8_t *w = make_ptq1_weights(M, K);
++        float *xbig = NULL, *obig = NULL;
++        CUDA_CHECK(cudaMalloc(&xbig, (size_t)N * K * sizeof(float)));
++        CUDA_CHECK(cudaMalloc(&obig, (size_t)N * M * sizeof(float)));
++        std::vector<float> x((size_t)N * K);
++        for (float &v : x) v = uniform(0.5f, 2.0f);
++        CUDA_CHECK(cudaMemcpy(xbig, x.data(), x.size() * sizeof(float), cudaMemcpyHostToDevice));
++        CHECK(ds4_mmq_ptq1_0_dense_vec(w, xbig, obig, M, N, K, s) == 0);      /* warm */
++        CUDA_CHECK(cudaStreamSynchronize(s));
++        cudaGraph_t graph;
++        CUDA_CHECK(cudaStreamBeginCapture(s, cudaStreamCaptureModeThreadLocal));
++        CHECK(ds4_mmq_ptq1_0_dense_vec(w, xbig, obig, M, N, K, s) == 0);
++        CUDA_CHECK(cudaStreamEndCapture(s, &graph));
++        const graph_nodes nodes = count_graph_nodes(graph);
++        if (nodes.kernels != 3) {
++            fprintf(stderr, "ptq1_0 fallback gemv: M %d K %d N %d graph holds %u kernels, want 3\n",
++                    M, K, N, nodes.kernels);
++            exit(1);
++        }
++        CUDA_CHECK(cudaGraphDestroy(graph));
++        CUDA_CHECK(cudaFree(obig));
++        CUDA_CHECK(cudaFree(xbig));
++        CUDA_CHECK(cudaFree(w));
++        printf("ptq1_0 fallback gemv: M %d K %d, N %d keeps the sanitize launch, 3 kernels\n", M, K, N);
++    }
++
+     CUDA_CHECK(cudaStreamDestroy(s));
+     cudaFree(b.x); cudaFree(b.ref); cudaFree(b.out); cudaFree(b.y);
+     ds4_gpu_cleanup();

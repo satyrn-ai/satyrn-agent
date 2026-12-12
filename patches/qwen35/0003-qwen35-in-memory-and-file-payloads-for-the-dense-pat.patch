@@ -1,7 +1,7 @@
-From fc8f79d162f61b69ebba80e6f182d986c4cb667a Mon Sep 17 00:00:00 2001
+From 30734783e3c02d9fb8bbdebb225fc0575e8d5ec3 Mon Sep 17 00:00:00 2001
 From: Koudai Aono <koxudaxi@gmail.com>
 Date: Sun, 4 Oct 2026 10:40:13 +0900
-Subject: [PATCH 03/28] qwen35: in-memory and file payloads for the dense path
+Subject: [PATCH 03/49] qwen35: in-memory and file payloads for the dense path
 
 Snapshots and KV payloads for dense qwen35, including the linear-attention state, always on.
 

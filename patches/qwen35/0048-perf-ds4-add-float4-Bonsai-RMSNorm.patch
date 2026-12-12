@@ -1,0 +1,655 @@
+From 8cf37412e47e16d94a0acc4c265f398db8373915 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Roch=C3=A9=20Compaan?= <roche@upfrontsoftware.co.za>
+Date: Thu, 10 Dec 2026 10:01:24 +0200
+Subject: [PATCH 48/49] perf(ds4): add float4 Bonsai RMSNorm
+
+Reference: PrismML-Eng/llama.cpp 41c86f7d6d0ab27c5d0529958d7ee7aa3091309f (prism-b12220-41c86f7), norm.cu and common.cuh weighted float4 RMSNorm arithmetic
+Upstream: not offered, fork only
+Native-change: ds4_bonsai25_cuda.cuh,ds4.c,ds4_gpu.h,Makefile,tests/test_bonsai25_cuda.c,tests/test_bonsai25_rms_norm_dispatch.c
+Retire-when: upstream Bonsai weighted RMSNorm provides an equivalent aligned float4 register-cached kernel and Bonsai-only dispatch
+Carried-commits: none (authored here)
+---
+ Makefile                                |  11 +-
+ ds4.c                                   |  26 ++-
+ ds4_bonsai25_cuda.cuh                   |  81 +++++++
+ ds4_gpu.h                               |   8 +
+ tests/test_bonsai25_cuda.c              | 283 ++++++++++++++++++++++++
+ tests/test_bonsai25_rms_norm_dispatch.c | 133 +++++++++++
+ 6 files changed, 535 insertions(+), 7 deletions(-)
+ create mode 100644 tests/test_bonsai25_rms_norm_dispatch.c
+
+diff --git a/Makefile b/Makefile
+index 113ada00..963bc909 100644
+--- a/Makefile
++++ b/Makefile
+@@ -787,9 +787,18 @@ tests/test_bonsai25_cuda.o: tests/test_bonsai25_cuda.c tests/bonsai25_test.h tes
+ tests/test_bonsai25_cuda: tests/test_bonsai25_cuda.o tests/bonsai25_test.o tests/qwen35_cuda_test.o ds4_cuda.o ds4_image.o $(MMQ_OBJS)
+ 	$(DS4_LINK) -o $@ $^ $(DS4_LINK_LIBS)
+ 
++tests/test_bonsai25_rms_norm_dispatch.o: tests/test_bonsai25_rms_norm_dispatch.c ds4.c ds4.h ds4_gpu.h tests/qwen35_cuda_test.h
++	$(CC) $(QUALITY_CFLAGS) -D_GNU_SOURCE -I. -I$(CUDA_HOME)/include -c -o $@ $<
++
++tests/test_bonsai25_rms_norm_dispatch: tests/test_bonsai25_rms_norm_dispatch.o tests/qwen35_cuda_test.o $(filter-out ds4.o,$(CORE_OBJS))
++	$(DS4_LINK) -o $@ $^ $(DS4_LINK_LIBS) \
++		-Xlinker=--wrap=ds4_gpu_bonsai25_rms_norm_weight_rows_tensor \
++		-Xlinker=--wrap=ds4_gpu_rms_norm_weight_rows_tensor
++
+ .PHONY: test-bonsai25-cuda
+-test-bonsai25-cuda: tests/test_bonsai25_cuda
++test-bonsai25-cuda: tests/test_bonsai25_cuda tests/test_bonsai25_rms_norm_dispatch
+ 	./tests/test_bonsai25_cuda
++	./tests/test_bonsai25_rms_norm_dispatch
+ 
+ tests/test_bonsai25_mtp_cuda.o: tests/test_bonsai25_mtp.c ds4.h ds4_gpu.h
+ 	$(CC) $(QUALITY_CFLAGS) -D_GNU_SOURCE -I. -c -o $@ $<
+diff --git a/ds4.c b/ds4.c
+index b45b6828..920cb745 100644
+--- a/ds4.c
++++ b/ds4.c
+@@ -62284,6 +62284,20 @@ static bool builtin_mtp_catch_up_rows(ds4_qwen4_gpu_graph *g, const ds4_model *m
+     return true;
+ }
+ 
++static bool qwen35_graph_rms_norm_weight_rows(
++        ds4_gpu_tensor *out, const ds4_gpu_tensor *x, const ds4_model *m,
++        uint64_t weight_offset, uint32_t n, uint32_t rows, float eps) {
++#if !defined(__APPLE__) && !defined(DS4_ROCM_BUILD) && !defined(DS4_NO_GPU)
++    if (ds4_model_is_bonsai25()) {
++        const int launched = ds4_gpu_bonsai25_rms_norm_weight_rows_tensor(
++            out, x, m->map, m->size, weight_offset, n, rows, eps);
++        if (launched != 0) return launched > 0;
++    }
++#endif
++    return ds4_gpu_rms_norm_weight_rows_tensor(
++               out, x, m->map, m->size, weight_offset, n, rows, eps) != 0;
++}
++
+ /* Dense qwen35 forward, the layer order of llama.cpp's qwen35 graph:
+  *   R += mixer(rmsnorm(R) * attn_norm)
+  *   R += down(silu(gate(x)) * up(x)),  x = rmsnorm(R) * post_attention_norm
+@@ -62308,8 +62322,8 @@ static bool qwen35_graph_forward_tokens(ds4_qwen4_gpu_graph *g, const ds4_model
+     uint32_t attn_slot = 0;
+     for (uint32_t il = 0; il < n_trunk && ok; il++) {
+         const ds4_layer_weights *l = &w->layer[il];
+-        ok = ds4_gpu_rms_norm_weight_rows_tensor(g->mixed, g->R, m->map, m->size, l->attn_norm->abs_offset,
+-                                                 E, T, DS4_RMS_EPS) != 0;
++        ok = qwen35_graph_rms_norm_weight_rows(g->mixed, g->R, m, l->attn_norm->abs_offset,
++                                               E, T, DS4_RMS_EPS);
+         if (ok) {
+             ok = ds4_qwen4_layer_is_linear(il) ? qwen4_graph_linear(g, m, l, il, T)
+                                                : qwen35_graph_attention(g, m, l, il, pos0, T, attn_slot++);
+@@ -62317,8 +62331,8 @@ static bool qwen35_graph_forward_tokens(ds4_qwen4_gpu_graph *g, const ds4_model
+         if (ok) ok = qwen4_graph_apply_steering_attn(g, il, T);
+         if (ok) ok = ds4_gpu_add_tensor(g->R, g->R, g->blk, T * E) != 0;
+         if (ok) {
+-            ok = ds4_gpu_rms_norm_weight_rows_tensor(g->mixed, g->R, m->map, m->size, l->ffn_norm->abs_offset,
+-                                                     E, T, DS4_RMS_EPS) != 0 &&
++            ok = qwen35_graph_rms_norm_weight_rows(g->mixed, g->R, m, l->ffn_norm->abs_offset,
++                                                   E, T, DS4_RMS_EPS) &&
+                  qwen4_graph_gemv(g, g->ffn_gate, m, l->ffn_gate, g->mixed, T) &&
+                  qwen4_graph_gemv(g, g->ffn_up, m, l->ffn_up, g->mixed, T) &&
+                  ds4_gpu_swiglu_tensor(g->ffn_mid, g->ffn_gate, g->ffn_up, T * F, 0.0f, 1.0f) != 0 &&
+@@ -62343,8 +62357,8 @@ static bool qwen35_graph_forward_tokens(ds4_qwen4_gpu_graph *g, const ds4_model
+         ds4_gpu_tensor *src = ds4_gpu_tensor_view(g->R, (uint64_t)(T - norm_rows) * E * sizeof(float),
+                                                   (uint64_t)norm_rows * E * sizeof(float));
+         ok = src != NULL &&
+-             ds4_gpu_rms_norm_weight_rows_tensor(g->mixed, src, m->map, m->size, w->output_norm->abs_offset,
+-                                                 E, norm_rows, DS4_RMS_EPS) != 0;
++             qwen35_graph_rms_norm_weight_rows(g->mixed, src, m, w->output_norm->abs_offset,
++                                               E, norm_rows, DS4_RMS_EPS);
+         if (ok && bmtp_on) {
+             if (verify_call) {
+                 ok = T <= DS4_BUILTIN_MTP_ROWS &&
+diff --git a/ds4_bonsai25_cuda.cuh b/ds4_bonsai25_cuda.cuh
+index c1050027..4c5f23b0 100644
+--- a/ds4_bonsai25_cuda.cuh
++++ b/ds4_bonsai25_cuda.cuh
+@@ -277,8 +277,89 @@ __global__ void ptq1_0_mm(float *out, const char *w, const float *x,
+     }
+ }
+ 
++/* Weighted RMSNorm for Bonsai's 5120-wide decode rows. The fixed geometry
++ * needs two float4 inputs per thread. Both are read before the reduction
++ * barrier, so an exact in-place call cannot overwrite an unread input. */
++__device__ __forceinline__ float rms_norm_float4_sumsq(float4 v) {
++    return __fmaf_rn(v.w, v.w,
++                     __fmaf_rn(v.z, v.z,
++                               __fmaf_rn(v.y, v.y, __fmul_rn(v.x, v.x))));
++}
++
++__device__ __forceinline__ float rms_norm_float4_warp_sum(float value) {
++    #pragma unroll
++    for (unsigned offset = 16; offset; offset >>= 1) {
++        value = __fadd_rn(value, __shfl_xor_sync(0xffffffffu, value, offset));
++    }
++    return value;
++}
++
++__device__ __forceinline__ void rms_norm_float4_store(
++        float4 *out, float4 x, const float4 *weight, float scale) {
++    const float4 w = *weight;
++    float4 value;
++    value.x = __fmul_rn(__fmul_rn(scale, x.x), w.x);
++    value.y = __fmul_rn(__fmul_rn(scale, x.y), w.y);
++    value.z = __fmul_rn(__fmul_rn(scale, x.z), w.z);
++    value.w = __fmul_rn(__fmul_rn(scale, x.w), w.w);
++    *out = value;
++}
++
++__global__ void bonsai25_rms_norm_weight_float4_kernel(
++        float *out, const float *x, const float *weight, float eps) {
++    const unsigned tid = threadIdx.x;
++    const bool has_second = tid < 256u;
++    const size_t row = (size_t)blockIdx.x * 5120u;
++    const float4 *x4 = (const float4 *)(x + row);
++    const float4 first = x4[tid];
++    float4 second = make_float4(0.0f, 0.0f, 0.0f, 0.0f);
++    if (has_second) second = x4[tid + 1024u];
++
++    float sum = rms_norm_float4_sumsq(first);
++    if (has_second) sum = __fadd_rn(sum, rms_norm_float4_sumsq(second));
++    sum = rms_norm_float4_warp_sum(sum);
++    extern __shared__ float partial[];
++    if ((tid & 31u) == 0u) partial[tid / 32u] = sum;
++    __syncthreads();
++    sum = rms_norm_float4_warp_sum(partial[tid & 31u]);
++    const float scale = rsqrtf(__fadd_rn(__fdiv_rn(sum, 5120.0f), eps));
++
++    float4 *out4 = (float4 *)(out + row);
++    const float4 *weight4 = (const float4 *)weight;
++    rms_norm_float4_store(out4 + tid, first, weight4 + tid, scale);
++    if (has_second) {
++        rms_norm_float4_store(out4 + tid + 1024u, second, weight4 + tid + 1024u, scale);
++    }
++}
++
+ }  // namespace bonsai25_cuda
+ 
++extern "C" int ds4_gpu_bonsai25_rms_norm_weight_rows_tensor(
++        ds4_gpu_tensor *out, const ds4_gpu_tensor *x,
++        const void *model_map, uint64_t model_size, uint64_t weight_offset,
++        uint32_t n, uint32_t rows, float eps) {
++    using namespace bonsai25_cuda;
++    if (!out || !x || !model_map || !out->ptr || !x->ptr) return 0;
++    if (n != 5120u || rows == 0u || rows > 8u) return 0;
++    const uint64_t bytes = (uint64_t)n * rows * sizeof(float);
++    const uint64_t weight_bytes = (uint64_t)n * sizeof(float);
++    if (!tensor_ok(out, bytes) || !tensor_ok(x, bytes)) return 0;
++    if (weight_offset > model_size || weight_bytes > model_size - weight_offset) return 0;
++    if (((uintptr_t)out->ptr & 15u) != 0u || ((uintptr_t)x->ptr & 15u) != 0u) return 0;
++    if (weight_offset > UINTPTR_MAX - (uintptr_t)model_map) return 0;
++    if ((((uintptr_t)model_map + weight_offset) & 15u) != 0u) return 0;
++    if (out->ptr != x->ptr) {
++        const uintptr_t out_addr = (uintptr_t)out->ptr, x_addr = (uintptr_t)x->ptr;
++        if (out_addr < x_addr ? x_addr - out_addr < bytes : out_addr - x_addr < bytes) return 0;
++    }
++    const char *weight = cuda_resolve_weight_ptr(
++        model_map, weight_offset, weight_bytes, ds4_tensor_device_idx(out), "Bonsai RMSNorm weights");
++    if (!weight || ((uintptr_t)weight & 15u) != 0u) return 0;
++    bonsai25_rms_norm_weight_float4_kernel<<<rows, 1024, 32 * sizeof(float), cuda_decode_stream()>>>(
++        (float *)out->ptr, (const float *)x->ptr, (const float *)weight, eps);
++    return cuda_ok(cudaGetLastError(), "Bonsai RMSNorm launch") ? 1 : -1;
++}
++
+ extern "C" int ds4_gpu_bonsai25_transform_rows_tensor(ds4_gpu_tensor *out, const ds4_gpu_tensor *x,
+         const ds4_gpu_tensor *signs, uint32_t sign_offset, uint32_t rows, uint32_t width,
+         uint32_t block, uint32_t perm_hd, uint32_t perm_nk, uint32_t perm_rep, int inverse) {
+diff --git a/ds4_gpu.h b/ds4_gpu.h
+index bc018a5c..bbe6877a 100644
+--- a/ds4_gpu.h
++++ b/ds4_gpu.h
+@@ -3842,6 +3842,14 @@ int ds4_gpu_qwen4_dense_mm_tensor(
+  * blocks, an overflowing row or stride product, a buffer that is too small, a
+  * sign table that is too short, an in-place permutation) returns 0 before any
+  * kernel is launched. */
++/* Bonsai's aligned 5120-wide weighted RMSNorm. Returns 1 after an accepted
++ * launch, 0 for an unsupported shape/layout/range before any launch, and -1
++ * when a supported launch fails. Exact in-place and disjoint rows are valid. */
++int ds4_gpu_bonsai25_rms_norm_weight_rows_tensor(
++        ds4_gpu_tensor *out, const ds4_gpu_tensor *x,
++        const void *model_map, uint64_t model_size, uint64_t weight_offset,
++        uint32_t n, uint32_t rows, float eps);
++
+ int ds4_gpu_bonsai25_transform_rows_tensor(
+         ds4_gpu_tensor *out, const ds4_gpu_tensor *x, const ds4_gpu_tensor *signs,
+         uint32_t sign_offset, uint32_t rows, uint32_t width, uint32_t block,
+diff --git a/tests/test_bonsai25_cuda.c b/tests/test_bonsai25_cuda.c
+index ed270186..0e3205ff 100644
+--- a/tests/test_bonsai25_cuda.c
++++ b/tests/test_bonsai25_cuda.c
+@@ -3418,6 +3418,286 @@ static void q4_0_mmq_opt_out(void) {
+     printf("bonsai cuda: Q4_0 MMVQ, opt-out and generic FP32 fallbacks pass\n");
+ }
+ 
++/* ------------------------------------------------------------------ */
++/* Bonsai-only weighted RMSNorm: float4 reduction and in-place safety */
++/* ------------------------------------------------------------------ */
++
++static float rms_norm_float4_sumsq_ref(const float *v, int reverse) {
++    if (!reverse) {
++        return fmaf(v[3], v[3], fmaf(v[2], v[2], fmaf(v[1], v[1], v[0] * v[0])));
++    }
++    return fmaf(v[0], v[0], fmaf(v[1], v[1], fmaf(v[2], v[2], v[3] * v[3])));
++}
++
++/* Host emulation of the approved 1024-thread reduction, not a production
++ * helper. Seed 481 below makes this sum exactly 5120 while reversing each
++ * float4's addition order changes it by one ULP. */
++static float rms_norm_float4_reduce_ref(const float *x, int reverse) {
++    float lanes[1024], warps[32], next[32];
++    for (uint32_t t = 0; t < 1024; t++) {
++        lanes[t] = rms_norm_float4_sumsq_ref(x + 4u * t, reverse);
++        if (t < 256) lanes[t] = lanes[t] + rms_norm_float4_sumsq_ref(x + 4u * (t + 1024u), reverse);
++    }
++    for (uint32_t w = 0; w < 32; w++) {
++        memcpy(warps, lanes + 32u * w, sizeof(warps));
++        for (uint32_t offset = 16; offset; offset >>= 1) {
++            for (uint32_t lane = 0; lane < 32; lane++) next[lane] = warps[lane] + warps[lane ^ offset];
++            memcpy(warps, next, sizeof(warps));
++        }
++        lanes[w] = warps[0];
++    }
++    for (uint32_t offset = 16; offset; offset >>= 1) {
++        for (uint32_t lane = 0; lane < 32; lane++) next[lane] = lanes[lane] + lanes[lane ^ offset];
++        memcpy(lanes, next, sizeof(next));
++    }
++    return lanes[0];
++}
++
++static void rms_norm_float4_expected(const float *x, const float *weights, float eps,
++                                     float *want, double *double_want) {
++    const float sum = rms_norm_float4_reduce_ref(x, 0);
++    const float scale = 1.0f / sqrtf(sum / 5120.0f + eps);
++    double double_sum = 0.0;
++    for (uint32_t i = 0; i < 5120; i++) double_sum += (double)x[i] * (double)x[i];
++    const double double_scale = 1.0 / sqrt(double_sum / 5120.0 + (double)eps);
++    for (uint32_t i = 0; i < 5120; i++) {
++        want[i] = (scale * x[i]) * weights[i];
++        double_want[i] = (double_scale * (double)x[i]) * (double)weights[i];
++    }
++}
++
++static void rms_norm_float4_fixture(float *base) {
++    uint32_t p = 0;
++    for (uint32_t i = 0; i < 1024; i++) { base[p++] = 0.6f; base[p++] = 0.8f; }
++    for (uint32_t i = 0; i < 1024; i++) base[p++] = 2.0f;
++    while (p < 5120) base[p++] = 0.0f;
++    uint32_t rng = 481;
++    for (int i = 5119; i > 0; i--) {
++        rng = rng * 1664525u + 1013904223u;
++        const int j = (int)(rng % (uint32_t)(i + 1));
++        const float tmp = base[i]; base[i] = base[j]; base[j] = tmp;
++    }
++    q35_require(rms_norm_float4_reduce_ref(base, 0) == 5120.0f,
++                "RMSNorm fixture has an exact power-of-two mean");
++    q35_require(rms_norm_float4_reduce_ref(base, 1) != 5120.0f,
++                "RMSNorm fixture detects float4 reduction reordering");
++}
++
++static uint32_t rms_norm_float_bits(float value) {
++    uint32_t bits;
++    memcpy(&bits, &value, sizeof(bits));
++    return bits;
++}
++
++static void rms_norm_float4_weights(float *weights) {
++    for (uint32_t i = 0; i < 5120; i++) weights[i] = 0.55f + (float)(i % 13u) * 0.03125f;
++}
++
++static void rms_norm_float4_read_exact(ds4_gpu_tensor *got, const float *want,
++                                       const double *double_want, uint32_t rows, const char *what) {
++    const uint64_t count = (uint64_t)rows * 5120u;
++    float *actual = q35_alloc((count + 4u) * sizeof(float));
++    q35_require(ds4_gpu_synchronize(), "synchronize RMSNorm rows");
++    q35_require(ds4_gpu_tensor_read(got, 0, actual, (count + 4u) * sizeof(float)) != 0,
++                "read RMSNorm rows and guards");
++    if (memcmp(actual, want, count * sizeof(float)) != 0) {
++        for (uint64_t i = 0; i < count; i++) {
++            if (rms_norm_float_bits(actual[i]) != rms_norm_float_bits(want[i])) {
++                fprintf(stderr, "bonsai cuda: %s differs at %llu: got %08x want %08x\n", what,
++                        (unsigned long long)i, rms_norm_float_bits(actual[i]), rms_norm_float_bits(want[i]));
++                break;
++            }
++        }
++        exit(1);
++    }
++    double scale = 1.0;
++    const double worst = max_abs_diff_f32(actual, double_want, count, &scale);
++    q35_require(worst <= 1e-5 * scale, "RMSNorm independent double-precision bound");
++    for (uint64_t i = count; i < count + 4u; i++) {
++        q35_require(actual[i] == -7.25f, "accepted RMSNorm calls preserve trailing guards");
++    }
++    free(actual);
++}
++
++static void rms_norm_float4_special_rows(const float *weights, int kind) {
++    const uint32_t rows = kind == 0 ? 2u : 1u;
++    const uint64_t count = (uint64_t)rows * 5120u;
++    float *x = q35_alloc(count * sizeof(float));
++    for (uint64_t i = 0; i < count; i++) x[i] = kind == 0 ? 0.0f : 0.25f;
++    if (kind == 1) x[17] = INFINITY;
++    if (kind == 2) x[4097] = NAN;
++    ds4_gpu_tensor *gx = q35_upload(x, count);
++    ds4_gpu_tensor *go = ds4_gpu_tensor_alloc(count * sizeof(float));
++    q35_require(go != NULL, "allocate special RMSNorm output");
++    q35_require(ds4_gpu_bonsai25_rms_norm_weight_rows_tensor(
++                    go, gx, weights, 5120u * sizeof(float), 0, 5120, rows, 1e-5f) == 1,
++                "launch special RMSNorm rows");
++    float *got = q35_alloc(count * sizeof(float));
++    q35_require(ds4_gpu_synchronize(), "synchronize special RMSNorm rows");
++    q35_require(ds4_gpu_tensor_read(go, 0, got, count * sizeof(float)) != 0, "read special RMSNorm rows");
++    for (uint64_t i = 0; i < count; i++) {
++        if (kind == 0) q35_require(got[i] == 0.0f, "all-zero RMSNorm rows stay zero");
++        if (kind == 1) q35_require(i == 17 ? isnan(got[i]) : got[i] == 0.0f,
++                                    "infinite RMSNorm input produces one NaN and finite zeros");
++        if (kind == 2) q35_require(isnan(got[i]), "NaN RMSNorm reduction propagates across the row");
++    }
++    free(got);
++    ds4_gpu_tensor_free(go);
++    ds4_gpu_tensor_free(gx);
++    free(x);
++}
++
++static void check_rms_norm_float4(void) {
++    float *weights = q35_alloc(5120u * sizeof(float));
++    float *base = q35_alloc(5120u * sizeof(float));
++    rms_norm_float4_weights(weights);
++    q35_require(ds4_gpu_set_model_map(weights, 5120u * sizeof(float)),
++                "bind float4 RMSNorm test weights");
++    rms_norm_float4_fixture(base);
++    const uint32_t row_counts[] = {1, 2, 3, 4, 8};
++    const float scales[] = {1.0f, 0.5f, 2.0f};
++    for (size_t c = 0; c < sizeof(row_counts) / sizeof(row_counts[0]); c++) {
++        const uint32_t rows = row_counts[c];
++        const uint64_t count = (uint64_t)rows * 5120u;
++        float *x = q35_alloc((count + 4u) * sizeof(float));
++        float *canary = q35_alloc((count + 4u) * sizeof(float));
++        float *want = q35_alloc(count * sizeof(float));
++        double *double_want = q35_alloc(count * sizeof(double));
++        for (uint32_t pass = 0; pass < 2; pass++) {
++            for (uint32_t r = 0; r < rows; r++) {
++                const float factor = scales[r % 3u] * (pass ? 0.5f : 1.0f);
++                for (uint32_t i = 0; i < 5120; i++) {
++                    const float value = base[i] * factor;
++                    x[(uint64_t)r * 5120u + i] = ((i + r + pass) & 1u) ? -value : value;
++                }
++                rms_norm_float4_expected(x + (uint64_t)r * 5120u, weights, 0.0f,
++                                         want + (uint64_t)r * 5120u,
++                                         double_want + (uint64_t)r * 5120u);
++            }
++            for (uint64_t i = count; i < count + 4u; i++) x[i] = canary[i] = -7.25f;
++            for (uint32_t in_place = 0; in_place < 2; in_place++) {
++                ds4_gpu_tensor *gx = q35_upload(x, count + 4u);
++                ds4_gpu_tensor *go = in_place ? gx : q35_upload(canary, count + 4u);
++                q35_require(go != NULL, "allocate RMSNorm output");
++                q35_require(ds4_gpu_bonsai25_rms_norm_weight_rows_tensor(
++                                go, gx, weights, 5120u * sizeof(float), 0, 5120, rows, 0.0f) == 1,
++                            "launch float4 weighted RMSNorm");
++                rms_norm_float4_read_exact(go, want, double_want, rows,
++                                           in_place ? "in-place float4 RMSNorm" : "float4 RMSNorm");
++                if (!in_place) ds4_gpu_tensor_free(go);
++                ds4_gpu_tensor_free(gx);
++            }
++        }
++        free(double_want);
++        free(want);
++        free(canary);
++        free(x);
++    }
++    rms_norm_float4_special_rows(weights, 0);
++    rms_norm_float4_special_rows(weights, 1);
++    rms_norm_float4_special_rows(weights, 2);
++    free(base);
++    free(weights);
++    printf("bonsai cuda: float4 RMSNorm exact reduction, rows, in-place and non-finite cases pass\n");
++}
++
++static void check_rms_norm_float4_refusals(void) {
++    const uint32_t rows = 9;
++    const uint64_t count = (uint64_t)rows * 5120u;
++    float *x = q35_alloc((count + 4u) * sizeof(float));
++    float *canary = q35_alloc((count + 4u) * sizeof(float));
++    float *weights = q35_alloc(5120u * sizeof(float) + 16u);
++    for (uint64_t i = 0; i < count + 4u; i++) { x[i] = 0.25f; canary[i] = -7.25f; }
++    rms_norm_float4_weights(weights);
++    q35_require(ds4_gpu_set_model_map(weights, 5120u * sizeof(float) + 16u),
++                "bind RMSNorm refusal weights");
++    ds4_gpu_tensor *gx = q35_upload(x, count);
++    ds4_gpu_tensor *go = q35_upload(canary, count);
++    ds4_gpu_tensor *small = ds4_gpu_tensor_alloc(16);
++    q35_require(small != NULL, "allocate short RMSNorm tensor");
++
++#define RMS_NORM_REFUSAL(call, message) \
++    do { q35_require((call) == 0, message); } while (0)
++
++    RMS_NORM_REFUSAL(ds4_gpu_bonsai25_rms_norm_weight_rows_tensor(
++                         NULL, gx, weights, 5120u * sizeof(float), 0, 5120, 1, 0.0f),
++                     "refuse a null RMSNorm output");
++    RMS_NORM_REFUSAL(ds4_gpu_bonsai25_rms_norm_weight_rows_tensor(
++                         go, NULL, weights, 5120u * sizeof(float), 0, 5120, 1, 0.0f),
++                     "refuse a null RMSNorm input");
++    RMS_NORM_REFUSAL(ds4_gpu_bonsai25_rms_norm_weight_rows_tensor(
++                         go, gx, NULL, 5120u * sizeof(float), 0, 5120, 1, 0.0f),
++                     "refuse a null RMSNorm model map");
++    RMS_NORM_REFUSAL(ds4_gpu_bonsai25_rms_norm_weight_rows_tensor(
++                         go, gx, weights, 16, 0, 5120, 1, 0.0f),
++                     "refuse a short RMSNorm weight range");
++    RMS_NORM_REFUSAL(ds4_gpu_bonsai25_rms_norm_weight_rows_tensor(
++                         go, gx, weights, 5120u * sizeof(float), 5121u * sizeof(float), 5120, 1, 0.0f),
++                     "refuse an overflowing RMSNorm weight offset");
++    RMS_NORM_REFUSAL(ds4_gpu_bonsai25_rms_norm_weight_rows_tensor(
++                         go, gx, weights, 5120u * sizeof(float) + 16u, 4, 5120, 1, 0.0f),
++                     "refuse an unaligned RMSNorm weight offset");
++    RMS_NORM_REFUSAL(ds4_gpu_bonsai25_rms_norm_weight_rows_tensor(
++                         go, gx, (const char *)weights + 4, 5120u * sizeof(float), 0, 5120, 1, 0.0f),
++                     "refuse an unaligned RMSNorm weight mapping");
++    RMS_NORM_REFUSAL(ds4_gpu_bonsai25_rms_norm_weight_rows_tensor(
++                         go, gx, weights, 5120u * sizeof(float), 0, 4096, 1, 0.0f),
++                     "refuse a non-Bonsai RMSNorm width");
++    RMS_NORM_REFUSAL(ds4_gpu_bonsai25_rms_norm_weight_rows_tensor(
++                         go, gx, weights, 5120u * sizeof(float), 0, 5120, 0, 0.0f),
++                     "refuse zero RMSNorm rows");
++    RMS_NORM_REFUSAL(ds4_gpu_bonsai25_rms_norm_weight_rows_tensor(
++                         go, gx, weights, 5120u * sizeof(float), 0, 5120, 9, 0.0f),
++                     "refuse nine RMSNorm rows");
++    RMS_NORM_REFUSAL(ds4_gpu_bonsai25_rms_norm_weight_rows_tensor(
++                         go, small, weights, 5120u * sizeof(float), 0, 5120, 1, 0.0f),
++                     "refuse a short RMSNorm input");
++    RMS_NORM_REFUSAL(ds4_gpu_bonsai25_rms_norm_weight_rows_tensor(
++                         small, gx, weights, 5120u * sizeof(float), 0, 5120, 1, 0.0f),
++                     "refuse a short RMSNorm output");
++
++    ds4_gpu_tensor *mxb = q35_upload(x, count + 4u);
++    ds4_gpu_tensor *mob = q35_upload(canary, count + 4u);
++    ds4_gpu_tensor *mx = ds4_gpu_tensor_view(mxb, 4, count * sizeof(float));
++    ds4_gpu_tensor *mo = ds4_gpu_tensor_view(mob, 4, count * sizeof(float));
++    q35_require(mx && mo, "create unaligned RMSNorm views");
++    RMS_NORM_REFUSAL(ds4_gpu_bonsai25_rms_norm_weight_rows_tensor(
++                         go, mx, weights, 5120u * sizeof(float), 0, 5120, 1, 0.0f),
++                     "refuse an unaligned RMSNorm input");
++    RMS_NORM_REFUSAL(ds4_gpu_bonsai25_rms_norm_weight_rows_tensor(
++                         mo, gx, weights, 5120u * sizeof(float), 0, 5120, 1, 0.0f),
++                     "refuse an unaligned RMSNorm output");
++
++    ds4_gpu_tensor *pb = q35_upload(canary, 5120u + 4u);
++    ds4_gpu_tensor *px = ds4_gpu_tensor_view(pb, 0, 5120u * sizeof(float));
++    ds4_gpu_tensor *po = ds4_gpu_tensor_view(pb, 16, 5120u * sizeof(float));
++    q35_require(px && po, "create overlapping aligned RMSNorm views");
++    RMS_NORM_REFUSAL(ds4_gpu_bonsai25_rms_norm_weight_rows_tensor(
++                         po, px, weights, 5120u * sizeof(float), 0, 5120, 1, 0.0f),
++                     "refuse partially overlapping RMSNorm rows");
++#undef RMS_NORM_REFUSAL
++
++    float *actual = q35_alloc((count + 4u) * sizeof(float));
++    q35_require(ds4_gpu_tensor_read(go, 0, actual, count * sizeof(float)) != 0, "read refusal canary");
++    q35_require(memcmp(actual, canary, count * sizeof(float)) == 0, "RMSNorm refusals preserve output");
++    q35_require(ds4_gpu_tensor_read(mob, 0, actual, (count + 4u) * sizeof(float)) != 0,
++                "read unaligned-output canary");
++    q35_require(memcmp(actual, canary, (count + 4u) * sizeof(float)) == 0,
++                "unaligned RMSNorm output refusal preserves its allocation");
++    q35_require(ds4_gpu_tensor_read(pb, 0, actual, (5120u + 4u) * sizeof(float)) != 0,
++                "read partial-overlap canary");
++    q35_require(memcmp(actual, canary, (5120u + 4u) * sizeof(float)) == 0,
++                "partial-overlap refusal preserves the shared allocation");
++
++    free(actual);
++    ds4_gpu_tensor_free(po); ds4_gpu_tensor_free(px); ds4_gpu_tensor_free(pb);
++    ds4_gpu_tensor_free(mo); ds4_gpu_tensor_free(mx);
++    ds4_gpu_tensor_free(mob); ds4_gpu_tensor_free(mxb);
++    ds4_gpu_tensor_free(small); ds4_gpu_tensor_free(go); ds4_gpu_tensor_free(gx);
++    free(weights); free(canary); free(x);
++    printf("bonsai cuda: float4 RMSNorm refusals preserve outputs\n");
++}
++
+ int main(void) {
+     q35_init();
+     /* A gate result only counts when it came from the GPU the gate names, so
+@@ -3472,6 +3752,9 @@ int main(void) {
+     q4_0_generic_fp32_case(96, 5, 3);
+     q4_0_refusals();
+     q4_0_mmq_opt_out();
++    /* These use their own deterministic fixture and no shared RNG draws. */
++    check_rms_norm_float4();
++    check_rms_norm_float4_refusals();
+     q35_cleanup();
+     printf("all Bonsai 2.5 CUDA tests passed\n");
+     return 0;
+diff --git a/tests/test_bonsai25_rms_norm_dispatch.c b/tests/test_bonsai25_rms_norm_dispatch.c
+new file mode 100644
+index 00000000..9cf671fa
+--- /dev/null
++++ b/tests/test_bonsai25_rms_norm_dispatch.c
+@@ -0,0 +1,133 @@
++/* Bonsai 2.5 weighted-RMSNorm graph-dispatch checks.
++ *
++ * Include the engine translation unit so the static graph helper is exercised
++ * directly, without adding a production test hook.  Linker wrapping records
++ * which public GPU entry the helper selects and injects one supported-launch
++ * failure.  Production objects and their dispatch behavior are unchanged. */
++#include "../ds4.c"
++#include "qwen35_cuda_test.h"
++
++static int specialized_calls;
++static int generic_calls;
++static int fail_specialized;
++
++int __real_ds4_gpu_bonsai25_rms_norm_weight_rows_tensor(
++        ds4_gpu_tensor *out, const ds4_gpu_tensor *x,
++        const void *model_map, uint64_t model_size, uint64_t weight_offset,
++        uint32_t n, uint32_t rows, float eps);
++int __real_ds4_gpu_rms_norm_weight_rows_tensor(
++        ds4_gpu_tensor *out, const ds4_gpu_tensor *x,
++        const void *model_map, uint64_t model_size, uint64_t weight_offset,
++        uint32_t n, uint32_t rows, float eps);
++
++int __wrap_ds4_gpu_bonsai25_rms_norm_weight_rows_tensor(
++        ds4_gpu_tensor *out, const ds4_gpu_tensor *x,
++        const void *model_map, uint64_t model_size, uint64_t weight_offset,
++        uint32_t n, uint32_t rows, float eps) {
++    specialized_calls++;
++    if (fail_specialized) return -1;
++    return __real_ds4_gpu_bonsai25_rms_norm_weight_rows_tensor(
++        out, x, model_map, model_size, weight_offset, n, rows, eps);
++}
++
++int __wrap_ds4_gpu_rms_norm_weight_rows_tensor(
++        ds4_gpu_tensor *out, const ds4_gpu_tensor *x,
++        const void *model_map, uint64_t model_size, uint64_t weight_offset,
++        uint32_t n, uint32_t rows, float eps) {
++    generic_calls++;
++    return __real_ds4_gpu_rms_norm_weight_rows_tensor(
++        out, x, model_map, model_size, weight_offset, n, rows, eps);
++}
++
++static void reset_dispatch(void) {
++    specialized_calls = 0;
++    generic_calls = 0;
++    fail_specialized = 0;
++}
++
++static void check_output(ds4_gpu_tensor *out, const float *input, uint32_t n,
++                         int succeeded, const char *what) {
++    float *actual = q35_alloc(5120u * sizeof(float));
++    q35_require(ds4_gpu_synchronize(), "synchronize RMSNorm dispatch");
++    q35_require(ds4_gpu_tensor_read(out, 0, actual, 5120u * sizeof(float)),
++                "read RMSNorm dispatch output");
++    for (uint32_t i = 0; i < 5120u; i++) {
++        const float expected = i < n && succeeded ? 1.0f : input[i];
++        if (actual[i] != expected) {
++            fprintf(stderr, "%s: output[%u] = %.9g, expected %.9g\n",
++                    what, i, actual[i], expected);
++            exit(1);
++        }
++    }
++    free(actual);
++}
++
++int main(void) {
++    q35_init();
++    float *weights = q35_alloc(5120u * sizeof(float));
++    float *input = q35_alloc(5120u * sizeof(float));
++    float *canary = q35_alloc(5120u * sizeof(float));
++    for (uint32_t i = 0; i < 5120u; i++) {
++        weights[i] = 1.0f;
++        input[i] = 0.25f;
++        canary[i] = -7.25f;
++    }
++    q35_require(ds4_gpu_set_model_map(weights, 5120u * sizeof(float)),
++                "bind RMSNorm dispatch weights");
++    ds4_gpu_tensor *x = q35_upload(input, 5120u);
++    ds4_gpu_tensor *out = q35_upload(canary, 5120u);
++    ds4_model model = {0};
++    model.map = (const uint8_t *)weights;
++    model.size = 5120u * sizeof(float);
++
++    /* A supported Bonsai call takes the specialized entry only. */
++    reset_dispatch();
++    g_ds4_shape.variant = DS4_VARIANT_BONSAI25;
++    q35_require(qwen35_graph_rms_norm_weight_rows(out, x, &model, 0, 5120, 1, 0.0f),
++                "supported Bonsai RMSNorm dispatch");
++    q35_require(specialized_calls == 1 && generic_calls == 0,
++                "supported Bonsai selects only the specialized entry");
++    check_output(out, canary, 5120, 1, "supported Bonsai");
++
++    /* An unsupported Bonsai shape falls through to the generic entry. */
++    q35_require(ds4_gpu_tensor_write(out, 0, canary, 5120u * sizeof(float)),
++                "reset unsupported-shape output");
++    reset_dispatch();
++    q35_require(qwen35_graph_rms_norm_weight_rows(out, x, &model, 0, 4096, 1, 0.0f),
++                "unsupported Bonsai RMSNorm fallback");
++    q35_require(specialized_calls == 1 && generic_calls == 1,
++                "unsupported Bonsai tries specialized then generic entries");
++    check_output(out, canary, 4096, 1, "unsupported Bonsai");
++
++    /* Qwen never enters the Bonsai-specialized entry. */
++    q35_require(ds4_gpu_tensor_write(out, 0, canary, 5120u * sizeof(float)),
++                "reset Qwen output");
++    reset_dispatch();
++    g_ds4_shape.variant = DS4_VARIANT_QWEN35;
++    q35_require(qwen35_graph_rms_norm_weight_rows(out, x, &model, 0, 5120, 1, 0.0f),
++                "Qwen RMSNorm dispatch");
++    q35_require(specialized_calls == 0 && generic_calls == 1,
++                "Qwen selects only the generic entry");
++    check_output(out, canary, 5120, 1, "Qwen");
++
++    /* A supported launch failure is terminal, not a second generic launch. */
++    q35_require(ds4_gpu_tensor_write(out, 0, canary, 5120u * sizeof(float)),
++                "reset launch-failure output");
++    reset_dispatch();
++    fail_specialized = 1;
++    g_ds4_shape.variant = DS4_VARIANT_BONSAI25;
++    q35_require(!qwen35_graph_rms_norm_weight_rows(out, x, &model, 0, 5120, 1, 0.0f),
++                "supported Bonsai launch failure propagates");
++    q35_require(specialized_calls == 1 && generic_calls == 0,
++                "supported launch failure does not invoke generic fallback");
++    check_output(out, canary, 5120, 0, "launch failure");
++
++    ds4_gpu_tensor_free(out);
++    ds4_gpu_tensor_free(x);
++    free(canary);
++    free(input);
++    free(weights);
++    q35_cleanup();
++    printf("bonsai cuda: weighted RMSNorm graph dispatch and launch failure pass\n");
++    return 0;
++}

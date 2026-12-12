@@ -1,0 +1,537 @@
+From 8991b3120abe51e5b270e39992eecad8c0205335 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Roch=C3=A9=20Compaan?= <roche@upfrontsoftware.co.za>
+Date: Sun, 6 Dec 2026 14:41:40 +0200
+Subject: [PATCH 43/49] perf(ds4): capture Bonsai GDN decode islands
+
+The Qwen3.5 GDN layer is position-independent once its row count, fused
+front selection and write-back mode are fixed: the conv/alpha/beta front,
+the scan and the output norm read only the model map and the graph's
+activation, history and recurrent-state buffers.  The layer body is now
+qwen4_graph_linear_encode, and qwen4_graph_linear wraps it in the existing
+decode-graph state machine for eligible calls only: Qwen3.5, one through
+eight rows, a fused GDN front, no scan snapshot and no verify/no-write-back
+forward.  The key uses variant 35 | T << 8 | no_write_back << 16 plus the
+graph's stable activation, qkv, scan-output and block buffers, so a
+different shape or forward cannot replay.  Warm and capture passes run the
+same encoder, a replay skips it, and a refused or failed capture is aborted,
+retired and re-encoded eagerly because capture executes no work.  Verify
+keeps its row-saving path.  qwen4_graph_free invalidates captured graphs
+before the graph's buffers are released, like the other graph runtimes.
+
+The green Bonsai CUDA suite gains a six-round GDN graph fixture: changing
+mixed/qkv/gate inputs, byte-exact graph-versus-eager rows for qkv, alpha,
+beta, output, state and conv history, guard-byte checks, a weight mutation
+that only a replay reading the live model map can see, an aborted capture
+with an eager retry and a dead entry that cannot replay, a rebuild after
+invalidation, and the DS4_CUDA_DECODE_GRAPHS=0 opt-out.
+
+Live one-prompt MTP-off runs go from no capture to 48 island=0 captures for
+the GDN layers and pass 5/5 prompts with the recorded log-probability deltas.
+The opt-out run captures none and passes the same way.
+
+Upstream: not offered, fork only
+Native-change: the Qwen3.5 GDN layer body is wrapped in the existing CUDA decode-graph state machine, keyed by row count and write-back mode, and graph free retires captured graphs before its buffers
+Retire-when: upstream shares a position-independent quantized GDN island capture across backends, or the Bonsai decode batch is expressed entirely as a CUDA graph
+Carried-commits: none (authored here)
+---
+ ds4.c                      |  64 ++++++-
+ tests/test_bonsai25_cuda.c | 383 +++++++++++++++++++++++++++++++++++++
+ 2 files changed, 442 insertions(+), 5 deletions(-)
+
+diff --git a/ds4.c b/ds4.c
+index 9afac0fd..7eef3b3d 100644
+--- a/ds4.c
++++ b/ds4.c
+@@ -60452,6 +60452,9 @@ static void builtin_mtp_free(ds4_builtin_mtp_state *m) {
+ 
+ static void qwen4_graph_free(ds4_qwen4_gpu_graph *g) {
+     if (!g) return;
++    /* Captured GDN graphs bake this graph's buffer addresses into their kernel
++     * nodes; retire them before the buffers go away. */
++    ds4_gpu_decode_graphs_invalidate();
+     qwen35_dflash_free(g->dflash);
+     g->dflash = NULL;
+     builtin_mtp_free(g->bmtp);
+@@ -61349,11 +61352,11 @@ static bool qwen35_graph_linear_verify(ds4_qwen4_gpu_graph *g, const ds4_model *
+ }
+ #endif
+ 
+-static bool qwen4_graph_linear(ds4_qwen4_gpu_graph *g, const ds4_model *m, const ds4_layer_weights *l,
+-                               uint32_t il, uint32_t T) {
+-#if defined(DS4_HAS_QWEN4_GPU)
+-    if (g->qwen35_no_write_back) return qwen35_graph_linear_verify(g, m, l, il, T);
+-#endif
++/* The eager GDN layer body.  The decode-graph dispatcher runs it once eagerly
++ * to warm lazy allocators, once inside the capture, and again whenever a
++ * capture cannot be used, so every path encodes the same kernels. */
++static bool qwen4_graph_linear_encode(ds4_qwen4_gpu_graph *g, const ds4_model *m,
++                                      const ds4_layer_weights *l, uint32_t il, uint32_t T) {
+     const uint32_t conv_dim = DS4_N_LIN_CONV_DIM;
+     bool paired = false;
+     if (T == 1u && !g->mtp_R && ds4_gpu_qwen4_decode_fusions_enabled() &&
+@@ -61400,6 +61403,57 @@ static bool qwen4_graph_linear(ds4_qwen4_gpu_graph *g, const ds4_model *m, const
+     return ok;
+ }
+ 
++/* Capture the position-independent GDN subgraph when every value its kernels
++ * bake in is stable.  The fused front is the one qwen4_graph_fused selects,
++ * the scan has no snapshot rows to write, and a verify/no-write-back forward
++ * takes the row-saving path before this point, which is never captured.  The
++ * key carries the row count and the write-back mode, and the graph's stable
++ * activation/state buffers, so a different shape or forward cannot replay it.
++ * A replay reads the live model map and the current buffers; a refused or
++ * failed capture executes no work, is retired, and this call's layer is
++ * encoded eagerly again. */
++static bool qwen4_graph_linear(ds4_qwen4_gpu_graph *g, const ds4_model *m,
++                               const ds4_layer_weights *l, uint32_t il, uint32_t T) {
++#if defined(DS4_HAS_QWEN4_GPU)
++    if (g->qwen35_no_write_back) return qwen35_graph_linear_verify(g, m, l, il, T);
++#endif
++#if !defined(__APPLE__) && !defined(DS4_ROCM_BUILD)
++    const bool graph_ok =
++        ds4_model_is_qwen35() &&
++        T != 0u && T <= 8u &&
++        qwen4_graph_fused(g, T) &&
++        !g->snap_after_first && !g->snap_after_second &&
++        ds4_gpu_decode_graphs_supported() != 0;
++#else
++    const bool graph_ok = false;
++#endif
++    if (!graph_ok) return qwen4_graph_linear_encode(g, m, l, il, T);
++
++    ds4_decode_graph_key key;
++    memset(&key, 0, sizeof(key));
++    key.il = il;
++    key.island = 0u;
++    key.variant = 35u | (T << 8) | ((uint32_t)g->qwen35_no_write_back << 16);
++    key.cur_hc = g->mixed;
++    key.after_attn_hc = g->qkv;
++    key.after_ffn_hc = g->lin_o;
++    key.attn_norm = g->blk;
++    for (;;) {
++        const int state = ds4_gpu_decode_graph_begin(&key);
++        if (state == 1) return true;
++        const bool ok = qwen4_graph_linear_encode(g, m, l, il, T);
++        if (state != 0) return ok;
++        if (!ok) {
++            /* The capture consumed no work; retire it and run the layer
++             * eagerly for this call. */
++            ds4_gpu_decode_graph_abort(&key);
++            continue;
++        }
++        if (ds4_gpu_decode_graph_end(&key) == 0) return true;
++        /* A failed capture is retired; retry the layer eagerly. */
++    }
++}
++
+ /* T tokens at positions pos0.. of one attention layer.  Tokens with no more
+  * complete blocks than the budget attend densely; the rest score the pooled
+  * block keys and attend their top-k blocks plus the incomplete tail.  The
+diff --git a/tests/test_bonsai25_cuda.c b/tests/test_bonsai25_cuda.c
+index c0051a88..9ccdd380 100644
+--- a/tests/test_bonsai25_cuda.c
++++ b/tests/test_bonsai25_cuda.c
+@@ -6,6 +6,7 @@
+ #include "ds4_qwen4_gdn_f32.h"
+ 
+ #include <float.h>
++#include <limits.h>
+ #include <math.h>
+ #include <stdint.h>
+ #include <stdio.h>
+@@ -2596,6 +2597,387 @@ static void check_ptq1_0_fwht_refusals(void) {
+     free(packed);
+ }
+ 
++/* ------------------------------------------------------------------ */
++/* Decode-graph capture of a static GDN subgraph                       */
++/* ------------------------------------------------------------------ */
++
++/* The production GDN layer captures one position-independent island: the
++ * fused conv/alpha/beta front, the scan, and the output norm.  This fixture
++ * drives the same public entries through the decode-graph state machine the
++ * dispatcher uses, with buffers of its own, and checks every graph result
++ * against an eager execution from the same history and state. */
++
++typedef struct {
++    const q35_arena *arena;
++    uint64_t conv_off, ssm_off, dt_off, alpha_off, beta_off, norm_off;
++    uint32_t C, E, Hk, Hv, D, CK;
++} gdn_graph_weights;
++
++typedef struct {
++    ds4_gpu_tensor *mixed, *qkv, *ga, *gb, *lin_o, *z, *state, *hist;
++    ds4_gpu_tensor *qkv_base, *ga_base, *gb_base, *o_base;
++} gdn_graph_buffers;
++
++static bool gdn_graph_encode(const gdn_graph_weights *w, const gdn_graph_buffers *b,
++                             uint64_t map_size) {
++    return ds4_gpu_qwen4_gdn_front_tensor(b->qkv, b->hist, b->mixed, b->ga, b->gb,
++                                          w->arena->base, map_size, w->conv_off,
++                                          w->alpha_off, w->beta_off, w->ssm_off, w->dt_off,
++                                          0u, 1u, w->Hk, w->Hv, w->D, w->CK, w->E,
++                                          NULL, 0u, NULL, 0u) != 0 &&
++           ds4_gpu_qwen4_gdn_scan_tensor(b->lin_o, b->state, b->qkv, b->ga, b->gb,
++                                         1u, w->Hk, w->Hv, w->D, NULL, 0u, NULL, 0u) != 0 &&
++           ds4_gpu_qwen35_gdn_out_tensor(b->lin_o, b->z, w->arena->base, w->arena->size,
++                                         w->norm_off, 1u, w->Hv, w->D, 1e-6f) != 0;
++}
++
++/* Mirror the dispatcher's loop: warm and capture encode, replay skips, and a
++ * failed capture is aborted and retried eagerly because a capture executes no
++ * work.  `refuse_capture` makes only the first capture attempt read a weight
++ * range that is too short, the way a transient encode refusal reaches the
++ * dispatcher. */
++static bool gdn_graph_step(const gdn_graph_weights *w, const gdn_graph_buffers *b,
++                           const ds4_decode_graph_key *key, int refuse_capture,
++                           int *first_state, int *encodes) {
++    int refused = 0;
++    *first_state = INT_MIN;
++    *encodes = 0;
++    for (;;) {
++        const int state = ds4_gpu_decode_graph_begin(key);
++        if (*first_state == INT_MIN) *first_state = state;
++        if (state == 1) return true;
++        const bool short_range = refuse_capture && state == 0 && !refused;
++        if (short_range) refused = 1;
++        const bool ok = gdn_graph_encode(w, b, short_range ? w->alpha_off + (uint64_t)w->Hv *
++                                                             w->E * sizeof(float) - 4u
++                                                           : w->arena->size);
++        (*encodes)++;
++        if (state != 0) return ok;
++        if (!ok) {
++            ds4_gpu_decode_graph_abort(key);
++            continue;
++        }
++        if (ds4_gpu_decode_graph_end(key) == 0) return true;
++        /* A failed capture is retired; the next begin runs eagerly. */
++    }
++}
++
++static void gdn_graph_same(const char *what, ds4_gpu_tensor *a, ds4_gpu_tensor *b,
++                           uint64_t bytes) {
++    unsigned char *ga = q35_stage(bytes), *gb = q35_stage(bytes);
++    q35_require(ds4_gpu_tensor_read(a, 0, ga, bytes) != 0 &&
++                ds4_gpu_tensor_read(b, 0, gb, bytes) != 0, what);
++    if (memcmp(ga, gb, bytes) != 0) {
++        uint64_t i = 0;
++        while (i < bytes && ga[i] == gb[i]) i++;
++        fprintf(stderr, "bonsai cuda: %s differs at byte %llu (0x%02x vs 0x%02x)\n", what,
++                (unsigned long long)i, ga[i], gb[i]);
++        exit(1);
++    }
++}
++
++static int gdn_graph_differs(ds4_gpu_tensor *a, ds4_gpu_tensor *b, uint64_t bytes) {
++    unsigned char *ga = q35_stage(bytes), *gb = q35_stage(bytes);
++    q35_require(ds4_gpu_tensor_read(a, 0, ga, bytes) != 0 &&
++                ds4_gpu_tensor_read(b, 0, gb, bytes) != 0, "GDN graph weight-change read");
++    return memcmp(ga, gb, bytes) != 0;
++}
++
++static void gdn_graph_write(ds4_gpu_tensor *t, const float *data, uint64_t bytes) {
++    q35_require(ds4_gpu_tensor_write(t, 0, data, bytes) != 0, "GDN graph input write");
++}
++
++static void gdn_graph_check_guards(const gdn_graph_buffers *b) {
++    const uint64_t qkv_bytes = ds4_gpu_tensor_bytes(b->qkv);
++    const uint64_t ab_bytes = ds4_gpu_tensor_bytes(b->ga);
++    const uint64_t out_bytes = ds4_gpu_tensor_bytes(b->lin_o);
++    gdn_ab_check_guards("GDN graph qkv guards", b->qkv_base,
++                        GDN_AB_GUARD + qkv_bytes + GDN_AB_GUARD, GDN_AB_GUARD, qkv_bytes);
++    gdn_ab_check_guards("GDN graph alpha guards", b->ga_base,
++                        GDN_AB_GUARD + ab_bytes + GDN_AB_GUARD, GDN_AB_GUARD, ab_bytes);
++    gdn_ab_check_guards("GDN graph beta guards", b->gb_base,
++                        GDN_AB_GUARD + ab_bytes + GDN_AB_GUARD, GDN_AB_GUARD, ab_bytes);
++    gdn_ab_check_guards("GDN graph output guards", b->o_base,
++                        GDN_AB_GUARD + out_bytes + GDN_AB_GUARD, GDN_AB_GUARD, out_bytes);
++}
++
++static void check_gdn_decode_graph(void) {
++    enum { Hk = 2, Hv = 4, D = 64, E = 128, CK = 4 };
++    const uint32_t C = (2u * Hk + Hv) * D, vd = Hv * D;
++    const uint64_t C_bytes = (uint64_t)C * sizeof(float);
++    const uint64_t ab_bytes = (uint64_t)Hv * sizeof(float);
++    const uint64_t o_bytes = (uint64_t)vd * sizeof(float);
++    const uint64_t state_bytes = (uint64_t)Hv * D * D * sizeof(float);
++    const uint64_t hist_bytes = (uint64_t)(CK - 1) * C * sizeof(float);
++    const uint64_t mixed_bytes = (uint64_t)E * sizeof(float);
++    const uint64_t z_bytes = o_bytes;
++    const int supported = ds4_gpu_decode_graphs_supported() != 0;
++
++    q35_arena arena;
++    q35_arena_init(&arena, 1u << 20);
++    float *conv = q35_alloc((uint64_t)C * CK * sizeof(float));
++    float *ssm_a = q35_alloc((uint64_t)Hv * sizeof(float));
++    float *dt = q35_alloc((uint64_t)Hv * sizeof(float));
++    float *alpha = q35_alloc((uint64_t)Hv * E * sizeof(float));
++    float *beta = q35_alloc((uint64_t)Hv * E * sizeof(float));
++    float *norm = q35_alloc((uint64_t)D * sizeof(float));
++    fill_signed_random(conv, (uint64_t)C * CK);
++    fill_signed_random(ssm_a, Hv);
++    fill_signed_random(dt, Hv);
++    fill_signed_random(alpha, (uint64_t)Hv * E);
++    fill_signed_random(beta, (uint64_t)Hv * E);
++    for (uint32_t i = 0; i < D; i++) norm[i] = 0.5f + (float)(i % 5u) * 0.125f;
++    gdn_graph_weights w;
++    w.arena = &arena;
++    w.conv_off = q35_arena_add(&arena, conv, (uint64_t)C * CK * sizeof(float));
++    w.ssm_off = q35_arena_add(&arena, ssm_a, (uint64_t)Hv * sizeof(float));
++    w.dt_off = q35_arena_add(&arena, dt, (uint64_t)Hv * sizeof(float));
++    w.alpha_off = q35_arena_add(&arena, alpha, (uint64_t)Hv * E * sizeof(float));
++    w.beta_off = q35_arena_add(&arena, beta, (uint64_t)Hv * E * sizeof(float));
++    w.norm_off = q35_arena_add(&arena, norm, (uint64_t)D * sizeof(float));
++    w.C = C; w.E = E; w.Hk = Hk; w.Hv = Hv; w.D = D; w.CK = CK;
++    q35_arena_bind(&arena);
++
++    gdn_graph_buffers graph;
++    memset(&graph, 0, sizeof(graph));
++    float *zero_mixed = q35_alloc(mixed_bytes), *zero_qkv = q35_alloc(C_bytes);
++    float *zero_z = q35_alloc(z_bytes), *zero_state = q35_alloc(state_bytes);
++    float *zero_hist = q35_alloc(hist_bytes);
++    memset(zero_mixed, 0, mixed_bytes);
++    memset(zero_qkv, 0, C_bytes);
++    memset(zero_z, 0, z_bytes);
++    memset(zero_state, 0, state_bytes);
++    memset(zero_hist, 0, hist_bytes);
++    graph.mixed = q35_upload(zero_mixed, E);
++    graph.z = q35_upload(zero_z, vd);
++    graph.state = q35_upload(zero_state, (uint64_t)Hv * D * D);
++    graph.hist = q35_upload(zero_hist, (uint64_t)(CK - 1) * C);
++    graph.qkv = gdn_ab_guarded(C_bytes, &graph.qkv_base);
++    graph.ga = gdn_ab_guarded(ab_bytes, &graph.ga_base);
++    graph.gb = gdn_ab_guarded(ab_bytes, &graph.gb_base);
++    graph.lin_o = gdn_ab_guarded(o_bytes, &graph.o_base);
++    q35_require(graph.mixed && graph.z && graph.state && graph.hist, "GDN graph inputs");
++
++    ds4_decode_graph_key key;
++    memset(&key, 0, sizeof(key));
++    key.il = 0u;
++    key.island = 0u;
++    key.variant = 35u | (1u << 8);
++    key.cur_hc = graph.mixed;
++    key.after_attn_hc = graph.qkv;
++    key.after_ffn_hc = graph.lin_o;
++    key.attn_norm = graph.state;
++
++    float *mixed_host = q35_alloc(mixed_bytes), *qkv_host = q35_alloc(C_bytes);
++    float *z_host = q35_alloc(z_bytes), *state_host = q35_alloc(state_bytes);
++    float *hist_host = q35_alloc(hist_bytes), *state_saved = q35_alloc(state_bytes);
++    float *hist_saved = q35_alloc(hist_bytes);
++    float *prev_qkv = q35_alloc(C_bytes), *prev_a = q35_alloc(ab_bytes);
++    float *prev_b = q35_alloc(ab_bytes), *prev_o = q35_alloc(o_bytes);
++    int first_state = 0, encodes = 0;
++    char name[160];
++
++    for (uint32_t round = 0; round < 6u; round++) {
++        const int same_inputs = round == 3u || round == 4u;
++        if (!same_inputs) {
++            fill_random(mixed_host, E);
++            fill_random(qkv_host, C);
++            fill_random(z_host, vd);
++        }
++        /* Rounds 3 and 4 repeat round 2 from its exact pre-scan state so the
++         * only intended difference is the weight mutation in round 4. */
++        if (same_inputs) {
++            gdn_graph_write(graph.state, state_saved, state_bytes);
++            gdn_graph_write(graph.hist, hist_saved, hist_bytes);
++            memcpy(state_host, state_saved, (size_t)state_bytes);
++            memcpy(hist_host, hist_saved, (size_t)hist_bytes);
++        } else {
++            q35_require(ds4_gpu_tensor_read(graph.state, 0, state_host, state_bytes) &&
++                        ds4_gpu_tensor_read(graph.hist, 0, hist_host, hist_bytes),
++                        "GDN graph state snapshot");
++        }
++        if (round == 2u) {
++            memcpy(state_saved, state_host, (size_t)state_bytes);
++            memcpy(hist_saved, hist_host, (size_t)hist_bytes);
++        }
++        if (round == 4u) {
++            /* The captured kernels must read the model map, not a snapshot. */
++            uint64_t counts[4] = { (uint64_t)C * CK, (uint64_t)Hv * E, (uint64_t)Hv * E, D };
++            uint64_t offs[4] = { w.conv_off, w.alpha_off, w.beta_off, w.norm_off };
++            for (uint32_t i = 0; i < 4u; i++) {
++                float *p = (float *)(arena.base + offs[i]);
++                for (uint64_t j = 0; j < counts[i]; j++) p[j] = p[j] * 2.0f + 0.75f;
++            }
++        }
++        gdn_graph_write(graph.mixed, mixed_host, mixed_bytes);
++        gdn_graph_write(graph.qkv, qkv_host, C_bytes);
++        gdn_graph_write(graph.z, z_host, z_bytes);
++
++        gdn_graph_buffers eager;
++        memset(&eager, 0, sizeof(eager));
++        eager.mixed = q35_upload(mixed_host, E);
++        eager.z = q35_upload(z_host, vd);
++        eager.state = q35_upload(state_host, (uint64_t)Hv * D * D);
++        eager.hist = q35_upload(hist_host, (uint64_t)(CK - 1) * C);
++        eager.qkv = gdn_ab_guarded(C_bytes, &eager.qkv_base);
++        eager.ga = gdn_ab_guarded(ab_bytes, &eager.ga_base);
++        eager.gb = gdn_ab_guarded(ab_bytes, &eager.gb_base);
++        eager.lin_o = gdn_ab_guarded(o_bytes, &eager.o_base);
++        q35_require(eager.mixed && eager.z && eager.state && eager.hist, "GDN eager inputs");
++        gdn_graph_write(eager.qkv, qkv_host, C_bytes);
++        q35_require(gdn_graph_encode(&w, &eager, arena.size), "GDN eager execution");
++
++        q35_require(gdn_graph_step(&w, &graph, &key, 0, &first_state, &encodes),
++                    "GDN graph round");
++        const int want_state = !supported ? -1 : round == 0u ? -1 : round == 1u ? 0 : 1;
++        q35_require(first_state == want_state, "GDN graph state sequence");
++        q35_require(encodes == (first_state == 1 ? 0 : 1), "GDN graph encode count");
++
++        snprintf(name, sizeof(name), "GDN graph round %u qkv", round);
++        gdn_graph_same(name, graph.qkv, eager.qkv, C_bytes);
++        snprintf(name, sizeof(name), "GDN graph round %u alpha", round);
++        gdn_graph_same(name, graph.ga, eager.ga, ab_bytes);
++        snprintf(name, sizeof(name), "GDN graph round %u beta", round);
++        gdn_graph_same(name, graph.gb, eager.gb, ab_bytes);
++        snprintf(name, sizeof(name), "GDN graph round %u output", round);
++        gdn_graph_same(name, graph.lin_o, eager.lin_o, o_bytes);
++        snprintf(name, sizeof(name), "GDN graph round %u state", round);
++        gdn_graph_same(name, graph.state, eager.state, state_bytes);
++        snprintf(name, sizeof(name), "GDN graph round %u history", round);
++        gdn_graph_same(name, graph.hist, eager.hist, hist_bytes);
++        gdn_graph_check_guards(&graph);
++        gdn_graph_check_guards(&eager);
++
++        if (round == 2u || round == 3u) {
++            q35_require(ds4_gpu_tensor_read(graph.qkv, 0, prev_qkv, C_bytes) &&
++                        ds4_gpu_tensor_read(graph.ga, 0, prev_a, ab_bytes) &&
++                        ds4_gpu_tensor_read(graph.gb, 0, prev_b, ab_bytes) &&
++                        ds4_gpu_tensor_read(graph.lin_o, 0, prev_o, o_bytes),
++                        "GDN graph previous round read");
++        }
++        if (round == 4u) {
++            /* The same inputs and pre-scan state: only the new weights can
++             * change qkv/alpha/beta, and a replayed capture must see them. */
++            ds4_gpu_tensor *old_qkv = q35_upload(prev_qkv, C);
++            ds4_gpu_tensor *old_ga = q35_upload(prev_a, Hv);
++            ds4_gpu_tensor *old_gb = q35_upload(prev_b, Hv);
++            ds4_gpu_tensor *old_o = q35_upload(prev_o, vd);
++            q35_require(old_qkv && old_ga && old_gb && old_o, "GDN graph old rows");
++            fprintf(stderr, "bonsai cuda: GDN graph weight change qkv diff %d alpha diff %d "
++                    "beta diff %d output diff %d\n",
++                    gdn_graph_differs(graph.qkv, old_qkv, C_bytes),
++                    gdn_graph_differs(graph.ga, old_ga, ab_bytes),
++                    gdn_graph_differs(graph.gb, old_gb, ab_bytes),
++                    gdn_graph_differs(graph.lin_o, old_o, o_bytes));
++            q35_require(gdn_graph_differs(graph.qkv, old_qkv, C_bytes),
++                        "GDN graph replay reads the new conv weights");
++            q35_require(gdn_graph_differs(graph.ga, old_ga, ab_bytes),
++                        "GDN graph replay reads the new alpha weights");
++            q35_require(gdn_graph_differs(graph.gb, old_gb, ab_bytes),
++                        "GDN graph replay reads the new beta weights");
++            ds4_gpu_tensor_free(old_o); ds4_gpu_tensor_free(old_gb);
++            ds4_gpu_tensor_free(old_ga); ds4_gpu_tensor_free(old_qkv);
++        }
++        if (round == 5u) q35_require(ds4_gpu_synchronize() != 0, "GDN graph final replay sync");
++        ds4_gpu_tensor_free(eager.lin_o); ds4_gpu_tensor_free(eager.o_base);
++        ds4_gpu_tensor_free(eager.gb); ds4_gpu_tensor_free(eager.gb_base);
++        ds4_gpu_tensor_free(eager.ga); ds4_gpu_tensor_free(eager.ga_base);
++        ds4_gpu_tensor_free(eager.qkv); ds4_gpu_tensor_free(eager.qkv_base);
++        ds4_gpu_tensor_free(eager.hist); ds4_gpu_tensor_free(eager.state);
++        ds4_gpu_tensor_free(eager.z); ds4_gpu_tensor_free(eager.mixed);
++    }
++    printf("  GDN decode graph: six rounds, changing inputs, changed weights, guards, %s\n",
++           supported ? "capture and replay" : "opt-out eager");
++
++    /* Abort and rebuild: a capture round whose encode refuses must leave the
++     * key dead, rerun eagerly, and only capture again after the invalidation
++     * the graph free path performs. */
++    float *state0 = q35_alloc(state_bytes), *hist0 = q35_alloc(hist_bytes);
++    q35_require(ds4_gpu_tensor_read(graph.state, 0, state0, state_bytes) &&
++                ds4_gpu_tensor_read(graph.hist, 0, hist0, hist_bytes),
++                "GDN graph abort snapshot");
++    fill_random(mixed_host, E);
++    fill_random(qkv_host, C);
++    fill_random(z_host, vd);
++    gdn_graph_write(graph.state, state0, state_bytes);
++    gdn_graph_write(graph.hist, hist0, hist_bytes);
++    gdn_graph_write(graph.mixed, mixed_host, mixed_bytes);
++    gdn_graph_write(graph.qkv, qkv_host, C_bytes);
++    gdn_graph_write(graph.z, z_host, z_bytes);
++    key.il = 1u;
++    if (supported) {
++        q35_require(gdn_graph_step(&w, &graph, &key, 0, &first_state, &encodes) &&
++                    first_state == -1 && encodes == 1,
++                    "GDN graph warm before the aborted capture");
++        /* The capture attempt is the second sight of the key. */
++        gdn_graph_write(graph.state, state0, state_bytes);
++        gdn_graph_write(graph.hist, hist0, hist_bytes);
++        gdn_graph_write(graph.mixed, mixed_host, mixed_bytes);
++        gdn_graph_write(graph.qkv, qkv_host, C_bytes);
++        gdn_graph_write(graph.z, z_host, z_bytes);
++        q35_require(gdn_graph_step(&w, &graph, &key, 1, &first_state, &encodes),
++                    "GDN graph aborted capture retry");
++        q35_require(first_state == 0 && encodes == 2,
++                    "GDN graph abort reruns eagerly after a refused capture");
++        gdn_graph_buffers eager;
++        memset(&eager, 0, sizeof(eager));
++        eager.mixed = q35_upload(mixed_host, E);
++        eager.z = q35_upload(z_host, vd);
++        eager.state = q35_upload(state0, (uint64_t)Hv * D * D);
++        eager.hist = q35_upload(hist0, (uint64_t)(CK - 1) * C);
++        eager.qkv = gdn_ab_guarded(C_bytes, &eager.qkv_base);
++        eager.ga = gdn_ab_guarded(ab_bytes, &eager.ga_base);
++        eager.gb = gdn_ab_guarded(ab_bytes, &eager.gb_base);
++        eager.lin_o = gdn_ab_guarded(o_bytes, &eager.o_base);
++        q35_require(eager.mixed && eager.z && eager.state && eager.hist, "GDN abort eager inputs");
++        gdn_graph_write(eager.qkv, qkv_host, C_bytes);
++        q35_require(gdn_graph_encode(&w, &eager, arena.size), "GDN abort eager retry");
++        gdn_graph_same("GDN abort retry qkv", graph.qkv, eager.qkv, C_bytes);
++        gdn_graph_same("GDN abort retry state", graph.state, eager.state, state_bytes);
++        gdn_graph_same("GDN abort retry history", graph.hist, eager.hist, hist_bytes);
++        gdn_graph_check_guards(&graph);
++        ds4_gpu_tensor_free(eager.lin_o); ds4_gpu_tensor_free(eager.o_base);
++        ds4_gpu_tensor_free(eager.gb); ds4_gpu_tensor_free(eager.gb_base);
++        ds4_gpu_tensor_free(eager.ga); ds4_gpu_tensor_free(eager.ga_base);
++        ds4_gpu_tensor_free(eager.qkv); ds4_gpu_tensor_free(eager.qkv_base);
++        ds4_gpu_tensor_free(eager.hist); ds4_gpu_tensor_free(eager.state);
++        ds4_gpu_tensor_free(eager.z); ds4_gpu_tensor_free(eager.mixed);
++        q35_require(ds4_gpu_decode_graph_begin(&key) == -1,
++                    "a dead GDN graph entry cannot replay");
++        ds4_gpu_decode_graphs_invalidate();
++        q35_require(ds4_gpu_decode_graph_begin(&key) == -1 &&
++                    gdn_graph_encode(&w, &graph, arena.size),
++                    "GDN graph warm after invalidation");
++        q35_require(ds4_gpu_decode_graph_begin(&key) == 0 &&
++                    gdn_graph_encode(&w, &graph, arena.size) &&
++                    ds4_gpu_decode_graph_end(&key) == 0,
++                    "GDN graph captures again after invalidation");
++        q35_require(ds4_gpu_decode_graph_begin(&key) == 1 &&
++                    ds4_gpu_synchronize() != 0,
++                    "GDN graph replays after rebuild");
++    } else {
++        q35_require(ds4_gpu_decode_graph_begin(&key) == -1,
++                    "graphs disabled: GDN capture reports unsupported");
++        q35_require(gdn_graph_encode(&w, &graph, arena.size),
++                    "graphs disabled: GDN eager path still runs");
++        q35_require(ds4_gpu_synchronize() != 0, "graphs disabled: eager sync");
++    }
++
++    free(state0); free(hist0);
++    free(prev_o); free(prev_b); free(prev_a); free(prev_qkv);
++    free(hist_saved); free(state_saved); free(hist_host); free(state_host);
++    free(z_host); free(qkv_host); free(mixed_host);
++    ds4_gpu_tensor_free(graph.lin_o); ds4_gpu_tensor_free(graph.o_base);
++    ds4_gpu_tensor_free(graph.gb); ds4_gpu_tensor_free(graph.gb_base);
++    ds4_gpu_tensor_free(graph.ga); ds4_gpu_tensor_free(graph.ga_base);
++    ds4_gpu_tensor_free(graph.qkv); ds4_gpu_tensor_free(graph.qkv_base);
++    ds4_gpu_tensor_free(graph.hist); ds4_gpu_tensor_free(graph.state);
++    ds4_gpu_tensor_free(graph.z); ds4_gpu_tensor_free(graph.mixed);
++    free(zero_hist); free(zero_state); free(zero_z); free(zero_qkv); free(zero_mixed);
++    q35_arena_free(&arena);
++    free(norm); free(beta); free(alpha); free(dt); free(ssm_a); free(conv);
++}
++
+ int main(void) {
+     q35_init();
+     /* A gate result only counts when it came from the GPU the gate names, so
+@@ -2636,6 +3018,7 @@ int main(void) {
+     check_ptq1_0_fwht_perms();
+     check_ptq1_0_fwht_nonfinite();
+     check_ptq1_0_fwht_refusals();
++    check_gdn_decode_graph();
+     q35_cleanup();
+     printf("all Bonsai 2.5 CUDA tests passed\n");
+     return 0;
