@@ -53,6 +53,28 @@ and finishes with the layer-end norm. Today it runs eagerly on every layer.
 Expected effect: most of the 6 055 eager PTQ launches per run move into graphs,
 which is the largest single share of the 1.91 ms/token eager-launch cost.
 
+### Task 1 investigation notes
+
+Islands today: island 0 is gated on `DS4_N_HC == 4`, so Bonsai never takes it.
+Island 1 is the attention-output-to-layer-end suffix and Bonsai only reaches it
+on its GDN layers. The trace agrees: the captured set is `conv`, `gdn_prep`,
+`gdn_scan`, `gdn_out`, the FWHT producer and 40 % of the PTQ products, while
+attention layers run their prefix, attention group, and whole MLP eagerly.
+
+The MLP tail's encode surface is already public:
+`ds4_gpu_bonsai25_rms_norm_weight_rows_tensor`,
+`ds4_gpu_bonsai25_ptq1_0_fwht_mm_tensor` (gate and up, then down),
+`ds4_gpu_swiglu_tensor`, and `ds4_gpu_add_tensor` for the residual. No new
+kernel is needed; the work is the island key, the dispatcher wiring, and the
+refusal conditions.
+
+Open question for the test: the existing fixtures drive the decode-graph state
+machine with their own encode function, so a fixture alone would pass without
+any production change. The failing test must therefore be dispatcher-level: run
+a second identical decode step and assert the MLP-tail island replayed. Pick the
+observation point (a replay counter or the existing graph support/state entry)
+before writing the test, so the test cannot pass on a fixture-only change.
+
 ## Task 2 — Capture the eager prefix up to attention
 
 Norms and QKV projections before attention are position-independent, but the
