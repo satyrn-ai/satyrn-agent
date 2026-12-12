@@ -75,7 +75,7 @@ a second identical decode step and assert the MLP-tail island replayed. Pick the
 observation point (a replay counter or the existing graph support/state entry)
 before writing the test, so the test cannot pass on a fixture-only change.
 
-### Task 1 test seam (decided)
+### Task 1 test seam (superseded by the correction below)
 
 `ds4_cuda.cu` already counts `g_decode_graph_captures` and
 `g_decode_graph_replays`, but nothing exposes them, and the island logic lives
@@ -95,6 +95,37 @@ and buffers, then asserts:
 That test fails today because the entry does not exist, and it cannot pass on a
 fixture-only change. The counters stay internal; the test reads them through the
 new entry's return value, not through a new test-only API.
+
+### Task 1 test seam (corrected)
+
+The entry above cannot exist in the CUDA layer. The production MLP tail is
+dispatcher code, in `qwen35_graph_forward_tokens`:
+
+```c
+rms_norm_weight_rows(mixed, R, l->ffn_norm)
+qwen4_graph_gemv(ffn_gate, l->ffn_gate, mixed)
+qwen4_graph_gemv(ffn_up,   l->ffn_up,   mixed)
+swiglu(ffn_mid, ffn_gate, ffn_up, T * F)
+qwen4_graph_gemv(blk,      l->ffn_down, ffn_mid)
+add(R, R, blk, T * E)
+```
+
+Both `rms_norm_weight_rows` and `qwen4_graph_gemv` already dispatch to the
+Bonsai entries, so the island wraps this sequence rather than replacing it.
+
+Corrected seam: extract this sequence into one dispatcher function that owns its
+island key, mirroring `island_b_ok`, and call it from the layer loop. The test
+must then be model-backed, in `tests/test_bonsai25_live.c`:
+
+1. run one decode with graphs enabled and one with graphs disabled, and assert
+   identical tokens and identical logits bytes;
+2. assert the decode-graph replay count per token is at least the trunk layer
+   count, which only holds once every layer's MLP tail replays. Today it is
+   about 48 per token (GDN layers only) against a 64-layer trunk.
+
+Observation needs one public session accessor for the replay counter, beside the
+existing `ds4_gpu_decode_graphs_supported`. That is engine observability, not a
+test-only seam.
 
 ## Task 2 — Capture the eager prefix up to attention
 
