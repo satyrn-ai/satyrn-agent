@@ -2977,3 +2977,106 @@ from `11.525415` to `12.879605 µs`. The native experiment was reset to
 `d11f7669010b7ffefe421455d38547329795fc7e`; no live throughput, patch export,
 or issue-level acceptance claim follows. Full measurements and commands are
 in `.superpowers/sdd/2026-12-11-bonsai-25-gdn-conv-prep/`.
+
+## 2026-12-12 eight-lane GDN scan: verify-only accepted
+
+### Implementation and identities
+
+Native commit `d43024a308dd7e597b759bac33ceaf24439be115` adds an eight-lane
+D=128 scan. Patch `0050-perf-ds4-add-exact-eight-lane-GDN-scan.patch` exports
+that commit with full provenance and the MIT license for the adapted source.
+The final dispatch serves only four-row verify. Ordinary decoding stays on the
+old scan. The public entries, generic scan, and graph call sites did not change.
+Evidence and exact commands are under
+`.superpowers/sdd/2026-12-12-bonsai-25-gdn-scan/`.
+
+### Numerical, dispatch, and memory gates
+
+The public-entry fixtures compare old and new output bytes, final-state bytes,
+snapshots, input bytes, and guard bytes. They cover mixed magnitudes, zero rows,
+D=64, T=2, T=3, unaligned input, and the global fallback. Verify also leaves its
+input state unchanged. Deliberate wrong-lane and reduction-order mutations fail
+at output bytes 0 and 8. The restored fixtures pass. Ordinary, verify, and
+model-backed MTP memchecks each report zero errors.
+
+Both initial L8 variants use 56 registers and no spills. Final CUPTI dispatch
+checks pass eight cases. Eligible verify uses `gdn_scan_l8`; ordinary and every
+fallback use `gdn_scan`. Apple preprocessing contains no L8 symbol or fallback
+reference. This is a source audit, not a macOS build or run.
+
+### Standalone performance gates
+
+Each arm used nine warmups and 21 measured pairs at `Hk=16,Hv=48,D=128`. The
+analyzer used `random.Random(59)`, 10,000 paired resamples, and sorted element
+9499 for the 95% upper bound. Raw nanosecond durations and the analyzer are in
+the evidence directory.
+
+| Shape | Old mean | L8 mean | Mean ratio | Upper bound | Rule | Result |
+| --- | ---: | ---: | ---: | ---: | --- | --- |
+| Ordinary T=1 | 7212.238 ns | 6055.571 ns | 0.839624 | 0.894481 | ratio <= 0.95 | PASS |
+| Verify T=4 | 14482.381 ns | 8330.714 ns | 0.575231 | 0.616944 | ratio <= 0.90 | PASS |
+| Ordinary T=2 | 8545.524 ns | 8519.667 ns | 0.996974 | 1.007021 | no threshold | REPORTED |
+
+Both T=2 arms use the old `gdn_scan` fallback. Its ratio and upper bound are
+descriptive. An upper bound above 1 does not fail a promotion gate.
+
+### Live acceptance and ordinary rejection
+
+The live configurations isolate the candidates in one binary. A disables all
+L8. B disables ordinary L8 and retains verify L8. C enables both candidates.
+Each gate used one warmup per configuration and five fresh alternating pairs.
+All 35 executions produced exact five-prompt tokens and valid selected
+log-probability bounds. Three-draft counters stayed `102/37/139/4/0` for drafts
+offered, verify calls, verify rows, max rows, and serial calls. MTP-off counters
+stayed zero.
+
+| Gate | First median | Second median | Ratio | Result |
+| --- | ---: | ---: | ---: | --- |
+| A/B, three drafts | A 120.676 | B 133.393 | 1.105380 | PASS |
+| A/C, MTP off | A 67.002 | C 67.973 | 1.014501 | PASS |
+| B/C, three drafts | B 128.894 | C 124.430 | 0.965367 | FAIL |
+
+The A/B samples were A `120.676, 128.219, 129.688, 114.943, 120.253` and B
+`136.705, 134.635, 124.779, 133.393, 121.877` tok/s. The A/C samples were A
+`72.851, 67.291, 64.468, 67.002, 65.072` and C
+`62.477, 62.647, 68.023, 68.642, 67.973` tok/s. The B/C samples were B
+`132.655, 131.536, 125.013, 124.468, 128.894` and C
+`124.430, 121.877, 126.676, 129.955, 123.406` tok/s.
+
+Ordinary L8 failed the required B/C comparison. The exported source therefore
+removes ordinary dispatch and its ordinary-only environment switch. The earlier
+A/B result remains valid because verify code and inputs did not change. The
+final verify-only source also passed a fresh MTP-off run with 5/5 exact prompts,
+no truncation, and worst deltas `0.079053` absolute and `0.057912` relative.
+That run is a correctness regression, not an MTP-off speed claim.
+
+Historical medians remain `83.641` tok/s off and `159.681` tok/s with three
+drafts. They did not replace the fresh paired gates. The full targets remain
+`100.39` and `176.71` tok/s. Neither fresh distribution reaches those targets.
+
+### Native, export, and outer gates
+
+Qwen host and graph-oracle suites, generic CUDA quant/recurrent/attention,
+Bonsai host/CUDA, ordinary graph capture/replay, and host/model-backed MTP pass.
+The full `tests/test_qwen4_cuda` binary stops at
+`multi gemv out0 type 12 rows 64 T=2`: got `0.027601`, reference `0.023279`,
+absolute delta `0.004322`, relative delta `0.004476`. A clean build of exact
+parent `d11f7669010b7ffefe421455d38547329795fc7e` fails with identical values.
+This pre-existing limitation is not an L8 regression. The focused scan tests
+pass separately.
+
+Two final exports are byte-idempotent. Pristine reconstruction, an explicit CPU
+build, and an explicit `sm_86` CUDA build pass. The reconstructed tree also
+builds and passes both focused ordinary and verify fixtures. All static hooks
+pass. The shell suite passes 50/50. The model-free suite passes 493 tests with
+100% statement and branch coverage.
+
+The fresh whole-change review found no Critical issues. Its two Important
+evidence gaps were T=2 timing and focused checks from the reconstruction. Both
+gaps were closed and independently rechecked. The final re-review found no
+Critical or Important issues and approved the outer commit. Independent
+unaligned-output and unaligned-state cases remain an optional coverage gap.
+
+Issue 59 stays open. This stage proves a bounded three-draft verify improvement
+on the RTX 3090. It does not prove an MTP-off improvement, full target parity,
+or macOS runtime behavior.

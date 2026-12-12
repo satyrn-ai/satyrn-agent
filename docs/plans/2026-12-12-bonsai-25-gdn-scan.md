@@ -44,41 +44,41 @@
 - Consumes: existing `ds4_gpu_qwen4_gdn_scan_tensor(...)` and `ds4_gpu_qwen35_gdn_scan_verify_tensor(...)`; signatures and return conventions stay unchanged.
 - Produces: `gdn_scan_l8<WRITE>` with a distinct CUPTI name; global fallback `DS4_QWEN4_NO_GDN_L8`; ordinary-only fallback `DS4_QWEN4_NO_GDN_L8_ORDINARY`.
 
-- [ ] **Step 1: Add failing ordinary/verify oracles and dispatch checks**
+- [x] **Step 1: Add failing ordinary/verify oracles and dispatch checks**
 
 Add `DS4_TEST_QWEN4_GDN_SCAN_ONLY=1` and `DS4_TEST_BONSAI25_GDN_SCAN_ONLY=1` fixtures. Use identical inputs and separate buffers through the existing public entries, toggling only the environment fallbacks. Cover ordinary T=1 with no/one/two snapshots, mixed-magnitude values, zero rows, state/output/guards, D=64, T=2, unaligned input, and forced fallback. Cover verify T=4 output, unchanged source state, guards, D=64, T!=4, and forced fallback.
 
 Reuse the CUPTI setup from `.superpowers/sdd/2026-12-11-bonsai-25-gdn-conv-prep/gdn_front_bench.c` and extend the ignored harness to require `gdn_scan_l8` on eligible measurement calls and `gdn_scan` on each fallback. Do not add a public test entry or production result counter.
 
-- [ ] **Step 2: Run the focused gate and verify RED**
+- [x] **Step 2: Run the focused gate and verify RED**
 
 ```bash
 tools/ds4-cuda.sh make -C .ds4/tree CUDA_ARCH=sm_86 -j12 \
-  tests/test_qwen4_kernels tests/test_bonsai25_cuda
-DS4_TEST_QWEN4_GDN_SCAN_ONLY=1 .ds4/tree/tests/test_qwen4_kernels
+  tests/test_qwen4_cuda tests/test_bonsai25_cuda
+DS4_TEST_QWEN4_GDN_SCAN_ONLY=1 .ds4/tree/tests/test_qwen4_cuda
 DS4_TEST_BONSAI25_GDN_SCAN_ONLY=1 .ds4/tree/tests/test_bonsai25_cuda
 # Build and run the ignored CUPTI dispatch harness.
 ```
 
 Expected: old/old byte comparisons are stable, but the combined gate FAILS because no eligible call produces `gdn_scan_l8`. Save `gdn-scan-red.log` and the CUPTI records.
 
-- [ ] **Step 3: Implement the exact D=128 L8 kernel and provenance**
+- [x] **Step 3: Implement the exact D=128 L8 kernel and provenance**
 
 Implement the spec's 128-thread layout: eight blocks per value head, four columns per warp, one column per eight-lane group, and 16 state floats per lane. Map `key_row(m,i)=4*n+32*m+i`; stage K and four rows of 16 outputs in static shared memory; use `__launch_bounds__(128)` and aligned float4 accesses where eligible.
 
 Use `__fadd_rn((p0+p2),(p1+p3))` followed by xor 4/2/1. Preserve the existing decay, update, delta, output, snapshot, and WRITE statements exactly. Add the PrismML/Yukon revision comment and upstream MIT license without copying PrismML's row mapping.
 
-- [ ] **Step 4: Enable both measurement dispatches with narrow fallback**
+- [x] **Step 4: Enable both measurement dispatches with narrow fallback**
 
 In the ordinary public entry select L8 only for D=128/T=1, aligned pointers, and both environment switches unset. In verify select L8 only for D=128/T=4, aligned pointers, and the global switch unset. Evaluate switches per dispatch. Leave every other shape and the generic kernel unchanged. Do not modify ds4.c, ds4_gpu.h, or Apple preprocessing.
 
-- [ ] **Step 5: Run focused green, mutation, and sanitizer checks**
+- [x] **Step 5: Run focused green, mutation, and sanitizer checks**
 
 Rerun Step 2, then repeat with one deliberate wrong-lane grouping and one reduction-order mutation. Each mutation must fail the byte oracle; restore the exact implementation and rerun green. Run both focused fixtures under compute-sanitizer memcheck.
 
 Expected: eligible/fallback CUPTI names are correct, every byte and guard matches, both mutations fail as intended, restored tests pass, and memcheck reports zero errors. Save build/register/SASS evidence; treat any compiler spill as a performance defect to fix before timing.
 
-- [ ] **Step 6: Commit the native measurement implementation**
+- [x] **Step 6: Commit the native measurement implementation**
 
 ```bash
 git -C .ds4/tree add ds4_qwen4_cuda.cuh ds4_qwen35_cuda.cuh \
@@ -97,19 +97,19 @@ git -C .ds4/tree commit -m "perf(ds4): add exact eight-lane GDN scan"
 - Consumes: both candidates and fallback controls from Task 1.
 - Produces: either verify-only export dispatch or verify-plus-ordinary dispatch, with a reproducible standalone decision.
 
-- [ ] **Step 1: Run the normative CUPTI timing experiment**
+- [x] **Step 1: Run the normative CUPTI timing experiment**
 
 Measure `gdn_scan` and `gdn_scan_l8` through the real public entries at production shape. Use nine warmups per arm and 21 measured pairs for ordinary T=1 and verify T=4, alternating order and resetting identical state. Record ordinary T=2 only as an unchanged-fallback check.
 
 Implement the spec exactly with `random.Random(59)`, 10,000 paired index resamples, ratio of resampled mean durations, sorted element 9499, and no interpolation or NumPy dependency. Save the analyzer and all raw durations.
 
-- [ ] **Step 2: Apply the strict stop/promotion rules**
+- [x] **Step 2: Apply the strict stop/promotion rules**
 
 Expected verify: mean ratio `<=0.90` and upper bound `<1.0`. If verify fails, stop this plan, preserve evidence, reset native to `d11f7669010b7ffefe421455d38547329795fc7e`, record the negative result in the spec/plan/report, and do not export or run live acceptance.
 
 Expected ordinary promotion: mean ratio `<=0.95` and upper bound `<1.0`. If ordinary fails, remove only its L8 dispatch, ordinary-only fallback, and obsolete L8 dispatch expectation; retain its old-path fallback tests. If ordinary passes, retain both candidates and both fallback controls. Do not relax either threshold.
 
-- [ ] **Step 3: Verify final dispatch, graph, MTP, and generic behavior**
+- [x] **Step 3: Verify final dispatch, graph, MTP, and generic behavior**
 
 ```bash
 tools/ds4-cuda.sh make -C .ds4/tree CUDA_ARCH=sm_86 -j12 \
@@ -119,13 +119,18 @@ tools/ds4-cuda.sh make -C .ds4/tree CUDA_ARCH=sm_86 -j12 \
 
 Expected: final eligible/fallback CUPTI names match the export decision; ordinary graph capture/replay passes; verify captures no GDN graph; full/partial/zero acceptance, commit replay, counters, exact tokens, host/model-backed MTP, and generic Qwen suites pass. Audit preprocessed Apple source for no new L8 reference or call site; do not claim a macOS run.
 
-- [ ] **Step 4: Amend the single native change**
+- [x] **Step 4: Amend the single native change**
 
 ```bash
 git -C .ds4/tree add ds4_qwen4_cuda.cuh ds4_qwen35_cuda.cuh \
   tests/test_qwen4_kernels.c tests/test_bonsai25_cuda.c
 git -C .ds4/tree commit --amend --no-edit
 ```
+
+Tasks 1 and 2 measured a temporary both-dispatch candidate. Task 3 rejected
+ordinary L8 through the B/C live gate. Final native commit `d43024a3` and patch
+`0050` therefore contain verify-only dispatch. The completed checkboxes above
+record the measurement work, not ordinary promotion.
 
 ### Task 3: Live Acceptance, Export, Review, and Outer Commit
 
@@ -139,19 +144,19 @@ git -C .ds4/tree commit --amend --no-edit
 - Consumes: amended native commit, final A/B/C configurations, and all prior evidence.
 - Produces: reconstructed patch `0050`, measured issue 59 report, and one outer Conventional Commit; a rejected experiment instead produces only negative-result documentation.
 
-- [ ] **Step 1: Run isolated live parity and five-pair throughput gates**
+- [x] **Step 1: Run isolated live parity and five-pair throughput gates**
 
 Reuse the previous stage's live corpus harness and save exact commands/logs. Define A=all old, B=verify L8 only, C=verify+ordinary. Alternate five fresh pairs for A/B with three drafts; add A/C MTP-off and B/C three-draft pairs only if ordinary passed standalone. Run an MTP-off correctness regression for verify-only export.
 
 Expected: exact 24-token continuations, selected-log-probability bounds, stable MTP counters, and improved fresh medians in every applicable comparison. Report historical `83.641/159.681 tok/s` and full targets `100.39/176.71 tok/s` without substituting them for fresh A/B/C gates. If ordinary fails either live comparison, retain B; if verify fails A/B, stop and record the rejection without export.
 
-- [ ] **Step 2: Run complete native and sanitizer regressions**
+- [x] **Step 2: Run complete native and sanitizer regressions**
 
 Run Qwen host/oracle/graph, Qwen CUDA quant/recurrent/attention, Qwen4 CUDA, Bonsai host/CUDA/MTP CUDA/model-backed MTP, and memcheck on the focused scan and model-backed MTP path.
 
 Expected: all applicable suites pass and memcheck reports zero errors. Record unrelated pre-existing limitations exactly; do not weaken tests or claim to fix unrelated failures.
 
-- [ ] **Step 3: Export and reconstruct patch 0050**
+- [x] **Step 3: Export and reconstruct patch 0050**
 
 ```bash
 devenv shell -- ds4-export
@@ -161,7 +166,7 @@ devenv shell -- ds4-check --model qwen35
 
 Expected: one new patch with `Reference`, `Upstream`, `Native-change`, `Retire-when`, final native hash in `From`, and `Carried-commits`; second export is byte-idempotent; pristine CPU and explicit `sm_86` CUDA reconstruction pass. On rejection, skip this step and reset native to the baseline instead.
 
-- [ ] **Step 4: Run outer gates and record the measured outcome**
+- [x] **Step 4: Run outer gates and record the measured outcome**
 
 ```bash
 uv run --frozen prek run --all-files --show-diff-on-failure
@@ -173,11 +178,11 @@ uv run --frozen pytest tests/e2e/model_free \
 
 Expected: all static hooks pass, shell 50/50 passes, and model-free tests retain 100% statement/branch coverage. Append correctness, standalone ratios/confidence bounds, live distributions, dispatch scope, and remaining-gap evidence to the report. Mark the spec/plan complete or rejected without closing issue 59 unless both full targets pass.
 
-- [ ] **Step 5: Obtain fresh whole-change review and resolve findings**
+- [x] **Step 5: Obtain fresh whole-change review and resolve findings**
 
 Dispatch a fresh read-only `reviewer` with the spec, plan, complete native diff or rejection evidence, exported patch when present, and validation report. Address every critical/important finding, rerun affected gates, and re-review amendments. No production test-only seam, numerics relaxation, or performance-gate waiver is acceptable.
 
-- [ ] **Step 6: Commit the outer result and verify cleanliness**
+- [x] **Step 6: Commit the outer result and verify cleanliness**
 
 On pass, stage only patch `0050`, this spec, this plan, and the validation report:
 

@@ -251,3 +251,38 @@ open a PR.
 - Keep generic-kernel source unchanged so its oracle and fallback remain stable.
 - The performance analyzer belongs in the ignored evidence directory, not in
   production code or the installed test suite.
+
+## Final outcome (2026-12-12)
+
+The stage exports verify-only L8 in native commit
+`d43024a308dd7e597b759bac33ceaf24439be115` and patch `0050`. Ordinary L8 is
+absent from the final source, together with `DS4_QWEN4_NO_GDN_L8_ORDINARY`.
+The global fallback and old generic scan remain.
+
+Both standalone gates pass. Ordinary has mean ratio `0.839624` and upper bound
+`0.894481`. Verify has mean ratio `0.575231` and upper bound `0.616944`. The
+normative run used nine warmups, 21 pairs, `random.Random(59)`, 10,000 paired
+resamples, and sorted element 9499. The descriptive T=2 fallback check reports
+`8545.524/8519.667 ns` old/new means, ratio `0.996974`, and upper bound
+`1.007021`. Both arms use `gdn_scan`, and no promotion threshold applies.
+
+Live A/B with three drafts passes with medians `120.676` to `133.393` tok/s.
+Ordinary A/C with MTP off passes with medians `67.002` to `67.973` tok/s.
+Ordinary B/C with three drafts fails with medians `128.894` to `124.430` tok/s.
+The design therefore requires ordinary removal despite its two earlier passes.
+All live runs have exact tokens, valid log-probability bounds, and stable
+counters. The final verify-only source also passes the MTP-off correctness
+regression.
+
+Focused bytes, mutations, dispatch, graph, MTP, generic Qwen, memcheck, export,
+reconstruction, and outer gates pass. Both focused fixtures also pass from the
+pristine reconstruction. The full Qwen4 CUDA binary has a pre-existing GEMV
+tolerance failure. Exact parent `d11f7669` reproduces the
+same values. Apple preprocessing excludes all L8 symbols. No macOS run is
+claimed. The final re-review found no Critical or Important issues and approved
+the outer commit. Independent unaligned-output and unaligned-state cases remain
+an optional coverage gap.
+
+Issue 59 remains open because the fresh distributions do not reach the full
+`100.39/176.71 tok/s` targets. The accepted claim is limited to four-row verify
+on the measured RTX 3090 setup.
