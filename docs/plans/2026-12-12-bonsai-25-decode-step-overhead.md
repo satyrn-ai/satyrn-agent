@@ -1,0 +1,137 @@
+# Bonsai 2.5 decode step overhead — plan
+
+Spec: `docs/specs/2026-12-12-bonsai-25-decode-step-overhead-design.md`
+Branch: `feat/bonsai-25-decode-parity` (PR 58)
+Baseline head: `cc1115d`
+
+## Goal
+
+Remove the non-kernel decode time measured on 2026-12-12: 2.26 ms/token with
+MTP off and 2.94 ms/token with three drafts. Close issue 59 when fresh
+five-run medians reach `100.39` tok/s off and `176.71` tok/s with three drafts.
+
+Not in scope: kernel arithmetic, the sticky launch-error change from the spec
+(deferred), Metal, ROCm, distributed paths.
+
+## Measured baseline
+
+From `trace-off.0001.csv` and `trace-on.0001.csv`
+(`.superpowers/sdd/2026-12-12-bonsai-25-fwht-q8/`):
+
+| Item | MTP off | MTP on |
+|---|---:|---:|
+| Decode total, per token | 12.48 ms | 8.27 ms |
+| Kernel time | 10.23 ms | 5.33 ms |
+| Host gaps | 2.26 ms | 2.94 ms |
+| Kernels in graphs | 35.8 % | 0 % |
+| Kernels per token | 1 353 | 546 |
+
+Captured today: 22 % of kernel time, one island per layer of the GDN path
+(`conv`, `gdn_prep`, `gdn_scan`, `gdn_out`, part of the PTQ products and the
+FWHT producer).
+
+Eager today: 6055 PTQ1_0 product launches (138.9 ms of the 177.8 ms eager
+total), 2967 float4 RMSNorm, 2944 `add_kernel`, 1472 `swiglu_kernel`, and the
+attention group (`attn_prep`, `attention_group`, `attn_merge`).
+
+## Task 1 — Capture the eager MLP tail
+
+The attention-layer feed-forward suffix is position-independent: it reads the
+post-attention activation, writes through PTQ products, `swiglu`, `add_kernel`,
+and finishes with the layer-end norm. Today it runs eagerly on every layer.
+
+1. Failing test first, in `tests/test_bonsai25_cuda.c`: a replay-versus-eager
+   byte-equality fixture for the MLP tail at one and four rows, asserting the
+   second call replays a graph (`ds4_gpu_decode_graph_begin` returns 1) and the
+   output and guard bytes are identical to the eager encode.
+2. Add the island and its key, following island 1's shape: refuse capture when
+   any disqualifier is set, abort and retry eagerly on a refused encode, and
+   keep replay byte-identical.
+3. Gate: the test above, both memchecks, and a fresh trace showing the eager
+   PTQ/`swiglu`/`add` share of the decode span falling.
+
+Expected effect: most of the 6 055 eager PTQ launches per run move into graphs,
+which is the largest single share of the 1.91 ms/token eager-launch cost.
+
+## Task 2 — Capture the eager prefix up to attention
+
+Norms and QKV projections before attention are position-independent, but the
+rope and KV-store steps read `pos` from a host argument, which is why the prefix
+is excluded today.
+
+1. Move the decode-time position into a device buffer refreshed once per
+   forward, and have the rope and KV-store call sites read it. Host argument
+   stays for the API; only the decode path changes.
+2. Failing test first: replay-versus-eager equality for the prefix at `pos`
+   values that differ between capture and replay, proving the captured graph
+   reads the refreshed position rather than the captured one.
+3. Add the prefix island.
+4. Gate: the position-refresh test, a parity run at two different prompt
+   lengths, and the same trace and median gates as Task 1.
+
+## Task 3 — Capture verify mode
+
+Verify decode runs with no graph coverage: `0044` refuses decode graphs under
+verify modes because the graph key would need the draft tokens.
+
+1. Move the per-pass draft tokens into a device buffer and refresh it before
+   replay, so the key becomes draft-independent.
+2. Failing test first: a verify fixture that captures with one draft set,
+   replays with a different draft set, and asserts the accepted rows, tokens,
+   and counters match the eager path exactly.
+3. Lift the `0044` refusal for the decode path only, keeping it for every other
+   verify caller, and record why in the patch provenance.
+4. Gate: the draft-refresh test, the model-backed MTP suite, and the live
+   five-prompt parity run with counters `102/37/139/4/0` unchanged.
+
+## Task 4 — Select on device
+
+`ds4_session_builtin_mtp_verify_select` copies one `DS4_N_VOCAB` row per verify
+row into `s->logits`, then the caller scans it on the host. Every forward
+therefore starts after a 0.93 ms host stall.
+
+1. Failing test first: a fixture that compares the new single-readback selection
+   against the existing per-row path over randomised logits, including ties,
+   zero accepted rows, and a fully accepted pass.
+2. Add a selection kernel that walks the verify rows, compares each argmax with
+   the draft token, and writes the accepted count, the next anchor, and the
+   emitted tokens into one small device buffer.
+3. Read that buffer back once per pass, after the pass's last kernel. Keep the
+   public call sequence; the harness keeps calling select per row, backed by the
+   buffered result, so no caller contract changes.
+4. Gate: the selection fixture, exact tokens on all five prompts, and the
+   counters unchanged.
+
+Order: Task 1, Task 2, Task 3, Task 4. Each task is its own commit series and
+its own patch export; a failed gate reverts that task alone.
+
+## Verification per task
+
+```bash
+tools/ds4-cuda.sh make -C .ds4/tree CUDA_ARCH=sm_86 test-bonsai25-cuda
+tools/ds4-cuda.sh make -C .ds4/tree CUDA_ARCH=sm_86 test-qwen4-cuda
+uv run --frozen prek run --all-files --show-diff-on-failure
+bash tests/ds4_tools_test.sh
+uv run --frozen pytest tests/e2e/model_free --cov=satyrn_agent --cov-branch \
+  --cov-report=term-missing --cov-fail-under=100
+```
+
+Live benchmark, at the end of each task, with the GPU held exclusively:
+
+```bash
+BONSAI25_MODEL=.../Ternary-Bonsai-2.5-27B-PTQ1_0-mtp.gguf \
+BONSAI25_REFERENCE=$PWD/tests/e2e/bonsai25/reference.json \
+  ./tests/test_bonsai25_live            # five prompts, one warmup, five runs
+```
+
+A decode trace before and after each task, using
+`.superpowers/sdd/2026-12-12-bonsai-25-fwht-q8/trace-run.sh` and
+`trace-group.py`, recording the captured share and the gap totals.
+
+## Risks
+
+- Capture memory grows with island count. Record it and cap it.
+- Verify capture failed once before; the draft-refresh test is the guard.
+- The 0.93 ms stall split is inferred from gap placement. Task 4 starts with a
+  host-timer measurement in the harness to confirm the split before the kernel
+  is written. If the stall is not selection, stop and re-plan Task 4.
