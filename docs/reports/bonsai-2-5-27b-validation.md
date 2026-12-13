@@ -3080,3 +3080,55 @@ unaligned-output and unaligned-state cases remain an optional coverage gap.
 Issue 59 stays open. This stage proves a bounded three-draft verify improvement
 on the RTX 3090. It does not prove an MTP-off improvement, full target parity,
 or macOS runtime behavior.
+
+## 2026-12-12 MLP tail decode island: accepted
+
+A fresh decode-window CUPTI trace on exported head `d9cf042` put 18.0 % of the
+MTP-off decode span and 35.5 % of the three-draft span outside kernel time. The
+MTP-off arm launched 1 353 kernels per token and left 64 % of them eager, at a
+1.25 µs median gap between launches. That gap total, 1.91 ms per token, by
+itself exceeded the whole 1.995 ms gap to the off-mode target. The eager set was
+dominated by the dense trunk layers' feed-forward tail, which every layer
+encoded as five separate launches.
+
+### Island coverage and correctness
+
+Patch `0051` makes the post-attention norm, gate and up projections, SwiGLU and
+down projection island 2 of the decode-graph store. Only the one-row decode
+shape is captured, because the graph key carries no row count. Verify and batch
+shapes, steering, stage and expert profiling, debug prefixes and
+graph-disabled builds stay eager. A refused capture is aborted and re-encoded
+eagerly, and the key carries this graph's buffers, so a capture cannot replay
+against another session's allocations.
+
+A new harness gate, `BONSAI25_REQUIRE_MLP_TAIL_GRAPH`, requires one replay per
+trunk layer per generated token. It failed before the patch with
+`replayed 1008 decode graphs for 24 tokens; every trunk layer's MLP tail needs
+at least 1536`, and passes after it. Tokens, selected ids, and log-probability
+deltas are unchanged: `0.031521` absolute and `0.021079` relative on the
+ordinary prompt, with zero token mismatches. MTP-on counters are unchanged at
+`21/8/29/4/0`, and the graphs-disabled arm keeps identical parity.
+
+### Standalone performance gates
+
+Five ordinary prompts, one run each, graphs on versus graphs off in the same
+session sequence:
+
+| Arm | decode_ms per prompt | median | tok/s |
+|---|---|---:|---:|
+| island 2 replay | 283.4, 274.9, 276.2, 275.6, 276.7 | 276.2 | 86.89 |
+| graphs off | 293.7, 294.7, 295.8, 296.7, 300.8 | 295.8 | 81.14 |
+
+Every prompt passed parity in both arms. The island is 6.6 % faster on decode
+in this paired comparison. Scaling the historical `83.641` median by the same
+ratio gives about `89.6` tok/s, so the off-mode target of `100.39` is still
+unmet; this is task 1 of four in the decode-overhead stage.
+
+### Native, export, and outer gates
+
+The canonical tree at head reproduces the fixture, `ds4-check` reconstructs the
+series from `0051`, and the shell suite passes 50/50.
+
+The remaining decode-overhead work, in spec order: capture the eager prefix with
+a device-side position, capture verify mode with draft tokens in device memory,
+and select the MTP prefix on device.
