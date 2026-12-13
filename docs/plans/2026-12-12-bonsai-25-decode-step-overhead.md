@@ -209,3 +209,23 @@ A decode trace before and after each task, using
 - The 0.93 ms stall split is inferred from gap placement. Task 4 starts with a
   host-timer measurement in the harness to confirm the split before the kernel
   is written. If the stall is not selection, stop and re-plan Task 4.
+
+## Task 2 implementation note
+
+`qwen35_graph_attention` has exactly one call site (the trunk loop), so its
+position-free prefix splits cleanly: the attention norm plus the q/k/v
+projections, with `ds4_gpu_qwen35_attn_prep_tensor` as the first
+position-dependent call. That prefix becomes island 3 and needs no device
+position buffer; only the attention block after it does.
+
+`CUDA_DECODE_GRAPH_ISLANDS` is 3 today (indices 0-2), so it grows to 4. The
+entry table stays small: 64 layers x 4 islands x 4 variants.
+
+The counter gate from Task 1 cannot be reused as-is. Island 1 replays on only 42
+of 64 layers, so a total of `2 x trunk` would be exactly at the boundary and
+would fail on a legitimate configuration. The gate for island 3 therefore needs
+per-island counts: extend the CUDA accessor with a per-island replay count, have
+the session accessor report how many trunk layers take the gated-attention path
+(`!ds4_qwen4_layer_is_linear`), and require one island-3 replay per such layer
+per generated token. That fails today at zero and cannot pass on a partial
+change.
