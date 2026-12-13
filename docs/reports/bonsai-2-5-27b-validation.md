@@ -3132,3 +3132,36 @@ series from `0051`, and the shell suite passes 50/50.
 The remaining decode-overhead work, in spec order: capture the eager prefix with
 a device-side position, capture verify mode with draft tokens in device memory,
 and select the MTP prefix on device.
+
+### Task 2: attention prefix island
+
+The attention norm and q/k/v projections of a gated-attention layer do not read
+the rope position; `ds4_gpu_qwen35_attn_prep_tensor` is the first call that
+does. Patch `0052` makes that prefix island 3, so four launches per attention
+layer replay instead of encoding.
+
+The gate had to change shape. Island 1 replays on only 42 of 64 trunk layers,
+so a total-replay threshold cannot isolate a new island. The CUDA layer now
+counts replays per island id, and the session reports how many trunk layers take
+the gated-attention path (16 of 64 here, matching the documented three-GDN-to-one
+attention pattern). The harness requires one island-3 replay per such layer per
+replayed token, and both island gates subtract the warm, capture and
+first-replay forwards. Before the patch the gate failed with
+`replayed the attention prefix 0 times for 24 tokens; 16 gated-attention layers
+need at least 384`; after it, 336 replays satisfy the formula and parity is
+unchanged at `0.031521` absolute and `0.021079` relative with zero mismatches.
+
+Five ordinary prompts, one run each:
+
+| Arm | median decode_ms | tok/s |
+|---|---:|---:|
+| islands 1-3 | 269.1 | 89.19 |
+| graphs off | 296.6 | 80.92 |
+
+The island pair is 9.3 % faster than no graphs on this comparison, and island 3
+alone accounts for 2.6 % over the Task 1 median of 276.2 ms. Scaling the
+historical `83.641` median by the same ratio gives about `92.2` tok/s, still
+short of `100.39`. MTP-on is unchanged: counters `21/29`, parity passing.
+
+Next: capture the attention block itself, which needs the decode position in
+device memory, then verify mode, then on-device MTP selection.
