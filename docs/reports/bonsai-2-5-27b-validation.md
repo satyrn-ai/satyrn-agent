@@ -3165,3 +3165,32 @@ short of `100.39`. MTP-on is unchanged: counters `21/29`, parity passing.
 
 Next: capture the attention block itself, which needs the decode position in
 device memory, then verify mode, then on-device MTP selection.
+
+### Task 3: decode islands under verify rows
+
+Islands 2 and 3 read neither a draft token nor the rope position, so the verify
+refusal in `0044` was about the row count, not correctness. Patch `0053` carries
+the row count in the graph key's variant field and keeps one store slot per
+captured shape, so a four-row verify pass replays the MLP tail and the attention
+prefix instead of encoding nine launches per layer. Island 1 keeps its refusal,
+because that island is the one whose key would depend on the drafts.
+
+The harness gate now derives its expectation from forwards rather than tokens: a
+verify pass is one forward for every trunk layer. Before the patch the gate
+failed with `replayed 0 decode graphs over 8 forwards; 64 trunk layers need at
+least 320`; after it, the same gate passes with parity unchanged.
+
+Three repeated five-prompt runs per arm, MTP on:
+
+| Arm | five-prompt medians | median |
+|---|---|---:|
+| islands 2-3 in verify | 164.7, 165.7, 166.6 | 165.7 |
+| graphs off | 171.6, 168.9, 167.7 | 168.9 |
+
+The arms separate: the slowest graphs-on run beats the median graphs-off run.
+The gain is 1.9 % on the three-draft arm, far smaller than the 2.94 ms/token of
+on-mode overhead, because most of that overhead is the per-forward host stall in
+`verify_select`, not launch count.
+
+Remaining: on-device MTP selection (Task 4), then the attention block itself,
+which needs the decode position in device memory.

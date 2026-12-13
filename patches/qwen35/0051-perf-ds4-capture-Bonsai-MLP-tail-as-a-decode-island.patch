@@ -1,7 +1,7 @@
 From 12bc6707d0137f5cf8ec3e7360f65f5599168cae Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Roch=C3=A9=20Compaan?= <roche@upfrontsoftware.co.za>
 Date: Sun, 13 Dec 2026 15:31:27 +0200
-Subject: [PATCH 51/52] perf(ds4): capture Bonsai MLP tail as a decode island
+Subject: [PATCH 51/53] perf(ds4): capture Bonsai MLP tail as a decode island
 
 Each dense trunk layer ran its post-attention norm, gate and up projections,
 SwiGLU and down projection as five eager launches. The sequence is
