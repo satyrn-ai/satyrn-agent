@@ -280,3 +280,38 @@ Recommended order for the rest of the stage: verify attention capture first,
 then readback trimming (only the accepted prefix's rows leave the device, worth
 about 0.2 ms/token), then commit cost. On-device selection stays dropped unless
 the other three change the balance.
+
+## Verify attention capture: scope check
+
+Island 1 never covered Bonsai's attention block. It is gated on
+`fuse_attn_out_hc`, which is the DS4.1 hyper-connection fusion, so on Bonsai it
+only ever captured the GDN layers' tails (42 of 64 layers replay it).
+
+The attention block splits as:
+
+```c
+attn_prep(... pos0 ...)          /* rope + KV store: position-dependent */
+attention_{fa,short,decode}(... pos0 ...)
+gemv(blk, attn_output, attn_o)   /* position-free */
+```
+
+Only the last line is position-free. It is one launch per gated-attention layer,
+16 per token, about 0.02 ms/token. Capturing it alone would add an island for
+noise-level gain.
+
+Everything worth capturing needs `pos0` off the host argument. That position is
+already on the device as `pos3` for the row tables, but `attn_prep` and the
+attention kernels take it as a host scalar, and those entry points are shared
+with the Metal path. The work is therefore:
+
+1. add a device position scalar, written once per forward;
+2. let `attn_prep` and the attention kernels read the position from it, keeping
+   the host argument for callers that still pass one;
+3. capture islands 4 (attn_prep + attention) keyed by row count, as islands 2
+   and 3 now are;
+4. prove parity with a replay-versus-eager fixture where the captured position
+   differs from the replayed one - that is the test that a stale capture would
+   fail.
+
+Step 2 changes a shared entry point, so it needs a Metal-path review, not only
+CUDA tests.
