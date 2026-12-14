@@ -1,7 +1,7 @@
 From 17b34fe39d5d1ee13db9849ef23d7dbf54c7b9e8 Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Roch=C3=A9=20Compaan?= <roche@upfrontsoftware.co.za>
 Date: Sun, 6 Dec 2026 19:18:18 +0200
-Subject: [PATCH 45/62] perf(ds4): route Bonsai Q4_0 through MMVQ
+Subject: [PATCH 45/63] perf(ds4): route Bonsai Q4_0 through MMVQ
 
 Bonsai 2.5's Q4_0 projections are ordinary 18-byte rows with no folded
 transform, and the graph was serving them with the generic 128-lane

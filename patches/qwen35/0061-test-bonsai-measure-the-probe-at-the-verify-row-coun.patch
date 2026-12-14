@@ -1,7 +1,7 @@
 From 663b71a9a6d157bb3b1b9b5c63aafebc1808f6eb Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Roch=C3=A9=20Compaan?= <roche@upfrontsoftware.co.za>
 Date: Mon, 14 Dec 2026 16:08:33 +0200
-Subject: [PATCH 61/62] test(bonsai): measure the probe at the verify row count
+Subject: [PATCH 61/63] test(bonsai): measure the probe at the verify row count
 
 The verify arm runs four-row passes, and its bandwidth is where the MTP-on target
 is lost: ffn down at N=4 runs at 370 GB/s against 629 at N=1. The probe now times

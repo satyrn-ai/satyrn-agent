@@ -1,7 +1,7 @@
 From 465de1d8c94412d26795d9ad717546ae405f28d2 Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Roch=C3=A9=20Compaan?= <roche@upfrontsoftware.co.za>
 Date: Mon, 14 Dec 2026 13:13:22 +0200
-Subject: [PATCH 57/62] test(bonsai): account the generic projection path too
+Subject: [PATCH 57/63] test(bonsai): account the generic projection path too
 
 Counting only the Bonsai-specific entries missed decode entirely: with MMQ on
 the fused entry accounts 0.81 GB/token and the generic path accounts nothing,

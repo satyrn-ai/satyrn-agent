@@ -1,7 +1,7 @@
 From 8ea36b50194e8b1279c49fd41d640b6b249c73f7 Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Roch=C3=A9=20Compaan?= <roche@upfrontsoftware.co.za>
 Date: Wed, 9 Dec 2026 19:35:07 +0200
-Subject: [PATCH 47/62] perf(ds4): specialize unpermuted Bonsai FWHT loads
+Subject: [PATCH 47/63] perf(ds4): specialize unpermuted Bonsai FWHT loads
 
 Reference: PrismML-Eng/llama.cpp 41c86f7d6d0ab27c5d0529958d7ee7aa3091309f (prism-b12220-41c86f7)
 Upstream: not offered, fork only
