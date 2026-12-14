@@ -395,3 +395,38 @@ gaps. Reaching 9.961 ms needs the product near 800 GB/s (1.7 ms) or a
 combination of product gains and completing capture coverage (attention block,
 residual adds, ~0.4 ms). Parameter sweeps are done; both remaining paths are
 structural.
+
+## Where the target now stands
+
+Measured with the hash cache and one warm-up run discarded:
+
+| Arm | decode | tok/s | target | share |
+|---|---:|---:|---:|---:|
+| MTP off | 269.4 ms | 89.1 | 100.39 | 89 % |
+| MTP on, 3 drafts | 166.9 ms | 143.8 | 176.71 | 81 % |
+
+Both need work: 12 % off-mode, 23 % with drafts.
+
+### Why the product cannot close it alone
+
+At 717 GB/s the product is 77 % of the card's peak, and the layout caps it
+below 100 %. `block_ptq1_0` is 28 bytes, so a warp reading 32 consecutive blocks
+touches 8 sectors for 896 bytes of data: 1024 fetched, 87.5 % useful. That puts
+the practical ceiling at about 819 GB/s, so under 1 ms is available there.
+
+Padding rows to 128-byte boundaries would need the row stride to be a multiple
+of 32 blocks - 64 blocks instead of 40 for a 5120-wide row, which costs 60 % more
+memory. That is not a trade worth making.
+
+### What is left, by size
+
+1. **Launch gaps, 1.25 ms.** The attention block (prep, group, merge: 46 launches
+   per token) and the attention output projection are the last uncaptured
+   regions. Capturing them needs the position off the host argument, which is
+   the CUDA-side device-position work already scoped in the spec.
+2. **Other kernels, 2.65 ms.** The transform producer is 430 launches at 2.6 us
+   each: latency, not traffic, so capture helps it more than tuning would.
+3. **Product, under 1 ms.** Sector alignment ceiling above.
+
+Add folding into island 2 was re-tested under the clean protocol - 277.0 vs
+273.6 ms medians, overlapping lists - so the earlier rejection stands.
