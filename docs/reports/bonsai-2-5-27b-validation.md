@@ -3215,3 +3215,26 @@ kernel. The measured stall sits inside `verify`, which bundles the forward with
 host staging and a `T`-row logits readback of 2.4 MB per four-row pass. Patch
 `0054` keeps the phase timers in the harness so the split can be measured
 rather than guessed, and the spec and plan record the re-plan.
+
+### Task 4: measured split, and what replaces it
+
+The verify pass was split into forward and readback with monotonic timers. Three
+ordinary-prompt runs, MTP on, 24 tokens each:
+
+| Phase | ms/token |
+|---|---:|
+| verify forward, including in-forward launch gaps | 4.97 |
+| draft | 1.95 |
+| commit | 0.47 |
+| verify readback, 2.4 MB per four-row pass | 0.33 |
+| select | 0.15 |
+
+The sum, `7.87` ms/token, matches the traced `8.27` within run variance, so the
+accounting is complete. Selection is 0.15 ms/token and on-device selection is
+dropped as a target.
+
+What remains is the in-forward launch gap, about 1.6 ms/token, which only more
+capture removes. The verify attention block is the last uncaptured region and
+would need a draft-independent graph key. The cheap follow-up is readback
+trimming: only the accepted prefix's rows need to leave the device, worth about
+0.2 ms/token. Commit is 0.47 ms/token and untested as a target.

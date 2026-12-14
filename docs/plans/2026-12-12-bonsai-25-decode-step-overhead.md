@@ -253,3 +253,30 @@ staging and readback before choosing a task 4, because the plausible target has
 changed from selection to readback volume and per-pass host staging.
 
 Do not implement on-device selection until that split is measured.
+
+### Task 4 re-plan: measured split
+
+Three ordinary-prompt runs, MTP on, 24 tokens each, with the new verify-phase
+timers (`0054` plus the forward/readback split):
+
+| Phase | ms/token |
+|---|---:|
+| verify forward (includes in-forward launch gaps) | 4.97 |
+| draft | 1.95 |
+| commit | 0.47 |
+| verify readback (4 rows, 2.4 MB per pass) | 0.33 |
+| select | 0.15 |
+
+The sum is 7.87 ms/token, which matches the traced 8.27 ms/token within run
+variance. Two conclusions:
+
+1. On-device selection would save 0.15 ms/token at most. Dead.
+2. The largest remaining host item inside a verify is the in-forward launch gap,
+   about 1.6 ms/token, which only more capture removes. The verify attention
+   block is the last uncaptured region, and island 1 is the island that would
+   need a draft-independent key.
+
+Recommended order for the rest of the stage: verify attention capture first,
+then readback trimming (only the accepted prefix's rows leave the device, worth
+about 0.2 ms/token), then commit cost. On-device selection stays dropped unless
+the other three change the balance.
