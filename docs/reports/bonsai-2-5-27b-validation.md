@@ -3394,3 +3394,33 @@ memory from the row-count limit.
 Ruled out along the way: rows per CTA, threads per CTA, two items in flight per
 thread, shared-memory budget, and folding the residual add into island 2 (re-
 measured under the clean protocol: 277.0 vs 273.6 ms, overlapping lists).
+
+### Chunked partials: tried, does not beat the tuned geometry
+
+The documented fix for the four-row collapse was to stop letting shared memory
+cap rows per CTA, by storing one partial per row and block group instead of per
+row and block. Implemented and measured on the probe:
+
+| Geometry | gate/up N1 | gate/up N4 | down N1 | down N4 |
+|---|---:|---:|---:|---:|
+| baseline (per-block partials) | 621 | 566 | 629 | 370 |
+| chunked, 32 rows, 32 groups | 570 | 428 | 624 | **424** |
+| chunked, 16 rows, 32 groups | 570 | 428 | 624 | 424 |
+| hybrid (legacy where rpc >= 8) | 611 | 450 | 611 | 414 |
+
+Chunking lifts the starved case (down N4: 370 to 424) but loses more on the
+shape that was healthy (gate/up N4: 566 to 450), even in the hybrid form where
+the legacy geometry should have been reproduced exactly. The extra register
+accumulator changes code generation enough to cost occupancy, so the trade is
+net negative and it was reverted.
+
+The gate that caught a real hazard: chunking made shapes fit that had
+previously fallen back, which `test_cuda_q8_0_gemv` detected as "graph holds 2
+kernels, want 3". The shape predicate now stays on the pre-chunking geometry, so
+making the kernel fit more shapes cannot silently reroute them - worth keeping
+in mind for the next attempt.
+
+What is left is the design the numbers point at: one warp per output row,
+accumulating every block in registers and reducing with shuffles, so there is no
+per-block partial array at all. That is a rewrite of the kernel rather than a
+parameterisation of it, and it is the next piece of work.
