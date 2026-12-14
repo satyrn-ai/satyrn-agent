@@ -1,4 +1,4 @@
-From b029a907814310199c74a15a61d6ac35adf017e2 Mon Sep 17 00:00:00 2001
+From 465de1d8c94412d26795d9ad717546ae405f28d2 Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Roch=C3=A9=20Compaan?= <roche@upfrontsoftware.co.za>
 Date: Mon, 14 Dec 2026 13:13:22 +0200
 Subject: [PATCH 57/61] test(bonsai): account the generic projection path too
@@ -12,16 +12,26 @@ model file: only the routed experts are read.
 At 11.5 ms/token that is about 70 GB/s, seven percent of the 3090's bandwidth,
 which inverts the roofline premise the kernel-time spec was written on.
 ---
- ds4.c                      | 15 +++++++++++++--
+ ds4.c                      | 18 ++++++++++++++++--
  ds4.h                      |  2 +-
  tests/test_bonsai25_live.c | 17 +++++++++--------
- 3 files changed, 23 insertions(+), 11 deletions(-)
+ 3 files changed, 26 insertions(+), 11 deletions(-)
 
 diff --git a/ds4.c b/ds4.c
-index a8c4320d..c323077b 100644
+index 6637e01c..33aaa602 100644
 --- a/ds4.c
 +++ b/ds4.c
-@@ -61018,6 +61018,10 @@ static int qwen35_verify_gemv(ds4_gpu_tensor *out, const ds4_model *m, const ds4
+@@ -410,6 +410,9 @@ int         g_gpu_peer_ok[DS4_MAX_GPUS][DS4_MAX_GPUS];
+ #if !defined(DS4_HAS_QWEN4_GPU)
+ static double g_verify_forward_ms = 0.0;
+ static double g_verify_readback_ms = 0.0;
++/* Same for the generic-projection byte count ds4_session_bw_bytes reports: it
++ * is accumulated in qwen4_gemv_rows, which only the qwen4 GPU graph runs. */
++static uint64_t g_bw_generic_bytes = 0;
+ #endif
+ 
+ #if defined(DS4_NO_GPU)
+@@ -61040,6 +61043,10 @@ static int qwen35_verify_gemv(ds4_gpu_tensor *out, const ds4_model *m, const ds4
  
  /* rows > 0 limits the product to a contiguous leading prefix of w.  verify
   * is the graph's qwen35 verify mode (DS4_QWEN35_VERIFY_*). */
@@ -32,7 +42,7 @@ index a8c4320d..c323077b 100644
  static bool qwen4_gemv_rows(ds4_gpu_tensor *out, const ds4_model *m, const ds4_tensor *w,
                              const ds4_gpu_tensor *x, uint32_t n_tok, uint64_t rows, uint32_t verify) {
      const uint64_t in_dim = w->dim[0], full_dim = w->ndim >= 2 ? w->dim[1] : 1u;
-@@ -61027,9 +61031,15 @@ static bool qwen4_gemv_rows(ds4_gpu_tensor *out, const ds4_model *m, const ds4_t
+@@ -61049,9 +61056,15 @@ static bool qwen4_gemv_rows(ds4_gpu_tensor *out, const ds4_model *m, const ds4_t
      (void)verify;
      /* Qwen's recurrent graph keeps activations in FP32. The generic CUDA
       * projections can round them to half or quantize them for other models. */
@@ -49,7 +59,7 @@ index a8c4320d..c323077b 100644
  #else
  
      if (verify != DS4_QWEN35_VERIFY_OFF && n_tok >= 1u && n_tok <= 8u &&
-@@ -91512,10 +91522,11 @@ int ds4_session_decode_graph_counters(ds4_session *s, uint64_t *captures, uint64
+@@ -91534,10 +91547,11 @@ int ds4_session_decode_graph_counters(ds4_session *s, uint64_t *captures, uint64
      return 0;
  }
  

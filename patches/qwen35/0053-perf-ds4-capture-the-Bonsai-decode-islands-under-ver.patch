@@ -1,4 +1,4 @@
-From 9cc53f4ebbfcfe5e5554a6b3a66a47e74958b50f Mon Sep 17 00:00:00 2001
+From cf5635596527696cb146b4dbe229701d49639cb0 Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Roch=C3=A9=20Compaan?= <roche@upfrontsoftware.co.za>
 Date: Mon, 14 Dec 2026 01:07:30 +0200
 Subject: [PATCH 53/61] perf(ds4): capture the Bonsai decode islands under
@@ -23,10 +23,10 @@ replay forwards are subtracted from the pass count.
  3 files changed, 38 insertions(+), 19 deletions(-)
 
 diff --git a/ds4.c b/ds4.c
-index 9b22131f..f0fb7b79 100644
+index fc931cc2..76df8693 100644
 --- a/ds4.c
 +++ b/ds4.c
-@@ -61844,8 +61844,7 @@ static bool qwen35_graph_attn_prefix_encode(ds4_qwen4_gpu_graph *g, const ds4_mo
+@@ -61854,8 +61854,7 @@ static bool qwen35_graph_attn_prefix_encode(ds4_qwen4_gpu_graph *g, const ds4_mo
  static bool qwen35_graph_attn_prefix(ds4_qwen4_gpu_graph *g, const ds4_model *m,
                                       const ds4_layer_weights *l, uint32_t il, uint32_t T) {
      const bool capture_ok =
@@ -36,7 +36,7 @@ index 9b22131f..f0fb7b79 100644
          !metal_graph_decode_stage_profile_enabled(il) &&
          !g_expert_profile.active &&
          metal_graph_debug_get_config()->prefix == NULL &&
-@@ -61855,6 +61854,7 @@ static bool qwen35_graph_attn_prefix(ds4_qwen4_gpu_graph *g, const ds4_model *m,
+@@ -61865,6 +61864,7 @@ static bool qwen35_graph_attn_prefix(ds4_qwen4_gpu_graph *g, const ds4_model *m,
      memset(&key, 0, sizeof(key));
      key.il = il;
      key.island = 3u;
@@ -44,7 +44,7 @@ index 9b22131f..f0fb7b79 100644
      key.cur_hc = (void *)g->R;
      key.after_attn_hc = (void *)g->mixed;
      key.after_ffn_hc = (void *)g->qg;
-@@ -62395,8 +62395,7 @@ static bool qwen35_graph_mlp_tail_encode(ds4_qwen4_gpu_graph *g, const ds4_model
+@@ -62405,8 +62405,7 @@ static bool qwen35_graph_mlp_tail_encode(ds4_qwen4_gpu_graph *g, const ds4_model
  static bool qwen35_graph_mlp_tail(ds4_qwen4_gpu_graph *g, const ds4_model *m,
                                    const ds4_layer_weights *l, uint32_t il, uint32_t T) {
      const bool capture_ok =
@@ -54,7 +54,7 @@ index 9b22131f..f0fb7b79 100644
          !metal_graph_decode_stage_profile_enabled(il) &&
          !g_expert_profile.active &&
          metal_graph_debug_get_config()->prefix == NULL &&
-@@ -62406,6 +62405,7 @@ static bool qwen35_graph_mlp_tail(ds4_qwen4_gpu_graph *g, const ds4_model *m,
+@@ -62416,6 +62415,7 @@ static bool qwen35_graph_mlp_tail(ds4_qwen4_gpu_graph *g, const ds4_model *m,
      memset(&key, 0, sizeof(key));
      key.il = il;
      key.island = 2u;

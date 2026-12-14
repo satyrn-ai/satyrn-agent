@@ -1,4 +1,4 @@
-From fbfc8cecd012eaf0505cc1e784807cc3e1547ec0 Mon Sep 17 00:00:00 2001
+From cb087c0efbf84e28193ec3576efb2b814057f495 Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Roch=C3=A9=20Compaan?= <roche@upfrontsoftware.co.za>
 Date: Mon, 14 Dec 2026 11:56:50 +0200
 Subject: [PATCH 56/61] test(bonsai): account decode weight traffic for two
@@ -15,19 +15,31 @@ weight traffic therefore flows through the generic MMQ dense entries that the
 trace shows as ds4_ptq1_pt_kernel, so the accounting has to move there before
 any GB/s figure is meaningful.
 ---
- ds4.c                      |  7 +++++++
+ ds4.c                      | 12 ++++++++++++
  ds4.h                      |  1 +
  ds4_bonsai25_cuda.cuh      |  7 +++++++
  ds4_cuda.cu                | 12 ++++++++++++
  ds4_gpu.h                  |  3 +++
  tests/test_bonsai25_live.c | 15 +++++++++++++++
- 6 files changed, 45 insertions(+)
+ 6 files changed, 50 insertions(+)
 
 diff --git a/ds4.c b/ds4.c
-index 90d0ee85..a8c4320d 100644
+index 56a02f6c..6637e01c 100644
 --- a/ds4.c
 +++ b/ds4.c
-@@ -91512,6 +91512,13 @@ int ds4_session_decode_graph_counters(ds4_session *s, uint64_t *captures, uint64
+@@ -425,6 +425,11 @@ static inline int ds4_gpu_decode_graph_counters(uint64_t *captures, uint64_t *re
+ static inline int ds4_gpu_decode_graph_island_replays(uint32_t island, uint64_t *replays) {
+     (void)island; (void)replays; return 1;
+ }
++/* The Bonsai entries that resolve weight ranges are CUDA-only, so a CPU build
++ * has no weight traffic to report. */
++static inline int ds4_gpu_bonsai25_bw_bytes(uint64_t *ptq, uint64_t *fwht) {
++    (void)ptq; (void)fwht; return 1;
++}
+ #endif
+ #if defined(__ARM_NEON)
+ #include <arm_neon.h>
+@@ -91529,6 +91534,13 @@ int ds4_session_decode_graph_counters(ds4_session *s, uint64_t *captures, uint64
      return 0;
  }
  

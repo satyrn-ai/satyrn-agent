@@ -1,21 +1,24 @@
-From 584c06ec9a0a75a273f5b50813346013580449c1 Mon Sep 17 00:00:00 2001
+From e722e59d953d496480a12c35c39a00121f6c488a Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Roch=C3=A9=20Compaan?= <roche@upfrontsoftware.co.za>
 Date: Mon, 14 Dec 2026 13:49:08 +0200
 Subject: [PATCH 59/61] test(bonsai): cache the artifact hash between runs
 
 Hashing 6.2 GB costs 19 s per run, which makes kernel sweeps impractical. The
-sidecar records the path, size and modification time it was computed for, so a
-stale entry cannot pass and the artifact is still identified by hash; only the
-repeated work is skipped. Measured: 19331 ms to 0 ms, parity unchanged.
+sidecar is keyed on the artifact's inode identity and on its modification and
+status-change stamps at nanosecond resolution, not on size and mtime: a
+same-size replacement can keep both, and mtime only has second resolution. An
+in-place write moves ctime forward and user space cannot set ctime, so an
+edited artifact misses the cache even when its mtime is restored. Measured:
+19331 ms to 0 ms, parity unchanged.
 ---
- tests/test_bonsai25_live.c | 36 +++++++++++++++++++++++++++++++++++-
- 1 file changed, 35 insertions(+), 1 deletion(-)
+ tests/test_bonsai25_live.c | 66 +++++++++++++++++++++++++++++++++++++-
+ 1 file changed, 65 insertions(+), 1 deletion(-)
 
 diff --git a/tests/test_bonsai25_live.c b/tests/test_bonsai25_live.c
-index 49774b75..f7045110 100644
+index 999b91fd..0947ea22 100644
 --- a/tests/test_bonsai25_live.c
 +++ b/tests/test_bonsai25_live.c
-@@ -42,6 +42,7 @@
+@@ -42,11 +42,22 @@
  #include <math.h>
  #include <stdint.h>
  #include <stdio.h>
@@ -23,13 +26,36 @@ index 49774b75..f7045110 100644
  #include <stdlib.h>
  #include <string.h>
  #include <time.h>
-@@ -832,9 +833,42 @@ int main(int argc, char **argv) {
+ #include <unistd.h>
+ 
++/* Nanosecond fields differ by platform, and the artifact-hash cache needs them:
++ * a one-second stamp is not enough to tell a same-size replacement apart. */
++#if defined(__APPLE__)
++#define BONSAI25_STAT_MTIME_NS(st) ((long long)(st).st_mtimespec.tv_nsec)
++#define BONSAI25_STAT_CTIME_NS(st) ((long long)(st).st_ctimespec.tv_nsec)
++#else
++#define BONSAI25_STAT_MTIME_NS(st) ((long long)(st).st_mtim.tv_nsec)
++#define BONSAI25_STAT_CTIME_NS(st) ((long long)(st).st_ctim.tv_nsec)
++#endif
++
+ /* ------------------------------------------------------------------ */
+ /* A small JSON reader: objects, arrays, strings, numbers, literals.   */
+ /* ------------------------------------------------------------------ */
+@@ -832,9 +843,62 @@ int main(int argc, char **argv) {
      const js_value *models = js_get(ref, "models");
      if (!models || models->type != JS_OBJ) die("the reference has no models", reference_path);
  
 +    /* The artifact is still identified by hash; the cache only avoids hashing
-+     * 6.2 GB on every run while developing. A stale entry cannot pass because
-+     * the sidecar records the size and modification time it was computed for. */
++     * 6.2 GB on every run while developing.
++     *
++     * The sidecar is keyed on the artifact's inode identity and on both its
++     * modification and status-change stamps at nanosecond resolution. Size and
++     * mtime alone are not evidence of content: a same-size replacement can keep
++     * both, and mtime has one-second resolution. An in-place write always moves
++     * ctime forward, and user space cannot set ctime, so an edited artifact
++     * misses the cache even if its mtime is restored. Opt in with
++     * BONSAI25_HASH_CACHE=<scratch path>; the entry is a memo for one inode,
++     * never a substitute for the hash the run reports. */
      char sha[65];
      const double t_hash0 = now_ms();
 -    file_sha256(model_path, sha);
@@ -40,12 +66,21 @@ index 49774b75..f7045110 100644
 +        if (stat(model_path, &st) == 0) {
 +            FILE *cf = fopen(hash_cache, "r");
 +            if (cf) {
-+                char cpath[1024], csha[65];
-+                long long csize = 0, cmtime = 0;
-+                if (fscanf(cf, "%1023s %lld %lld %64s", cpath, &csize, &cmtime, csha) == 4 &&
-+                    strcmp(cpath, model_path) == 0 && csize == (long long)st.st_size &&
-+                    cmtime == (long long)st.st_mtime) {
-+                    memcpy(sha, csha, 65);
++                unsigned long long cdev = 0, cino = 0, csize = 0;
++                long long cmtime = 0, cmtime_ns = 0, cctime = 0, cctime_ns = 0;
++                char csha[65] = {0}, cpath[1024] = {0};
++                if (fscanf(cf, "%llu %llu %llu %lld %lld %lld %lld %64s %1023[^\n]",
++                           &cdev, &cino, &csize, &cmtime, &cmtime_ns, &cctime, &cctime_ns,
++                           csha, cpath) == 9 &&
++                    cdev == (unsigned long long)st.st_dev &&
++                    cino == (unsigned long long)st.st_ino &&
++                    csize == (unsigned long long)st.st_size &&
++                    cmtime == (long long)st.st_mtime &&
++                    cmtime_ns == BONSAI25_STAT_MTIME_NS(st) &&
++                    cctime == (long long)st.st_ctime &&
++                    cctime_ns == BONSAI25_STAT_CTIME_NS(st) &&
++                    strlen(csha) == 64 && strcmp(cpath, model_path) == 0) {
++                    memcpy(sha, csha, sizeof csha);
 +                    sha_cached = true;
 +                }
 +                fclose(cf);
@@ -53,13 +88,16 @@ index 49774b75..f7045110 100644
 +        }
 +    }
 +    if (!sha_cached) {
-+        struct stat st;
 +        file_sha256(model_path, sha);
++        struct stat st;
 +        if (hash_cache && hash_cache[0] && stat(model_path, &st) == 0) {
 +            FILE *cf = fopen(hash_cache, "w");
 +            if (cf) {
-+                fprintf(cf, "%s %lld %lld %s\n", model_path, (long long)st.st_size,
-+                        (long long)st.st_mtime, sha);
++                fprintf(cf, "%llu %llu %llu %lld %lld %lld %lld %s %s\n",
++                        (unsigned long long)st.st_dev, (unsigned long long)st.st_ino,
++                        (unsigned long long)st.st_size, (long long)st.st_mtime,
++                        BONSAI25_STAT_MTIME_NS(st), (long long)st.st_ctime,
++                        BONSAI25_STAT_CTIME_NS(st), sha, model_path);
 +                fclose(cf);
 +            }
 +        }

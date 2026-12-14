@@ -1,4 +1,4 @@
-From 53b35badf16d196db823e14dd3fe35cfc446e5f0 Mon Sep 17 00:00:00 2001
+From b43eec791893e180493a8df130310e9e6e3a75c9 Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Roch=C3=A9=20Compaan?= <roche@upfrontsoftware.co.za>
 Date: Mon, 14 Dec 2026 13:32:25 +0200
 Subject: [PATCH 58/61] test(bonsai): count product bytes at the ptq1 launch
@@ -9,14 +9,21 @@ replay. Counting at ds4_ptq1_pt_launch, the kernel's only launch site, shows the
 true picture with graphs off: 4.61 GB of product weights per token, 5.37 GB in
 total, 439 GB/s of the 3090's 936 - 47% of peak, not the 88% the first draft
 claimed and not the 7% the sparse misreading suggested.
+
+Those per-token and per-second figures came from reading the counter once, after
+decode, so they include the prompt's prefill and every earlier launch. The
+harness now snapshots the launch site before decode and reports the delta, and
+it reports the three per-entry families without summing them: with MMQ off the
+generic projection path and the unfused PTQ1_0 entry record the same read, so a
+family total counts it twice.
 ---
  cuda/mmq/mmvq_ptq1_0.cuh   | 14 ++++++++++++++
- ds4.c                      | 30 +++++++++++++++++++++++++++---
+ ds4.c                      | 35 +++++++++++++++++++++++++++++++----
  ds4.h                      |  2 ++
  ds4_bonsai25_cuda.cuh      | 31 +++++++++++++++++++++++++++++++
  ds4_gpu.h                  |  3 +++
- tests/test_bonsai25_live.c | 18 ++++++++++++++++++
- 6 files changed, 95 insertions(+), 3 deletions(-)
+ tests/test_bonsai25_live.c | 38 +++++++++++++++++++++++++++++++-------
+ 6 files changed, 112 insertions(+), 11 deletions(-)
 
 diff --git a/cuda/mmq/mmvq_ptq1_0.cuh b/cuda/mmq/mmvq_ptq1_0.cuh
 index 10fa7e86..74fdbd48 100644
@@ -51,10 +58,25 @@ index 10fa7e86..74fdbd48 100644
          vx, vy, dst, ncols_x, nrows_x, stride_row_x, stride_col_y, stride_col_dst,
          rows_per_cta, bpr_fd, rpc_fd);
 diff --git a/ds4.c b/ds4.c
-index c323077b..519a4999 100644
+index 33aaa602..9b91faf4 100644
 --- a/ds4.c
 +++ b/ds4.c
-@@ -61021,6 +61021,7 @@ static int qwen35_verify_gemv(ds4_gpu_tensor *out, const ds4_model *m, const ds4
+@@ -429,10 +429,13 @@ static inline int ds4_gpu_decode_graph_island_replays(uint32_t island, uint64_t
+     (void)island; (void)replays; return 1;
+ }
+ /* The Bonsai entries that resolve weight ranges are CUDA-only, so a CPU build
+- * has no weight traffic to report. */
++ * has no weight traffic to report. The per-entry counters live beside those
++ * entries for the same reason. */
+ static inline int ds4_gpu_bonsai25_bw_bytes(uint64_t *ptq, uint64_t *fwht) {
+     (void)ptq; (void)fwht; return 1;
+ }
++static inline int ds4_gpu_bonsai25_entry_calls(uint64_t *out4) { (void)out4; return 1; }
++static inline int ds4_gpu_bonsai25_shape_hist(uint64_t *out5) { (void)out5; return 1; }
+ #endif
+ #if defined(__ARM_NEON)
+ #include <arm_neon.h>
+@@ -61046,6 +61049,7 @@ static int qwen35_verify_gemv(ds4_gpu_tensor *out, const ds4_model *m, const ds4
  /* The generic projection path reads most of a Bonsai token's weights, so its
   * bytes are counted where the weight tensor and its type are in scope. */
  static uint64_t g_bw_generic_bytes = 0;
@@ -62,7 +84,7 @@ index c323077b..519a4999 100644
  
  static bool qwen4_gemv_rows(ds4_gpu_tensor *out, const ds4_model *m, const ds4_tensor *w,
                              const ds4_gpu_tensor *x, uint32_t n_tok, uint64_t rows, uint32_t verify) {
-@@ -61033,10 +61034,21 @@ static bool qwen4_gemv_rows(ds4_gpu_tensor *out, const ds4_model *m, const ds4_t
+@@ -61058,10 +61062,21 @@ static bool qwen4_gemv_rows(ds4_gpu_tensor *out, const ds4_model *m, const ds4_t
       * projections can round them to half or quantize them for other models. */
      if (in_dim <= UINT32_MAX && out_dim <= UINT32_MAX) {
          uint64_t wbytes = 0;
@@ -87,7 +109,7 @@ index c323077b..519a4999 100644
          rc = ds4_gpu_qwen4_dense_mm_tensor(out, x, m->map, m->size, w->abs_offset,
                                             w->type, n_tok, (uint32_t)in_dim, (uint32_t)out_dim);
      }
-@@ -91522,6 +91534,18 @@ int ds4_session_decode_graph_counters(ds4_session *s, uint64_t *captures, uint64
+@@ -91547,6 +91562,18 @@ int ds4_session_decode_graph_counters(ds4_session *s, uint64_t *captures, uint64
      return 0;
  }
  
@@ -206,13 +228,24 @@ index cea747c8..698bb288 100644
  uint64_t ds4_gpu_bonsai25_test_weight_resolutions(void);
  uint64_t ds4_gpu_bonsai25_test_model_ranges(void);
 diff --git a/tests/test_bonsai25_live.c b/tests/test_bonsai25_live.c
-index 884da66f..49774b75 100644
+index 884da66f..999b91fd 100644
 --- a/tests/test_bonsai25_live.c
 +++ b/tests/test_bonsai25_live.c
-@@ -1080,6 +1080,24 @@ int main(int argc, char **argv) {
+@@ -1004,6 +1004,8 @@ int main(int argc, char **argv) {
+                commit_ms_total = 0.0;
+         uint64_t bw_ptq0 = 0, bw_fwht0 = 0, bw_gen0 = 0;
+         (void)ds4_session_bw_bytes(session, &bw_ptq0, &bw_fwht0, &bw_gen0);
++        uint64_t prod_launches0 = 0, prod_bytes0 = 0;
++        (void)ds4_gpu_ptq1_product_stats(&prod_launches0, &prod_bytes0);
+         double fwd_ms0 = 0.0, rb_ms0 = 0.0;
+         if (getenv("BONSAI25_SELECT_TIMING") != NULL) {
+             (void)ds4_session_builtin_mtp_phase_ms(session, &fwd_ms0, &rb_ms0);
+@@ -1079,15 +1081,37 @@ int main(int argc, char **argv) {
+             uint64_t ptq = 0, fwht = 0, gen = 0;
              (void)ds4_session_bw_bytes(session, &ptq, &fwht, &gen);
              const double gen_gb = (double)(gen - bw_gen0) / 1e9;
-             const double all_gb = (double)((ptq - bw_ptq0) + (fwht - bw_fwht0) + (gen - bw_gen0)) / 1e9;
+-            const double all_gb = (double)((ptq - bw_ptq0) + (fwht - bw_fwht0) + (gen - bw_gen0)) / 1e9;
+-            const double secs = decode_ms / 1000.0;
 +            uint64_t ec[4] = {0,0,0,0};
 +            (void)ds4_session_entry_calls(session, ec);
 +            fprintf(stderr, "entry calls: unfused PTQ %llu, fused %llu, q4_0 %llu over %d tokens\n",
@@ -224,13 +257,31 @@ index 884da66f..49774b75 100644
 +                    (unsigned long long)hist[0], (unsigned long long)hist[1],
 +                    (unsigned long long)hist[2], (unsigned long long)hist[3],
 +                    (unsigned long long)hist[4]);
++            /* The PTQ1_0 launch site is the only counter that sees every
++             * product launch exactly once, so it is the one total that can be
++             * divided by this prompt's decode time and token count. */
 +            uint64_t launches = 0, prod_bytes = 0;
 +            (void)ds4_gpu_ptq1_product_stats(&launches, &prod_bytes);
-+            const double prod_gb = (double)prod_bytes / 1e9;
-+            fprintf(stderr, "ptq1 product: %llu launches since start, %.2f GB of weights ->"
-+                    " %.2f GB/token, %.0f GB/s\n",
-+                    (unsigned long long)launches, prod_gb, prod_gb / (double)n_got,
-+                    prod_gb / (decode_ms / 1000.0));
-             const double secs = decode_ms / 1000.0;
++            const double prod_gb = (double)(prod_bytes - prod_bytes0) / 1e9;
++            if (decode_ms > 0.0) {
++                fprintf(stderr, "ptq1 product: %llu launches, %.2f GB of weights ->"
++                        " %.2f GB/token, %.0f GB/s over %d tokens\n",
++                        (unsigned long long)(launches - prod_launches0), prod_gb,
++                        prod_gb / (double)n_got, prod_gb / (decode_ms / 1000.0), n_got);
++            }
++            /* Per-entry families, reported without a total: with MMQ off the
++             * generic projection path and the unfused PTQ1_0 entry record the
++             * same read, so summing them counts that traffic twice. */
              const double ptq_gb = (double)(ptq - bw_ptq0) / 1e9;
              const double fwht_gb = (double)(fwht - bw_fwht0) / 1e9;
+-            if (secs > 0.0) {
+-                fprintf(stderr, "decode traffic: unfused PTQ %.2f GB, fused %.2f GB, generic %.2f GB"
+-                        " -> %.2f GB/token, %.0f GB/s over %d tokens\n",
+-                        ptq_gb, fwht_gb, gen_gb, all_gb / (double)n_got, all_gb / secs, n_got);
+-            }
++            fprintf(stderr, "decode traffic by family (overlapping, not additive):"
++                    " unfused PTQ %.2f GB, fused %.2f GB, generic %.2f GB over %d tokens\n",
++                    ptq_gb, fwht_gb, gen_gb, n_got);
+         }
+         if (getenv("BONSAI25_SELECT_TIMING") != NULL && select_ms_total > 0.0) {
+             double fwd_ms1 = 0.0, rb_ms1 = 0.0;

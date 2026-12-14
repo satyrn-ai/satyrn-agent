@@ -1,4 +1,4 @@
-From 8921228b75efd98b2e68dc2f872a3fca22bbfa3d Mon Sep 17 00:00:00 2001
+From 2679077113e6fbf9a059e3e6dd05a8771c700278 Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Roch=C3=A9=20Compaan?= <roche@upfrontsoftware.co.za>
 Date: Mon, 14 Dec 2026 00:57:25 +0200
 Subject: [PATCH 52/61] perf(ds4): capture the Bonsai attention prefix as a
@@ -24,7 +24,7 @@ first-replay forwards.
  5 files changed, 124 insertions(+), 11 deletions(-)
 
 diff --git a/ds4.c b/ds4.c
-index 5a2fbffe..9b22131f 100644
+index 44714412..fc931cc2 100644
 --- a/ds4.c
 +++ b/ds4.c
 @@ -167,6 +167,9 @@ int ds4_gpu_decode_graphs_supported(void) { return 0; }
@@ -37,17 +37,17 @@ index 5a2fbffe..9b22131f 100644
  int ds4_gpu_decode_graph_begin(const ds4_decode_graph_key *key) { (void)key; return -1; }
  int ds4_gpu_decode_graph_end(const ds4_decode_graph_key *key) { (void)key; return -1; }
  void ds4_gpu_decode_graph_abort(const ds4_decode_graph_key *key) { (void)key; }
-@@ -19143,6 +19146,9 @@ static inline int ds4_gpu_decode_graphs_supported(void) { return 0; }
+@@ -412,6 +415,9 @@ int         g_gpu_peer_ok[DS4_MAX_GPUS][DS4_MAX_GPUS];
  static inline int ds4_gpu_decode_graph_counters(uint64_t *captures, uint64_t *replays) {
      (void)captures; (void)replays; return 0;
  }
 +static inline int ds4_gpu_decode_graph_island_replays(uint32_t island, uint64_t *replays) {
 +    (void)island; (void)replays; return 1;
 +}
- static inline int ds4_gpu_decode_graph_begin(const ds4_decode_graph_key *key) { (void)key; return -1; }
- static inline int ds4_gpu_decode_graph_end(const ds4_decode_graph_key *key) { (void)key; return -1; }
- static inline void ds4_gpu_decode_graph_abort(const ds4_decode_graph_key *key) { (void)key; }
-@@ -61814,13 +61820,62 @@ static bool qwen4_graph_stage_inputs(ds4_qwen4_gpu_graph *g, const ds4_model *m,
+ #endif
+ #if defined(__ARM_NEON)
+ #include <arm_neon.h>
+@@ -61824,13 +61830,62 @@ static bool qwen4_graph_stage_inputs(ds4_qwen4_gpu_graph *g, const ds4_model *m,
   * Off a verify, prompt batches (T > 8) take llama.cpp's flash-attention
   * tiling (ds4_gpu_qwen35_attn_fa_tensor) and decode rows (T <= 8) take the
   * decode kernels. */
@@ -114,7 +114,7 @@ index 5a2fbffe..9b22131f 100644
                                            g->qg, g->kp, g->vp, g->pos3, m->map, m->size,
                                            l->attn_q_norm->abs_offset, l->attn_k_norm->abs_offset,
                                            T, DS4_N_HEAD, DS4_N_HEAD_KV, DS4_N_HEAD_DIM, DS4_N_ROT,
-@@ -62392,11 +62447,13 @@ static bool qwen35_graph_forward_tokens(ds4_qwen4_gpu_graph *g, const ds4_model
+@@ -62402,11 +62457,13 @@ static bool qwen35_graph_forward_tokens(ds4_qwen4_gpu_graph *g, const ds4_model
      uint32_t attn_slot = 0;
      for (uint32_t il = 0; il < n_trunk && ok; il++) {
          const ds4_layer_weights *l = &w->layer[il];
@@ -133,7 +133,7 @@ index 5a2fbffe..9b22131f 100644
          }
          if (ok) ok = qwen4_graph_apply_steering_attn(g, il, T);
          if (ok) ok = ds4_gpu_add_tensor(g->R, g->R, g->blk, T * E) != 0;
-@@ -91436,6 +91493,22 @@ int ds4_session_decode_graph_counters(ds4_session *s, uint64_t *captures, uint64
+@@ -91446,6 +91503,22 @@ int ds4_session_decode_graph_counters(ds4_session *s, uint64_t *captures, uint64
      return 0;
  }
  

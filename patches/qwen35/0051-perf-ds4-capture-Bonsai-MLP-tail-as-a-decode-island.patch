@@ -1,4 +1,4 @@
-From 12bc6707d0137f5cf8ec3e7360f65f5599168cae Mon Sep 17 00:00:00 2001
+From 9fb575974caa247e8a981a77e93d0ab8e9988f54 Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Roch=C3=A9=20Compaan?= <roche@upfrontsoftware.co.za>
 Date: Sun, 13 Dec 2026 15:31:27 +0200
 Subject: [PATCH 51/61] perf(ds4): capture Bonsai MLP tail as a decode island
@@ -15,15 +15,15 @@ profiling, expert profiling, debug prefixes and graph-disabled builds stay on
 the eager path. The key carries this graph's buffers, so a capture never
 replays against another session's allocations.
 ---
- ds4.c                      | 77 ++++++++++++++++++++++++++++++++++----
+ ds4.c                      | 89 ++++++++++++++++++++++++++++++++++----
  ds4.h                      |  5 +++
  ds4_cuda.cu                |  6 +++
  ds4_gpu.h                  |  5 +++
- tests/test_bonsai25_live.c | 41 ++++++++++++++++++++
- 5 files changed, 127 insertions(+), 7 deletions(-)
+ tests/test_bonsai25_live.c | 41 ++++++++++++++++++
+ 5 files changed, 138 insertions(+), 8 deletions(-)
 
 diff --git a/ds4.c b/ds4.c
-index 0073edb6..5a2fbffe 100644
+index 0073edb6..44714412 100644
 --- a/ds4.c
 +++ b/ds4.c
 @@ -164,6 +164,9 @@ static uint32_t metal_graph_cuda_tp_output_tiers_for_head(
@@ -36,17 +36,33 @@ index 0073edb6..5a2fbffe 100644
  int ds4_gpu_decode_graph_begin(const ds4_decode_graph_key *key) { (void)key; return -1; }
  int ds4_gpu_decode_graph_end(const ds4_decode_graph_key *key) { (void)key; return -1; }
  void ds4_gpu_decode_graph_abort(const ds4_decode_graph_key *key) { (void)key; }
-@@ -19137,6 +19140,9 @@ typedef struct ds4_decode_graph_key {
-     void    *attn_norm;
- } ds4_decode_graph_key;
- static inline int ds4_gpu_decode_graphs_supported(void) { return 0; }
+@@ -392,11 +395,24 @@ int         g_gpu_peer_ok[DS4_MAX_GPUS][DS4_MAX_GPUS];
+  * struct still embeds ds4_gpu_config and the global decls in
+  * ds4_gpu_mgpu.h need matching definitions. We do not stub the
+  * function symbols here because no caller references them in CPU
+- * builds (every callsite is inside !DS4_NO_GPU). */
++ * builds (every callsite is inside !DS4_NO_GPU). The public session
++ * getters are the one exception, stubbed below. */
+ ds4_gpu_ctx g_gpu[DS4_MAX_GPUS];
+ int         g_n_gpus = 0;
+ int         g_gpu_peer_ok[DS4_MAX_GPUS][DS4_MAX_GPUS];
+ #endif
++
++#if defined(DS4_NO_GPU)
++/* CPU-only accessor fallbacks for the public session getters.
++ *
++ * ds4_session_* is compiled in every build, but the decode-graph store it
++ * reports lives in the CUDA layer. A CPU build links no CUDA, so the getter
++ * needs this symbol here: nothing is ever captured and the counters read
++ * zero. */
 +static inline int ds4_gpu_decode_graph_counters(uint64_t *captures, uint64_t *replays) {
 +    (void)captures; (void)replays; return 0;
 +}
- static inline int ds4_gpu_decode_graph_begin(const ds4_decode_graph_key *key) { (void)key; return -1; }
- static inline int ds4_gpu_decode_graph_end(const ds4_decode_graph_key *key) { (void)key; return -1; }
- static inline void ds4_gpu_decode_graph_abort(const ds4_decode_graph_key *key) { (void)key; }
-@@ -62310,6 +62316,58 @@ static bool qwen35_graph_rms_norm_weight_rows(
++#endif
+ #if defined(__ARM_NEON)
+ #include <arm_neon.h>
+ #endif
+@@ -62310,6 +62326,58 @@ static bool qwen35_graph_rms_norm_weight_rows(
                 out, x, m->map, m->size, weight_offset, n, rows, eps) != 0;
  }
  
@@ -105,7 +121,7 @@ index 0073edb6..5a2fbffe 100644
  /* Dense qwen35 forward, the layer order of llama.cpp's qwen35 graph:
   *   R += mixer(rmsnorm(R) * attn_norm)
   *   R += down(silu(gate(x)) * up(x)),  x = rmsnorm(R) * post_attention_norm
-@@ -62318,7 +62376,7 @@ static bool qwen35_graph_rms_norm_weight_rows(
+@@ -62318,7 +62386,7 @@ static bool qwen35_graph_rms_norm_weight_rows(
   * qwen4_graph_forward_tokens. */
  static bool qwen35_graph_forward_tokens(ds4_qwen4_gpu_graph *g, const ds4_model *m, const ds4_weights *w,
                                          const int *tokens, uint32_t T, float *logits_out, bool all_rows) {
@@ -114,7 +130,7 @@ index 0073edb6..5a2fbffe 100644
      const uint32_t n_trunk = DS4_N_LAYER - DS4_N_NEXTN_PREDICT;
      bool ok = true;
      const uint32_t verify = qwen35_graph_verify_select(g, T, &ok);
-@@ -62343,12 +62401,7 @@ static bool qwen35_graph_forward_tokens(ds4_qwen4_gpu_graph *g, const ds4_model
+@@ -62343,12 +62411,7 @@ static bool qwen35_graph_forward_tokens(ds4_qwen4_gpu_graph *g, const ds4_model
          if (ok) ok = qwen4_graph_apply_steering_attn(g, il, T);
          if (ok) ok = ds4_gpu_add_tensor(g->R, g->R, g->blk, T * E) != 0;
          if (ok) {
@@ -128,7 +144,7 @@ index 0073edb6..5a2fbffe 100644
          }
          if (ok) ok = qwen4_graph_apply_steering_ffn(g, il, T);
          if (ok) ok = ds4_gpu_add_tensor(g->R, g->R, g->blk, T * E) != 0;
-@@ -91373,6 +91426,16 @@ int ds4_session_builtin_mtp_metrics(ds4_session *s, uint64_t *committed_blocks,
+@@ -91373,6 +91436,16 @@ int ds4_session_builtin_mtp_metrics(ds4_session *s, uint64_t *committed_blocks,
      return 0;
  }
  
