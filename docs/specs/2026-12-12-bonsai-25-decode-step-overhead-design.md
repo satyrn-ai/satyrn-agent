@@ -124,6 +124,12 @@ first kernel. The work is logits readback and MTP selection:
   then scans that row on the host.
 - The harness runs one host argmax per row and per token.
 
+> Measured and re-planned 2026-12-12: the live harness timed the four
+> phases and selection is 0.15 ms/token, against 5.2 for verify and
+> 1.9 for draft. Do not build the on-device selection described below
+> until verify is split into forward, staging and readback. See the
+> plan’s "Task 4 re-plan" section.
+
 Replace the per-row readback plus host scan with one on-device selection: a
 kernel picks the accepted prefix across the verify rows and writes the accepted
 count, the next anchor token, and the emitted tokens into a small device buffer.
