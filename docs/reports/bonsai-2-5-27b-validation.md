@@ -3277,3 +3277,29 @@ capture (2.3 %, three kernel signatures) and readback trimming (0.2 ms/token).
 
 On-device selection was measured and dropped at 0.15 ms/token. The next stage
 should target kernel time, not host overhead.
+
+### Weight-traffic accounting: where decode actually reads
+
+`0056` counts resolved weight bytes at the fused Bonsai entry and at the unfused
+PTQ1_0 entry. One ordinary prompt decodes 24 tokens and reports:
+
+    decode traffic: PTQ 0.00 GB, fused 19.35 GB -> 0.81 GB/token
+
+A probe that also counted the Bonsai Q4_0 entry changed nothing, so **neither**
+Bonsai-specific entry runs during decode. Both paths exist, but decode takes the
+generic fallback at the end of `qwen4_graph_gemv`, `qwen4_gemv_rows`. That is
+where the remaining 87 % of the 6.23 GB per token flows.
+
+Consequences for the kernel-time stage:
+
+- the 829 GB/s roofline figure is still valid as total traffic over time, but it
+  cannot yet be attributed to a kernel, so item 2 has no target;
+- the accounting belongs in `qwen4_gemv_rows`, derived from the weight tensor's
+  type and dimensions rather than from a per-entry constant;
+- only after that number lands near 6.2 GB/token does per-family GB/s mean
+  anything, and only then does item 2 choose between the fused path and the
+  generic product.
+
+Method note: the two failed attempts in this item both edited several files by
+pattern match, kept building, and produced no change at runtime. The attempts
+that worked edited one site and printed once. Keep that.
