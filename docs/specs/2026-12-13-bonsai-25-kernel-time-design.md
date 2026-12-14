@@ -32,33 +32,30 @@ Target `100.39` tok/s is 9.961 ms/token, or 625 GB/s across the token. That is
 reachable only if the product stays near the roofline and the other 2.71
 ms/token of kernel time comes down.
 
-## Correction: the roofline premise was wrong
+## Correction (second, replacing the first)
 
-The first measurement from the byte accounting in `0056` and `0057` shows decode
-reads **0.81 GB per token**, not the 6.23 GB of the model file: Bonsai 2.5 routes
-experts, so only the selected ones are read. At 11.5 ms/token that is about
-**70 GB/s, seven percent of the 3090's 936 GB/s**.
+The first accounting pass reported 0.81 GB/token and I wrote that decode read
+only routed experts. That was wrong: the model is dense (65 blocks, 5120 wide,
+17408 feed-forward) and the counters sit in the per-call wrapper, which captured
+decode graphs bypass on replay. With graphs off, where every launch is counted:
 
-Everything derived from "one full weight read per token" is therefore void:
+| Measure | Per token |
+|---|---:|
+| PTQ1_0 product weight bytes | 4.61 GB |
+| All accounted weight bytes | 5.37 GB |
+| Decode time | 12.2 ms |
+| Achieved bandwidth | 439 GB/s (47 % of peak) |
+| Product-only bandwidth | 377 GB/s |
 
-- the 6.66 ms/token floor and the 150 tok/s ceiling do not apply;
-- "the product runs at 829 GB/s, 88 % of peak" was file size divided by product
-  time, and is wrong by an order of magnitude;
-- there is no bandwidth wall at the target. `100.39` tok/s is 9.961 ms/token, and
-  even 9.961 ms would only be 81 GB/s of traffic.
+So the original roofline holds in shape: about 5.4 GB per token, a 5.7 ms floor
+at the 3090's 936 GB/s, a ceiling near 175 tok/s, and `100.39` tok/s needs
+539 GB/s, or 58 % of peak. The kernel is at 47 %, so the target is a bandwidth
+and efficiency question after all - just a 12 % gap, not the 88 % the first
+draft claimed.
 
-The budget is latency, occupancy and instruction throughput on small routed
-matvecs, not bandwidth. A kernel that reached 400 GB/s at 0.81 GB/token would
-decode in 2.0 ms/token.
-
-### What that changes in the work items
-
-Item 2 no longer asks the product to close a bandwidth gap. It asks why a 0.81 GB
-token takes 11.5 ms. In order: per-projection grid geometry against the SM count
-for the routed shapes, whether the 24-byte trit block load coalesces across a
-warp, whether the expert loop serialises, and dependent-load latency inside one
-warp. Item 1 stays as written - the accounting is what produced this correction
-and must stay accurate per family.
+Any accounting that runs against captured graphs must count bytes at capture and
+multiply by replays, or be measured with graphs off. Recorded here so the next
+reader does not repeat the 0.81 GB mistake.
 
 ## Work items
 

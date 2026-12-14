@@ -3325,3 +3325,26 @@ is not bandwidth: `100.39` tok/s is 81 GB/s of traffic, so the target is reachab
 without touching the memory wall. The budget is latency and occupancy on small
 routed matvecs, and the first question is why a 0.81 GB token takes 11.5 ms when
 400 GB/s would make it 2.0 ms.
+
+### Corrected accounting: 5.37 GB per token at 439 GB/s
+
+The 0.81 GB/token reading was an instrumentation artifact: the counters sit in
+the per-call wrapper, and captured decode graphs bypass it on replay. With
+`DS4_CUDA_DECODE_GRAPHS=0`, every launch is counted:
+
+| Measure | Per token |
+|---|---:|
+| PTQ1_0 product weights | 4.61 GB |
+| All accounted weights | 5.37 GB |
+| Decode | 12.2 ms |
+| Achieved bandwidth | 439 GB/s (47 % of peak) |
+| Product only | 377 GB/s |
+
+The model is dense: 65 blocks, 5120 wide, 17408 feed-forward. The original
+roofline therefore stands: 5.37 GB/token, a 5.7 ms floor at peak, and `100.39`
+tok/s needs 539 GB/s (58 % of peak). The product runs at 377 GB/s, so the gap to
+target is about 12 % of bandwidth, not the order of magnitude the sparse reading
+suggested.
+
+Method note for future accounting: measure with graphs off, or count bytes at
+capture and multiply by replays.
