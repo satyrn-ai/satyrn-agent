@@ -3352,7 +3352,10 @@ capture and multiply by replays.
 ### Corrected again: 28-byte blocks, product at 77 % of peak
 
 `0060` fixed the counters: `block_ptq1_0` is 28 bytes per 128 values, and my
-accounting used 24, so every bandwidth figure was 14 % low.
+accounting used 24, so every bandwidth figure was 14 % low. The size now comes
+from the shared layout rather than a repeated literal - `sizeof(block_ptq1_0)` at
+the product launch site and `tensor_nbytes`, which reads the gguf type table, on
+the generic projection path - so the two sites cannot drift apart again.
 
 | Measure | Corrected |
 |---|---:|
@@ -3364,11 +3367,47 @@ accounting used 24, so every bandwidth figure was 14 % low.
 The product is therefore close to memory-bound already: at the 3090's peak it
 could only reach 5.75 ms from 7.50, so under 1 ms of headroom. The inefficiency
 is in the other families, which move 0.79 GB at about 300 GB/s, and in the 1.25
-ms of launch gaps that remain with graphs on.
+ms of launch gaps that remain with graphs on. The per-token product figures in
+this section do not survive the instrumentation check below; the family and total
+readings do.
 
 Reusable tool from this item: `DS4_PTQ1_BW_PROBE=1 tests/test_cuda_q8_0_gemv`
 times the real decode shapes with device-resident weights - 625 GB/s for the
 large projections, 465 for 5120x5120 - in seconds rather than a model run.
+
+### Instrumentation defect: the product counter was read cumulatively
+
+Both corrections above divide a counter by one prompt's decode time and token
+count. The launch-site counter added in `0058` was read after decode with no
+baseline, so its value covered everything the process had launched: the prompt's
+own prefill, every earlier prompt in the same run, and, with MTP on, the draft
+forwards. Dividing that by the last prompt's tokens and milliseconds does not
+give a per-token or a per-second figure. `0058` now snapshots the counter before
+decode and reports the delta.
+
+Withdrawn until re-measured with the corrected harness:
+
+| Figure | Source | Status |
+|---|---|---|
+| 4.61 GB product weights per token, product at 377 GB/s | cumulative counter | withdrawn |
+| 5.38 GB product weights per token, product at 717 GB/s (77 % of peak) | cumulative counter | withdrawn |
+| 5.75 ms product floor at peak, under 1 ms of headroom | derived from 5.38 GB | withdrawn |
+| 0.79 GB per token in the other families at about 300 GB/s | derived from 5.38 GB | withdrawn |
+
+The family deltas do come from counters snapshotted before decode, so the 19.35
+GB one-prompt readings, the 0.81 GB/token family figure and the 6.26 GB
+all-family total for the MMQ-on arm stand, as does the conclusion that a token
+reads about the model's own dense size. What is open again is how that traffic
+splits between the PTQ1_0 product and the other families, and therefore whether
+the product is already memory-bound. The withdrawn figures also do not close
+against each other (`6.26 - 5.38 = 0.88`, not `0.79`), which is a second sign
+that the two paths were not measured the same way.
+
+`0058` also drops the summed total. With MMQ off the generic projection path and
+the unfused PTQ1_0 entry record the same weight read, so adding the three
+families counts that traffic twice. The harness prints the families without
+summing them, and takes GB/token and GB/s from the launch site, the only counter
+that sees each product launch exactly once.
 
 ### The verify arm's 4-row product is the bottleneck, not launch overhead
 
@@ -3456,12 +3495,14 @@ why every attempt to buy more parallelism pays for it in occupancy.
 ### Honest position on the remaining gap
 
 Four structural attempts have now been measured and rejected: parameter sweeps,
-chunked partials, hybrid geometry, and warp-per-row. The product sits at 77 % of
-peak for single-row and 45 % for the wide-row four-token case, and the
-alterations that would fix the second make the first worse. Closing the last
-11-19 % therefore needs a different kernel family - a ternary product that keeps
-fewer live accumulators per thread, or tensor-core arithmetic through the same
-packing - rather than another change to this one.
+chunked partials, hybrid geometry, and warp-per-row. The device-resident probe
+puts the single-row product at 621-629 GB/s and the wide-row four-token case at
+370-424 GB/s, and the alterations that would fix the second make the first worse.
+(The 77 % single-row figure quoted earlier is the withdrawn cumulative reading;
+see the instrumentation defect above.) Closing the remaining gap therefore needs
+a different kernel family - a ternary product that keeps fewer live accumulators
+per thread, or tensor-core arithmetic through the same packing - rather than
+another change to this one.
 
 ### Why the transform producer is not the next win
 

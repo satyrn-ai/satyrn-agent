@@ -126,6 +126,15 @@ BONSAI25_MTP_MODEL="$BONSAI25_MODEL" BONSAI25_MTP_SANITIZER=1 \
   .ds4/tree/tests/test_bonsai25_mtp_cuda
 ```
 
+`test_bonsai25_live` identifies the artifact by SHA-256, which costs about 19 s
+for the 6.2 GB Bonsai file. `BONSAI25_HASH_CACHE=<scratch path>` memoizes that
+hash for development sweeps. The sidecar is keyed on the artifact's inode
+identity and on its modification and status-change timestamps at nanosecond
+resolution, not on size and mtime alone: an in-place write always moves ctime,
+and user space cannot set it. A cached entry is a memo for one inode, so use a
+private scratch path per artifact, and treat the hash a run reports as the
+artifact's identity - the cache only avoids recomputing it.
+
 `ctx=100000` with host-mapped `5.80 GiB` weights plans `6.11 GiB` KV plus
 `1.09 GiB` buffers, so the 12 GiB RTX 3060 gate needs about `8.4 GiB` free.
 Close other GPU consumers. The separate Task 11 Qwen regression used the
