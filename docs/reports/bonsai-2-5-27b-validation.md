@@ -3462,3 +3462,17 @@ alterations that would fix the second make the first worse. Closing the last
 11-19 % therefore needs a different kernel family - a ternary product that keeps
 fewer live accumulators per thread, or tensor-core arithmetic through the same
 packing - rather than another change to this one.
+
+### Why the transform producer is not the next win
+
+Instrumenting the projection call site showed 2406 of 4096 calls repeat the
+previous activation, so sharing one transform across the projections that consume
+it would remove about 59 % of those launches. That number came from a graphs-off
+trace, where each launch costs its full 2.6 us. With graphs on the FFN transform
+already runs inside a captured island, so the saving is a fraction of the 1.14 ms
+the trace suggested - and it would need new produce/product entries plus a cache
+in the forward, since the fused entry builds its Q8 buffer and consumes it in the
+same launch.
+
+Recorded rather than built: it is a plausible 2-4 %, not the 12 % the off arm
+needs, and it does not touch the mechanism the four kernel experiments identified.
