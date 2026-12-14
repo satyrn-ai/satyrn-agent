@@ -115,6 +115,38 @@ traffic-optimal for a 5 KB row; the remaining cost is launch count, so fold its
 sum-reduction into the following projection's prologue only if the byte
 accounting shows it saves traffic.
 
+## The verify arm is the bigger opportunity
+
+Measured on the real shapes with `DS4_PTQ1_BW_PROBE` (device weights, 100 calls):
+
+| Shape | N=1 | N=4 | Loss |
+|---|---:|---:|---:|
+| ffn gate/up, 17408x5120 | 621 GB/s | 566 GB/s | 9 % |
+| ffn down, 5120x17408 | 629 GB/s | **370 GB/s** | **41 %** |
+
+That matches the arm timings: a verify pass costs 21 ms against 11.2 ms for a
+single-row step, and the MTP-on arm needs 18-23 % while the off arm needs 12 %.
+
+### Why the wide-row case collapses
+
+`ds4_ptq1_pt_switch` picks `<4,4>` for a four-row pass. For K = 17408 the block
+count is 136, so the shared-memory budget allows only four output rows per CTA.
+A CTA then reads 4 x 17408 x 28/128 = 15.2 KB of weights but four tokens' worth
+of activations, about 70 KB: activations outweigh weights 4.6 to 1. In the
+single-row case the same CTA covers 16 rows, so weights dominate.
+
+Raising `DS4_PTQ1_PT_SMEM_FLOATS` makes it worse, not better (8192 and 12288 both
+regress to 308 and 341 GB/s), because the partials array grows with the row
+count it is supposed to amortise.
+
+### What the fix has to be
+
+Keep the per-row partial sums in registers instead of shared memory, so one warp
+owns a row and iterates every block, and shared memory stops limiting the rows
+per CTA. Then the weight-to-activation ratio can be raised without paying
+occupancy. This is the structural change the sweeps pointed at, and it targets
+the arm that is furthest from its target.
+
 ## Measurement protocol
 
 The decode-overhead stage lost a day to a bad comparison: the card idled at

@@ -3369,3 +3369,28 @@ ms of launch gaps that remain with graphs on.
 Reusable tool from this item: `DS4_PTQ1_BW_PROBE=1 tests/test_cuda_q8_0_gemv`
 times the real decode shapes with device-resident weights - 625 GB/s for the
 large projections, 465 for 5120x5120 - in seconds rather than a model run.
+
+### The verify arm's 4-row product is the bottleneck, not launch overhead
+
+`DS4_PTQ1_BW_PROBE` on the real shapes, device weights, 100 calls per shape:
+
+| Shape | N=1 | N=4 |
+|---|---:|---:|
+| ffn gate/up 17408x5120 | 621 GB/s | 566 GB/s |
+| ffn down 5120x17408 | 629 GB/s | 370 GB/s |
+
+The wide-row projection loses 41 % of its bandwidth at four rows, which is why a
+verify pass costs 21 ms against 11.2 ms for a single-row step. The cause is
+geometric: `<4,4>` is chosen for four rows, and with K = 17408 shared memory
+allows only four output rows per CTA, so a CTA reads 15.2 KB of weights against
+roughly 70 KB of activations - the opposite ratio from the single-row case, where
+a CTA covers 16 rows.
+
+Raising the shared-memory budget makes it worse (8192: 308 GB/s, 12288: 341 GB/s)
+because the partials array grows with the rows it is meant to amortise. The fix
+is to keep partial sums in registers with one warp per row, which removes shared
+memory from the row-count limit.
+
+Ruled out along the way: rows per CTA, threads per CTA, two items in flight per
+thread, shared-memory budget, and folding the residual add into island 2 (re-
+measured under the clean protocol: 277.0 vs 273.6 ms, overlapping lists).
