@@ -3303,3 +3303,25 @@ Consequences for the kernel-time stage:
 Method note: the two failed attempts in this item both edited several files by
 pattern match, kept building, and produced no change at runtime. The attempts
 that worked edited one site and printed once. Keep that.
+
+### The roofline premise was wrong: decode reads 0.81 GB per token
+
+`0056` counted weight bytes at the Bonsai-specific entries and reported 0.81
+GB/token for the fused path with zero elsewhere. `0057` adds the generic path and
+the arms now agree:
+
+| Arm | unfused PTQ | fused | generic | per token |
+|---|---:|---:|---:|---:|
+| MMQ on | 0.00 GB | 19.35 GB | 0.00 GB | 0.81 GB |
+| MMQ off | 19.35 GB | 0.00 GB | 19.35 GB | 0.81 GB |
+
+So a token reads 0.81 GB, not the 6.23 GB of the model file: Bonsai 2.5 routes
+experts and only the selected ones are read. At 11.5 ms/token the achieved
+bandwidth is about 70 GB/s, seven percent of the 3090's peak.
+
+This voids the roofline analysis the kernel-time spec was written on. The
+"829 GB/s, 88 % of peak" figure was file size over product time. The real ceiling
+is not bandwidth: `100.39` tok/s is 81 GB/s of traffic, so the target is reachable
+without touching the memory wall. The budget is latency and occupancy on small
+routed matvecs, and the first question is why a 0.81 GB token takes 11.5 ms when
+400 GB/s would make it 2.0 ms.
