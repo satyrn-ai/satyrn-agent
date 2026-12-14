@@ -1,7 +1,7 @@
 From 9cc53f4ebbfcfe5e5554a6b3a66a47e74958b50f Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Roch=C3=A9=20Compaan?= <roche@upfrontsoftware.co.za>
 Date: Mon, 14 Dec 2026 01:07:30 +0200
-Subject: [PATCH 53/58] perf(ds4): capture the Bonsai decode islands under
+Subject: [PATCH 53/59] perf(ds4): capture the Bonsai decode islands under
  verify rows
 
 Islands 2 and 3 never read a draft token or the rope position, so refusing
