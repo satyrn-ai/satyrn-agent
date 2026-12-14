@@ -354,3 +354,40 @@ So the stage needs both, and the other families matter as much as the product.
    tune it.
 3. GDN, RMSNorm and attention only after the first two, since together they are
    0.61, 0.36 and 0.23 ms.
+
+## Kernel-time stage: knobs exhausted on the product
+
+Swept on the real decode shapes with the hash cache in place (12 s per run),
+graphs off, parity checked each time:
+
+| Knob | Values | Result |
+|---|---|---|
+| `DS4_PTQ1_PT_MAX_ROWS` | 4, 16 | 388 vs 388 GB/s, no change |
+| `DS4_PTQ1_PT_THREADS` | 128, 256 | 388 vs 388 GB/s, no change |
+| `DS4_PTQ1_PT_SMEM_FLOATS` | 2048, 4096, 8192 | 293.6, ~285, 301.0 ms - 4096 is the tuned point |
+| two items in flight per thread | on, off | 292.9 vs 285 ms, no gain |
+
+So neither occupancy, nor thread count, nor per-thread memory-level parallelism
+is the limiter. The product reads 4.61 GB/token at 615 GB/s, which is 66 % of the
+card's peak, and the remaining gap needs a different kernel structure rather than
+a parameter change.
+
+## Blocker for the next attempt
+
+An isolated microbenchmark (`DS4_PTQ1_BW_PROBE` in
+`tests/test_cuda_q8_0_gemv.cu`) is the right tool for iterating on kernel
+structure without a 12 s model run, but the version that copies weights into
+device memory crashed and left core files; the host-pointer version measured
+235 GB/s, which is not the production path. Fix the probe first: allocate the
+weights the way `cuda_resolve_weight_ptr` does, verify one call against the
+host-pointer path, and only then try structural changes (vectorised 24-byte
+block load into registers, streaming `__ldcs` hints, or a warp-per-two-rows
+layout).
+
+## Where the remaining 1.4 ms is
+
+With graphs on the decode is 11.4 ms: 7.50 product, 2.65 other kernels, 1.25
+gaps. Reaching 9.961 ms needs the product near 800 GB/s (1.7 ms) or a
+combination of product gains and completing capture coverage (attention block,
+residual adds, ~0.4 ms). Parameter sweeps are done; both remaining paths are
+structural.
