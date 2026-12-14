@@ -1,0 +1,122 @@
+From 40ec9b3294e0e867457ee249c48a1353208f8fdf Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Roch=C3=A9=20Compaan?= <roche@upfrontsoftware.co.za>
+Date: Mon, 14 Dec 2026 07:54:24 +0200
+Subject: [PATCH 55/55] test(bonsai): split the verify pass into forward and
+ readback
+
+The verify phase timer bundled compute with transfer. Monotonic timers around
+the logits readback separate them: 4.97 ms/token forward, 0.33 ms/token
+readback, which closes the accounting against the traced decode total and shows
+that selection (0.15 ms/token) is not the on-mode stall.
+---
+ ds4.c                      | 26 ++++++++++++++++++++++++++
+ ds4.h                      |  4 ++++
+ tests/test_bonsai25_live.c | 10 ++++++++++
+ 3 files changed, 40 insertions(+)
+
+diff --git a/ds4.c b/ds4.c
+index f0fb7b79..90d0ee85 100644
+--- a/ds4.c
++++ b/ds4.c
+@@ -62429,10 +62429,25 @@ static bool qwen35_graph_mlp_tail(ds4_qwen4_gpu_graph *g, const ds4_model *m,
+  * with the GDN mixer on 3 of every 4 layers and gated attention on the
+  * rest; logits = output(rmsnorm(R) * output_norm).  Same contract as
+  * qwen4_graph_forward_tokens. */
++/* Verify-phase split instrumentation.  A verify bundles the forward with a
++ * readback of one logits row per row, so the two are timed separately: the
++ * difference decides whether the next decode-overhead task targets compute or
++ * transfer.  Monotonic, no allocation, and free unless read. */
++static double g_verify_forward_ms = 0.0;
++static double g_verify_readback_ms = 0.0;
++
++static double ds4_monotonic_ms(void) {
++    struct timespec ts;
++    if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) return 0.0;
++    return (double)ts.tv_sec * 1000.0 + (double)ts.tv_nsec / 1e6;
++}
++
+ static bool qwen35_graph_forward_tokens(ds4_qwen4_gpu_graph *g, const ds4_model *m, const ds4_weights *w,
+                                         const int *tokens, uint32_t T, float *logits_out, bool all_rows) {
+     const uint32_t pos0 = g->pos, E = DS4_N_EMBD;
+     const uint32_t n_trunk = DS4_N_LAYER - DS4_N_NEXTN_PREDICT;
++    const double t_fwd0 = ds4_monotonic_ms();
++    double verify_readback_here = 0.0;
+     bool ok = true;
+     const uint32_t verify = qwen35_graph_verify_select(g, T, &ok);
+     if (!ok) return false;
+@@ -62504,7 +62519,10 @@ static bool qwen35_graph_forward_tokens(ds4_qwen4_gpu_graph *g, const ds4_model
+     if (!ds4_gpu_end_commands()) ok = false;
+     if (ok && verify_call) {
+         const uint64_t row_bytes = (uint64_t)DS4_N_VOCAB * sizeof(float);
++        const double t_rb0 = ds4_monotonic_ms();
+         ok = ds4_gpu_tensor_read(g->logits, 0, g->qwen35_verify_host, (uint64_t)T * row_bytes) != 0;
++        verify_readback_here = ds4_monotonic_ms() - t_rb0;
++        g_verify_readback_ms += verify_readback_here;
+         if (ok && logits_out) {
+             if (all_rows) memcpy(logits_out, g->qwen35_verify_host, (size_t)((uint64_t)T * row_bytes));
+             else memcpy(logits_out, (const char *)g->qwen35_verify_host + (uint64_t)(T - 1u) * row_bytes,
+@@ -62513,6 +62531,7 @@ static bool qwen35_graph_forward_tokens(ds4_qwen4_gpu_graph *g, const ds4_model
+     } else if (ok && logits_out) {
+         ok = ds4_gpu_tensor_read(g->logits, 0, logits_out, (uint64_t)rows * DS4_N_VOCAB * sizeof(float)) != 0;
+     }
++    if (verify_call) g_verify_forward_ms += ds4_monotonic_ms() - t_fwd0 - verify_readback_here;
+     if (ok && !g->qwen35_no_write_back) g->pos += T;
+     if (ok) qwen35_graph_dflash_end(g, pos0, T, !g->qwen35_no_write_back);
+     return ok;
+@@ -91493,6 +91512,13 @@ int ds4_session_decode_graph_counters(ds4_session *s, uint64_t *captures, uint64
+     return 0;
+ }
+ 
++int ds4_session_builtin_mtp_phase_ms(ds4_session *s, double *forward_ms, double *readback_ms) {
++    if (!s) return 1;
++    if (forward_ms) *forward_ms = g_verify_forward_ms;
++    if (readback_ms) *readback_ms = g_verify_readback_ms;
++    return 0;
++}
++
+ int ds4_session_decode_graph_island(ds4_session *s, uint32_t island, uint64_t *replays,
+                                     uint32_t *attention_layers) {
+     if (!s) return 1;
+diff --git a/ds4.h b/ds4.h
+index eae7e6bd..eadf722d 100644
+--- a/ds4.h
++++ b/ds4.h
+@@ -754,6 +754,10 @@ int  ds4_session_decode_graph_counters(ds4_session *s, uint64_t *captures, uint6
+ /* Gated-attention trunk layers and the replays of one decode island.  Island 3
+  * is the attention prefix, which must replay once per attention layer per
+  * token; the engine owns the layer count so a gate never hardcodes it. */
++/* Cumulative verify-phase milliseconds: the forward excluding the logits
++ * readback, and the readback itself.  Instrumentation for the decode-overhead
++ * work; it never changes decode. */
++int  ds4_session_builtin_mtp_phase_ms(ds4_session *s, double *forward_ms, double *readback_ms);
+ int  ds4_session_decode_graph_island(ds4_session *s, uint32_t island, uint64_t *replays,
+                                      uint32_t *attention_layers);
+ 
+diff --git a/tests/test_bonsai25_live.c b/tests/test_bonsai25_live.c
+index 24c835f4..561e1370 100644
+--- a/tests/test_bonsai25_live.c
++++ b/tests/test_bonsai25_live.c
+@@ -1002,6 +1002,10 @@ int main(int argc, char **argv) {
+         }
+         double select_ms_total = 0.0, draft_ms_total = 0.0, verify_ms_total = 0.0,
+                commit_ms_total = 0.0;
++        double fwd_ms0 = 0.0, rb_ms0 = 0.0;
++        if (getenv("BONSAI25_SELECT_TIMING") != NULL) {
++            (void)ds4_session_builtin_mtp_phase_ms(session, &fwd_ms0, &rb_ms0);
++        }
+         const double t_decode0 = now_ms();
+         if (mtp_on) {
+             int anchor = ds4_session_argmax(session);
+@@ -1070,6 +1074,12 @@ int main(int argc, char **argv) {
+         }
+         const double decode_ms = now_ms() - t_decode0;
+         if (getenv("BONSAI25_SELECT_TIMING") != NULL && select_ms_total > 0.0) {
++            double fwd_ms1 = 0.0, rb_ms1 = 0.0;
++            (void)ds4_session_builtin_mtp_phase_ms(session, &fwd_ms1, &rb_ms1);
++            fprintf(stderr, "verify split: forward %.1f ms, readback %.1f ms over %d tokens"
++                    " (%.2f + %.2f ms/token)\n",
++                    fwd_ms1 - fwd_ms0, rb_ms1 - rb_ms0, n_got,
++                    (fwd_ms1 - fwd_ms0) / (double)n_got, (rb_ms1 - rb_ms0) / (double)n_got);
+             fprintf(stderr, "phase timing: draft %.1f, verify %.1f, select %.1f, commit %.1f"
+                     " ms over %d tokens (%.2f ms/token host)\n",
+                     draft_ms_total, verify_ms_total, select_ms_total, commit_ms_total, n_got,

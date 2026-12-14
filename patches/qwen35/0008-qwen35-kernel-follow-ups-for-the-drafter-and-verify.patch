@@ -1,7 +1,7 @@
 From a0d77b15ffbaae14f03893dfb6e47fdb3e6284be Mon Sep 17 00:00:00 2001
 From: Koudai Aono <koxudaxi@gmail.com>
 Date: Wed, 7 Oct 2026 21:25:08 +0900
-Subject: [PATCH 08/54] qwen35: kernel follow-ups for the drafter and verify
+Subject: [PATCH 08/55] qwen35: kernel follow-ups for the drafter and verify
 
 The drafter's attention with head_dim fixed at compile time, verify attention on shared K/V tiles, and Q4_K dequantized from one 16-byte load per piece.
 
