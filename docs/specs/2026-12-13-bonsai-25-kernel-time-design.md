@@ -139,13 +139,20 @@ Raising `DS4_PTQ1_PT_SMEM_FLOATS` makes it worse, not better (8192 and 12288 bot
 regress to 308 and 341 GB/s), because the partials array grows with the row
 count it is supposed to amortise.
 
-### What the fix has to be
+### What the fix has to be (corrected after measurement)
 
-Keep the per-row partial sums in registers instead of shared memory, so one warp
-owns a row and iterates every block, and shared memory stops limiting the rows
-per CTA. Then the weight-to-activation ratio can be raised without paying
-occupancy. This is the structural change the sweeps pointed at, and it targets
-the arm that is furthest from its target.
+The first answer here was "keep per-row partials in registers with one warp per
+row". That was implemented and is slower on every shape (348 GB/s on gate/up N4
+against 529), so rows per CTA is not the dominant cause. Chunked partials was
+also tried: it lifts the starved case to 424 but drops the healthy one to 450.
+
+What the three measurements agree on is register pressure inside the four-row,
+four-token block dot: sixteen accumulators plus decode state per thread. Every
+attempt to buy parallelism pays for it in occupancy.
+
+Closing the gap needs a different kernel family - fewer live accumulators per
+thread, or tensor-core arithmetic through the same packing - not another change
+to this one.
 
 ## Measurement protocol
 

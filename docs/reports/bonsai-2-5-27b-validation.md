@@ -3424,3 +3424,41 @@ What is left is the design the numbers point at: one warp per output row,
 accumulating every block in registers and reducing with shuffles, so there is no
 per-block partial array at all. That is a rewrite of the kernel rather than a
 parameterisation of it, and it is the next piece of work.
+
+### Warp-per-row: measured, slower, and it disproves the earlier explanation
+
+The chunking result was read as "shared memory starves the CTA of output rows",
+so the next attempt removed shared memory entirely: one warp per output row, each
+lane walking a strided slice of the blocks, summing in registers and finishing
+with a shuffle reduction. Eight rows per CTA, no partial array at all.
+
+| Shape | baseline | warp-per-row |
+|---|---:|---:|
+| gate/up N1 | 626 GB/s | 598 GB/s |
+| gate/up N4 | 529 GB/s | 348 GB/s |
+| down N1 | 627 GB/s | 522 GB/s |
+| down N4 | 371 GB/s | 312 GB/s |
+
+Slower on every shape, including the starved wide-row case it was written for.
+So rows per CTA is **not** the dominant cause of the four-row collapse, contrary
+to what `d89f727` recorded. The corrected reading of the evidence:
+
+- fewer rows per item is worse (`<4,2>` 329, `<4,1>` 226 against `<4,4>` 370), so
+  sharing one activation read across four rows is worth a lot;
+- more rows per CTA without that sharing is also worse (warp-per-row 312);
+- the one variable that improved anything was chunking, which barely moved the
+  numerator and cost the healthy shape.
+
+What all of this points at is register pressure inside the four-row, four-token
+block dot: sixteen accumulators plus the block decode state per thread. That is
+why every attempt to buy more parallelism pays for it in occupancy.
+
+### Honest position on the remaining gap
+
+Four structural attempts have now been measured and rejected: parameter sweeps,
+chunked partials, hybrid geometry, and warp-per-row. The product sits at 77 % of
+peak for single-row and 45 % for the wide-row four-token case, and the
+alterations that would fix the second make the first worse. Closing the last
+11-19 % therefore needs a different kernel family - a ternary product that keeps
+fewer live accumulators per thread, or tensor-core arithmetic through the same
+packing - rather than another change to this one.
