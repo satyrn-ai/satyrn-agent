@@ -3238,3 +3238,42 @@ capture removes. The verify attention block is the last uncaptured region and
 would need a draft-independent graph key. The cheap follow-up is readback
 trimming: only the accepted prefix's rows need to leave the device, worth about
 0.2 ms/token. Commit is 0.47 ms/token and untested as a target.
+
+### Residual add folded into island 2: rejected
+
+The post-FFN residual add is position-free and adjacent to the down projection,
+so folding it into island 2 removes 64 eager launches per token. The change
+built, kept parity exact in both MTP arms, and kept both graph gates passing.
+
+It failed its performance gate. With a discarded warm-up run and three measured
+five-prompt runs per arm, MTP off:
+
+| Arm | decode_ms medians | median |
+|---|---|---:|
+| add in island 2 | 281.6, 273.0, 268.8 | 273.0 |
+| graphs off | 293.1, 293.0, 293.9 | 293.0 |
+
+The paired gain is 6.8 %, against 9.3 % for the same comparison before the
+change, so the change is not shown to help. The card was also clocked down to
+210 MHz at the start of that session and only reached 1965 MHz after a full
+pass, so the first readings of a session run low; the trend inside the
+on-island arm (281.6 to 268.8) is still ramping, which is why the median is not
+trusted.
+
+The change was reverted rather than kept on a structural argument. Recording it
+here keeps the next attempt from re-running the same experiment without fixing
+the measurement first: interleave arms, discard the first run, and read clocks
+before recording.
+
+### Stage close
+
+Accepted for the decode-overhead stage: islands 2 and 3 (`0051`, `0052`), the
+verify-shape key (`0053`), the phase timers (`0054`, `0055`). Measured at steady
+clocks with a discarded warm-up, the off-mode arm is 6.8-9.3 % faster than no
+graphs across sessions and the three-draft arm 1.9 %. The remaining gap to
+`100.39` tok/s is not launch overhead: the verified accounting leaves about
+1.6 ms/token of in-forward launch gaps, worth under 2.5 % each for attention
+capture (2.3 %, three kernel signatures) and readback trimming (0.2 ms/token).
+
+On-device selection was measured and dropped at 0.15 ms/token. The next stage
+should target kernel time, not host overhead.
