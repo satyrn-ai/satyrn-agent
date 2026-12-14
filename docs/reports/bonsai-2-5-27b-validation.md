@@ -3476,3 +3476,29 @@ same launch.
 
 Recorded rather than built: it is a plausible 2-4 %, not the 12 % the off arm
 needs, and it does not touch the mechanism the four kernel experiments identified.
+
+### The attention island is exactly neutral, and the machine drifted 5 %
+
+Decode island 4 captured the gated-attention block (prep, short attention, output
+projection) with the position read from a device scalar, which needed `pos_dev`
+plumbing through three kernels and two new backend entries. Interleaved A/B, five
+runs per arm, same warm artifact cache:
+
+| Arm | runs (ms) | median |
+|---|---|---:|
+| A, no island | 282.9 281.9 283.8 281.6 282.6 | 282.6 |
+| B, island 4 | 282.8 282.1 282.6 283.6 282.5 | 282.6 |
+
+Identical to a tenth of a millisecond, with token mismatches zero in both. Three
+kernels per layer do not pay for a replay call. Reverted: it is complexity with no
+measured benefit.
+
+Two lessons worth keeping:
+
+- **A single sample cannot judge these changes.** An earlier single run of the
+  island read 288.6 ms against a 269.4 ms baseline sample and looked like a 7 %
+  regression; interleaved, the difference is zero. Only interleaved medians decide.
+- **The machine moved under the whole session.** The same baseline binary measures
+  269-275 ms early in the session and 281-284 ms now, about 5 %, which is larger
+  than every remaining single optimization. Absolute comparisons across time are
+  not evidence here.
