@@ -229,3 +229,27 @@ the session accessor report how many trunk layers take the gated-attention path
 (`!ds4_qwen4_layer_is_linear`), and require one island-3 replay per such layer
 per generated token. That fails today at zero and cannot pass on a partial
 change.
+
+## Task 4 re-plan (measurement falsified the premise)
+
+The plan's stop condition fired. Timing the four built-in MTP phases in the live
+harness over three ordinary-prompt runs gives, per 24 tokens:
+
+| Phase | ms per run | ms per token |
+|---|---:|---:|
+| draft | 46.0 | 1.9 |
+| verify | 124.9 | 5.2 |
+| select | 3.5 | 0.15 |
+| commit | 11.4 | 0.47 |
+
+Selection is 0.15 ms/token, not the 1.36 ms/token the spec attributed to it. An
+on-device selection kernel would therefore be worth under 1 % of the on-mode
+budget and does not justify a new engine API and kernel.
+
+The spec's 0.93 ms per-forward stall is real but sits inside `verify`, which
+bundles the forward with its host staging and its `T`-row logits readback
+(2.4 MB per four-row pass). The next step is to split `verify` into forward,
+staging and readback before choosing a task 4, because the plausible target has
+changed from selection to readback volume and per-pass host staging.
+
+Do not implement on-device selection until that split is measured.

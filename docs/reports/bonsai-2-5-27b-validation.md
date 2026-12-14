@@ -3194,3 +3194,24 @@ on-mode overhead, because most of that overhead is the per-forward host stall in
 
 Remaining: on-device MTP selection (Task 4), then the attention block itself,
 which needs the decode position in device memory.
+
+### Task 4: premise falsified by measurement
+
+The decode-overhead spec attributed the on-mode per-forward stall to
+`verify_select` copying and scanning one 150 k-vocabulary row per verify row.
+Timing the four built-in MTP phases in the live harness, three ordinary-prompt
+runs, 24 tokens each:
+
+| Phase | ms per run | ms per token |
+|---|---:|---:|
+| draft | 46.0 | 1.9 |
+| verify | 124.9 | 5.2 |
+| select | 3.5 | 0.15 |
+| commit | 11.4 | 0.47 |
+
+Selection is 0.15 ms/token, so an on-device selection kernel would be worth
+under 1 % of the on-mode budget and does not justify a new engine API and
+kernel. The measured stall sits inside `verify`, which bundles the forward with
+host staging and a `T`-row logits readback of 2.4 MB per four-row pass. Patch
+`0054` keeps the phase timers in the harness so the split can be measured
+rather than guessed, and the spec and plan record the re-plan.
