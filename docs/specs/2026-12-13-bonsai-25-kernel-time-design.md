@@ -41,11 +41,11 @@ decode graphs bypass on replay. With graphs off, where every launch is counted:
 
 | Measure | Per token |
 |---|---:|
-| PTQ1_0 product weight bytes | 4.61 GB |
-| All accounted weight bytes | 5.37 GB |
+| PTQ1_0 product weight bytes | 5.38 GB |
+| All accounted weight bytes | 6.26 GB |
 | Decode time | 12.2 ms |
-| Achieved bandwidth | 439 GB/s (47 % of peak) |
-| Product-only bandwidth | 377 GB/s |
+| Achieved bandwidth | 528 GB/s (56 % of peak) |
+| Product-only bandwidth | 717 GB/s (77 % of peak) |
 
 So the original roofline holds in shape: about 5.4 GB per token, a 5.7 ms floor
 at the 3090's 936 GB/s, a ceiling near 175 tok/s, and `100.39` tok/s needs

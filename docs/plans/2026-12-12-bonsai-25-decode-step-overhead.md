@@ -323,10 +323,14 @@ the launch-site byte accounting:
 
 | Item | ms/token | Bandwidth |
 |---|---:|---:|
-| PTQ1_0 product | 7.50 | 615 GB/s (66 % of peak) |
-| everything else | 2.65 | 287 GB/s on 0.76 GB |
+| PTQ1_0 product | 7.50 | 717 GB/s (77 % of peak) |
+| everything else | 2.65 | 300 GB/s on 0.79 GB |
 | launch gaps, graphs off | 1.73 | - |
-| total | 11.88 | 452 GB/s |
+| total | 11.88 | 528 GB/s |
+
+Corrected after `0060`: PTQ1_0 blocks are 28 bytes, not 24, so every byte figure
+below was 14 % low. The product is at 77 % of peak, not 66 %, and the remaining
+headroom on it is under 1 ms.
 
 The product is not at 40 % of peak: measured against the bytes it actually
 reads it is at 66 %. The earlier 40 % figure divided the whole decode time into

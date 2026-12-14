@@ -3348,3 +3348,24 @@ suggested.
 
 Method note for future accounting: measure with graphs off, or count bytes at
 capture and multiply by replays.
+
+### Corrected again: 28-byte blocks, product at 77 % of peak
+
+`0060` fixed the counters: `block_ptq1_0` is 28 bytes per 128 values, and my
+accounting used 24, so every bandwidth figure was 14 % low.
+
+| Measure | Corrected |
+|---|---:|
+| Product weights per token | 5.38 GB |
+| All weights per token | 6.26 GB |
+| Product bandwidth | 717 GB/s (77 % of peak) |
+| Whole-token bandwidth | 528 GB/s (56 % of peak) |
+
+The product is therefore close to memory-bound already: at the 3090's peak it
+could only reach 5.75 ms from 7.50, so under 1 ms of headroom. The inefficiency
+is in the other families, which move 0.79 GB at about 300 GB/s, and in the 1.25
+ms of launch gaps that remain with graphs on.
+
+Reusable tool from this item: `DS4_PTQ1_BW_PROBE=1 tests/test_cuda_q8_0_gemv`
+times the real decode shapes with device-resident weights - 625 GB/s for the
+large projections, 465 for 5120x5120 - in seconds rather than a model run.
