@@ -128,12 +128,17 @@ BONSAI25_MTP_MODEL="$BONSAI25_MODEL" BONSAI25_MTP_SANITIZER=1 \
 
 `test_bonsai25_live` identifies the artifact by SHA-256, which costs about 19 s
 for the 6.2 GB Bonsai file. `BONSAI25_HASH_CACHE=<scratch path>` memoizes that
-hash for development sweeps. The sidecar is keyed on the artifact's inode
-identity and on its modification and status-change timestamps at nanosecond
-resolution, not on size and mtime alone: an in-place write always moves ctime,
-and user space cannot set it. A cached entry is a memo for one inode, so use a
-private scratch path per artifact, and treat the hash a run reports as the
-artifact's identity - the cache only avoids recomputing it.
+hash for development sweeps, and enabling it is a contract: the caller declares
+that the artifact at `BONSAI25_MODEL` will not change while the entry is reused.
+A rebuilt, requantized or replaced artifact needs a new sidecar path, or a
+deleted one, because a reused entry reports the hash it was written with. Use
+one private scratch path per artifact.
+
+The entry also records the inode, size and nanosecond mtime and ctime, so an
+accidental in-place rewrite misses the cache; those stamps guard against reuse
+by mistake, they are not evidence of content. A hash is accepted, and written,
+only when the file's identity was unchanged across the read, and a run whose
+artifact keeps changing while it is hashed refuses to report an identity.
 
 `ctx=100000` with host-mapped `5.80 GiB` weights plans `6.11 GiB` KV plus
 `1.09 GiB` buffers, so the 12 GiB RTX 3060 gate needs about `8.4 GiB` free.
