@@ -315,3 +315,42 @@ with the Metal path. The work is therefore:
 
 Step 2 changes a shared entry point, so it needs a Metal-path review, not only
 CUDA tests.
+
+## Kernel-time stage: measured starting point
+
+Attribution from the fresh trace at `9f118f4a` (24 tokens, MTP off), joined with
+the launch-site byte accounting:
+
+| Item | ms/token | Bandwidth |
+|---|---:|---:|
+| PTQ1_0 product | 7.50 | 615 GB/s (66 % of peak) |
+| everything else | 2.65 | 287 GB/s on 0.76 GB |
+| launch gaps, graphs off | 1.73 | - |
+| total | 11.88 | 452 GB/s |
+
+The product is not at 40 % of peak: measured against the bytes it actually
+reads it is at 66 %. The earlier 40 % figure divided the whole decode time into
+product bytes.
+
+Target arithmetic, gaps at the 1.25 ms measured with graphs on:
+
+- `100.39` tok/s is 9.961 ms/token;
+- if the other families stay at 2.65 ms, the product must reach 760 GB/s
+  (81 % of peak) - possible but tight;
+- splitting the work - product to about 700 GB/s and the other families to
+  about 2.0 ms - lands at 9.7 ms.
+
+So the stage needs both, and the other families matter as much as the product.
+
+### Next experiments, in order
+
+1. Product: raise memory-level parallelism per thread by loading two 24-byte
+   items per iteration, with the same accumulate order so parity is exact.
+   `DS4_PTQ1_PT_THREADS` and `DS4_PTQ1_PT_MAX_ROWS` were both swept and neither
+   changed anything (388 GB/s either way, parity clean), so occupancy and thread
+   count are not the limit; in-flight bytes per thread may be.
+2. Other families: the 430-launch transform producer at 2.6 us each is 1.14
+   ms/token on its own, so it is latency, not traffic - capture it rather than
+   tune it.
+3. GDN, RMSNorm and attention only after the first two, since together they are
+   0.61, 0.36 and 0.23 ms.
