@@ -1,0 +1,144 @@
+{
+  "version": 1,
+  "id": "mtp-full-acceptance",
+  "backend": "metal",
+  "native": {
+    "script": [
+      11,
+      12,
+      13,
+      14,
+      0
+    ],
+    "calls": [
+      {
+        "op": "mtp_draft",
+        "tokens": [
+          12
+        ]
+      },
+      {
+        "op": "mtp_draft",
+        "tokens": [
+          14
+        ]
+      }
+    ],
+    "model_family": "bonsai25",
+    "has_builtin_mtp": true,
+    "mtp_verify_rows": 2
+  },
+  "config": {
+    "mtp": "auto"
+  },
+  "rounds": [
+    {
+      "prompt": "test",
+      "max_tokens": 16,
+      "mode": "raw",
+      "expect": {
+        "reason": "stop_token",
+        "token_ids": [
+          11,
+          12,
+          13,
+          14
+        ],
+        "native_position": 5,
+        "rng": 3786468572763441381,
+        "metrics": {
+          "committed_blocks": 0,
+          "drafts_offered": 0,
+          "drafts_accepted": 0,
+          "replacement_anchors": 0,
+          "discarded_tails": 0
+        },
+        "metadata": [],
+        "event_types": [
+          "Prefill",
+          "Synced",
+          "Token",
+          "Token",
+          "Token",
+          "Token",
+          "Stopped"
+        ],
+        "mtp_metrics": {
+          "committed_blocks": 2,
+          "drafts_offered": 2,
+          "drafts_accepted": 2,
+          "discarded_tails": 0
+        },
+        "transcript": [
+          1,
+          11,
+          12,
+          13,
+          14
+        ],
+        "native_calls": [
+          {
+            "op": "mtp_draft",
+            "anchor": 11,
+            "maximum": 1
+          },
+          {
+            "op": "mtp_verify",
+            "anchor": 11,
+            "drafts": [
+              12
+            ]
+          },
+          {
+            "op": "mtp_select",
+            "row": 0
+          },
+          {
+            "op": "mtp_select",
+            "row": 1
+          },
+          {
+            "op": "mtp_commit",
+            "rows": 2
+          },
+          {
+            "op": "mtp_draft",
+            "anchor": 13,
+            "maximum": 1
+          },
+          {
+            "op": "mtp_verify",
+            "anchor": 13,
+            "drafts": [
+              14
+            ]
+          },
+          {
+            "op": "mtp_select",
+            "row": 0
+          },
+          {
+            "op": "mtp_select",
+            "row": 1
+          },
+          {
+            "op": "mtp_commit",
+            "rows": 2
+          }
+        ]
+      }
+    }
+  ],
+  "expected_branches": [
+    "anchor",
+    "full-acceptance",
+    "mtp-step",
+    "mtp_commit",
+    "mtp_draft",
+    "mtp_select",
+    "mtp_verify",
+    "row",
+    "stop_token"
+  ],
+  "description": "Built-in MTP full acceptance publishes the anchor and drafted rows."
+}

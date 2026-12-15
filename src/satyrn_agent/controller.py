@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Never
 
 from ds4py.engine.decode import PlainStep
@@ -10,9 +10,10 @@ from ds4py.tui_commands import CommandError
 from pydantic_ai.messages import FunctionToolResultEvent, ToolReturnPart
 
 from .capabilities.think_budget import ThinkBudgetHook
-from .config import DFlashMode, ThinkBudgetConfig, ThinkCloseMode
+from .config import DFlashMode, ModelFamily, MTPMode, ThinkBudgetConfig, ThinkCloseMode
 from .dflash import DFlashStep, Recorder
-from .errors import DFlashUnavailable
+from .errors import ConfigurationError, DFlashUnavailable
+from .mtp import MTPRecorder, MTPStep, ResolvedMTPPolicy, resolve_mtp_policy
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
@@ -27,7 +28,10 @@ if TYPE_CHECKING:
 
 _STATE_KEY = "satyrn.runtime"
 _DFLASH_USAGE = "/dflash [auto|on|off]"
+_MTP_USAGE = "/mtp [auto|on|off]"
 _THINK_USAGE = "/think-budget [<max_tokens> [bias]|off|close <bias|force>|until-first-write <on|off>]"
+_MTP_OFF = ResolvedMTPPolicy(MTPMode.OFF, 0, None)
+_MIN_MTP_VERIFY_ROWS = 2
 
 
 @dataclass(slots=True)
@@ -35,6 +39,9 @@ class RuntimeState:
     requested: DFlashMode
     step: DecodeStep
     recorder: Recorder
+    mtp_requested: MTPMode = MTPMode.AUTO
+    mtp_policy: ResolvedMTPPolicy = field(default_factory=lambda: _MTP_OFF)
+    mtp_recorder: MTPRecorder = field(default_factory=MTPRecorder)
     closed: bool = False
 
     def close(self) -> None:
@@ -113,6 +120,12 @@ def select_step(  # noqa: PLR0913 - The policy needs native handles, configurati
     return step, 1
 
 
+def _acceptance(accepted: int, offered: int) -> str:
+    if offered == 0:
+        return "accept — (0/0)"
+    return f"accept {100 * accepted / offered:.1f}% ({accepted}/{offered})"
+
+
 class RuntimeController:
     """Own engine-lifetime policy; keep mutable mode and metrics in session state."""
 
@@ -122,6 +135,7 @@ class RuntimeController:
         native: DFlashPolicyNative,
         config: SatyrnConfig,
         backend: str,
+        model_family: ModelFamily,
         *,
         interactive: bool,
         end_think_token: int,
@@ -132,10 +146,13 @@ class RuntimeController:
         self._native = native
         self._config = config
         self._backend = backend
+        self._family = model_family
         self._interactive = interactive
         self._closed = False
         self.think_hook = ThinkBudgetHook(config.think_budget, end_think_token, closing_tokens, vocab_size)
-        self._live_state = session.state(_STATE_KEY, lambda: RuntimeState(config.dflash, PlainStep(), Recorder()))
+        self._live_state = session.state(
+            _STATE_KEY, lambda: RuntimeState(config.dflash, PlainStep(), Recorder(), config.mtp)
+        )
         self._resolved = False
         self._unsubscribes: list[Callable[[], None]] = [
             session.on_event(self._run_start, kinds={"run_start"}),
@@ -153,7 +170,7 @@ class RuntimeController:
     def state(self) -> RuntimeState:
         self._live_state = self._session.state(
             _STATE_KEY,
-            lambda: RuntimeState(self._config.dflash, PlainStep(), Recorder()),
+            lambda: RuntimeState(self._config.dflash, PlainStep(), Recorder(), self._config.mtp),
         )
         return self._live_state
 
@@ -163,50 +180,148 @@ class RuntimeController:
         return self._live_state.step if self._resolved else None
 
     def initialize(self) -> None:
-        self._change(self._config.dflash, publish=False)
+        self._change(self._config.dflash, mtp_requested=self._config.mtp, publish=False)
 
-    def _install(self, state: RuntimeState, step: DecodeStep, verify: int | None) -> None:
+    def _install(
+        self,
+        state: RuntimeState,
+        step: DecodeStep,
+        verify: int | None,
+        policy: ResolvedMTPPolicy,
+    ) -> None:
         # The initial idle guard proves decode setters succeed before mutation.
         # These synchronous calls have no generation or await boundary between them.
         self._live_state = state
         self._session.set_decode_step(step)
         self._resolved = True
+        state.step = step
+        state.mtp_policy = policy
         if verify is not None:
             self._session.on_worker(lambda handles: self._native.set_verify_mode(handles.session, verify)).result()
 
     def _install_plain(self, state: RuntimeState) -> None:
         state.step = PlainStep()
-        self._install(state, state.step, _verify_off(self._native))
+        self._install(state, state.step, _verify_off(self._native), _MTP_OFF)
 
-    def _change(self, requested: DFlashMode, *, publish: bool) -> None:
+    def _resolve_mtp(self, engine_raw: int, requested: MTPMode) -> ResolvedMTPPolicy:
+        missing = set(self._native.missing_mtp)
+        if missing and missing != set(self._native.mtp_bindings):
+            raise ConfigurationError(f"built-in MTP bindings are ambiguous: {', '.join(sorted(missing))}")
+        if missing:
+            if requested is MTPMode.ON:
+                raise ConfigurationError(f"built-in MTP bindings are missing: {', '.join(sorted(missing))}")
+            has_head = False
+        else:
+            has_head = self._native.has_builtin_mtp(engine_raw)
+        config = replace(self._config, mtp=requested)
+        return resolve_mtp_policy(
+            config,
+            backend=self._backend,
+            model_family=self._family,
+            has_builtin_mtp=has_head,
+        )
+
+    def _configure_mtp(self, session_raw: int, policy: ResolvedMTPPolicy) -> None:
+        mode = 2 if policy.mode is MTPMode.ON else 0
+        self._native.mtp_configure(session_raw, mode, policy.draft_tokens, policy.p_min or 0.0)
+
+    def _select(
+        self,
+        engine_raw: int,
+        session_raw: int,
+        requested: DFlashMode,
+        requested_mtp: MTPMode,
+        state: RuntimeState,
+    ) -> tuple[DecodeStep, int | None, ResolvedMTPPolicy]:
+        if self._family is ModelFamily.BONSAI25:
+            policy = self._resolve_mtp(engine_raw, requested_mtp)
+            if requested is DFlashMode.ON:
+                raise DFlashUnavailable("Bonsai does not support DFlash")
+            if policy.mode is not MTPMode.ON:
+                rows = 0
+            else:
+                rows = self._native.mtp_verify_rows(engine_raw)
+                if rows < _MIN_MTP_VERIFY_ROWS:
+                    raise ConfigurationError("built-in MTP requires at least two verify rows")
+            if "ds4_session_builtin_mtp_configure" not in self._native.missing_mtp:
+                self._configure_mtp(session_raw, policy)
+            if policy.mode is not MTPMode.ON:
+                return PlainStep(), _verify_off(self._native), policy
+            step = MTPStep(
+                self._native,
+                draft_tokens=policy.draft_tokens,
+                verify_rows=rows,
+                recorder=state.mtp_recorder,
+            )
+            return step, 0, policy
+        policy = resolve_mtp_policy(
+            replace(self._config, mtp=requested_mtp),
+            backend=self._backend,
+            model_family=ModelFamily.QWEN35,
+            has_builtin_mtp=False,
+        )
+        step, verify = select_step(
+            self._native,
+            self._config,
+            engine_raw,
+            self._backend,
+            requested=requested,
+            recorder=state.recorder,
+        )
+        return step, verify, policy
+
+    def _change(
+        self,
+        requested: DFlashMode,
+        *,
+        mtp_requested: MTPMode | None = None,
+        publish: bool,
+    ) -> None:
         state = self.state
+        requested_mtp = state.mtp_requested if mtp_requested is None else mtp_requested
+        previous_policy = state.mtp_policy
         # This no-op replacement is the public idle/paused-round guard. No
         # native reconfiguration happens until it succeeds.
         self._session.set_decode_step(state.step)
-        step, verify = self._session.on_worker(
-            lambda handles: select_step(
-                self._native,
-                self._config,
+        step, verify, policy = self._session.on_worker(
+            lambda handles: self._select(
                 handles.engine,
-                self._backend,
-                requested=requested,
-                recorder=state.recorder,
+                handles.session,
+                requested,
+                requested_mtp,
+                state,
             )
         ).result()
         try:
-            self._install(state, step, verify)
+            self._install(state, step, verify, policy)
         except BaseException as error:  # noqa: BLE001 - Roll back before propagating native or cancellation failures.
-            self._fail_change(state, requested, error)
+            self._fail_change(state, requested, requested_mtp, previous_policy, error)
         state.requested = requested
-        state.step = step
+        state.mtp_requested = requested_mtp
         if publish:
             self.publish_status()
 
-    def _fail_change(self, state: RuntimeState, requested: DFlashMode, error: BaseException) -> Never:
+    def _restore_mtp(self, previous: ResolvedMTPPolicy) -> None:
+        if self._family is not ModelFamily.BONSAI25:
+            return
+        if "ds4_session_builtin_mtp_configure" in self._native.missing_mtp:
+            return
+        self._session.on_worker(lambda handles: self._configure_mtp(handles.session, previous)).result()
+
+    def _fail_change(
+        self,
+        state: RuntimeState,
+        requested: DFlashMode,
+        requested_mtp: MTPMode,
+        previous_policy: ResolvedMTPPolicy,
+        error: BaseException,
+    ) -> Never:
         state.requested = requested
+        state.mtp_requested = requested_mtp
         cleanup_error: BaseException | None = None
         try:
             self._install_plain(state)
+            self._restore_mtp(previous_policy)
         except BaseException as cleanup:  # noqa: BLE001 - Preserve the native failure and best-effort cleanup failure.
             cleanup_error = cleanup
         self.publish_status(resolved="off", error=cleanup_error is not None)
@@ -218,7 +333,7 @@ class RuntimeController:
         self._install_plain(self.state)
 
     def after_identity_change(self) -> None:
-        self._change(self._config.dflash, publish=True)
+        self._change(self._config.dflash, mtp_requested=self._config.mtp, publish=True)
 
     def _run_start(self, event: SessionEvent) -> None:
         self.think_hook.start_run()
@@ -237,7 +352,7 @@ class RuntimeController:
 
     def _session_start(self, event: SessionEvent) -> None:
         self.think_hook.set(self._config.think_budget)
-        self.publish_status(resolved="off")
+        self.publish_status(resolved="off", mtp_resolved="off")
 
     def _run_end(self, event: SessionEvent) -> None:
         self.publish_status()
@@ -248,17 +363,40 @@ class RuntimeController:
         actual = ("on" if isinstance(state.step, DFlashStep) else "off") if resolved is None else resolved
         mode = "error" if error else requested if requested == actual else f"{requested}/{actual}"
         metrics = state.recorder.snapshot()
-        acceptance = (
-            "accept — (0/0)"
-            if metrics.drafts_offered == 0
-            else f"accept {100 * metrics.drafts_accepted / metrics.drafts_offered:.1f}% "
-            f"({metrics.drafts_accepted}/{metrics.drafts_offered})"
-        )
+        acceptance = _acceptance(metrics.drafts_accepted, metrics.drafts_offered)
         return f"dflash: {mode}, {acceptance}"
 
-    def publish_status(self, *, resolved: str | None = None, error: bool = False) -> None:
+    def mtp_status_text(self, *, resolved: str | None = None, error: bool = False) -> str:
+        state = self.state
+        requested = state.mtp_requested.value
+        actual = ("on" if isinstance(state.step, MTPStep) else "off") if resolved is None else resolved
+        mode = "error" if error else requested if requested == actual else f"{requested}/{actual}"
+        metrics = state.mtp_recorder.snapshot()
+        acceptance = _acceptance(metrics.drafts_accepted, metrics.drafts_offered)
+        return f"mtp: {mode}, {acceptance}"
+
+    def _mtp_visible(self, state: RuntimeState) -> bool:
+        return (
+            self._family is ModelFamily.BONSAI25
+            or state.mtp_requested is not MTPMode.AUTO
+            or isinstance(state.step, MTPStep)
+        )
+
+    def publish_status(
+        self,
+        *,
+        resolved: str | None = None,
+        mtp_resolved: str | None = None,
+        error: bool = False,
+    ) -> None:
         if self._interactive:
             self._session.emit("status", key="dflash", text=self.status_text(resolved=resolved, error=error))
+            if self._mtp_visible(self.state):
+                self._session.emit(
+                    "status",
+                    key="mtp",
+                    text=self.mtp_status_text(resolved=mtp_resolved, error=error),
+                )
 
     def set_dflash(self, *args: str) -> str:
         if len(args) > 1 or (args and args[0] not in {mode.value for mode in DFlashMode}):
@@ -267,6 +405,14 @@ class RuntimeController:
             return self.status_text()
         self._change(DFlashMode(args[0]), publish=True)
         return self.status_text()
+
+    def set_mtp(self, *args: str) -> str:
+        if len(args) > 1 or (args and args[0] not in {mode.value for mode in MTPMode}):
+            raise CommandError(f"usage: {_MTP_USAGE}")
+        if not args:
+            return self.mtp_status_text()
+        self._change(self.state.requested, mtp_requested=MTPMode(args[0]), publish=True)
+        return self.mtp_status_text()
 
     def _think_text(self) -> str:
         setting = self.think_hook.snapshot()
@@ -288,6 +434,7 @@ class RuntimeController:
 
     def configure_commands(self, registry: SlashCommandRegistry) -> None:
         registry.register("dflash", self.set_dflash, description="Set DFlash mode", usage=_DFLASH_USAGE)
+        registry.register("mtp", self.set_mtp, description="Set built-in MTP mode", usage=_MTP_USAGE)
         registry.register(
             "think-budget",
             self.set_think_budget,

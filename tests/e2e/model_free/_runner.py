@@ -16,9 +16,17 @@ from ds4py.engine.sampling import SamplingPolicy
 from ds4py.engine.tool_prompt import ToolDefinition
 
 import satyrn_agent
-from satyrn_agent.config import DFlashMode, SamplingOverrides, SatyrnConfig, ThinkBudgetConfig
+from satyrn_agent.config import (
+    DFlashMode,
+    MTPMode,
+    ReasoningEffort,
+    SamplingOverrides,
+    SatyrnConfig,
+    ThinkBudgetConfig,
+)
 from satyrn_agent.dflash import DFlashMetrics, DFlashStep
 from satyrn_agent.errors import ConfigurationError, DFlashError, DFlashUnavailable
+from satyrn_agent.mtp import MTPMetrics, MTPStep
 from tests.conftest import (
     MetadataRecorder,
     RoundObservation,
@@ -47,6 +55,11 @@ SUPPORTED_BRANCHES = {
     "interrupted",
     "max_tokens",
     "metadata",
+    "mtp-step",
+    "mtp_commit",
+    "mtp_draft",
+    "mtp_select",
+    "mtp_verify",
     "native-error",
     "partial-acceptance",
     "plain-step",
@@ -70,6 +83,10 @@ def _raw_config(raw: Mapping[str, object]) -> SatyrnConfig:
     values = dict[str, Any](raw)
     if isinstance(values.get("dflash"), str) and values["dflash"] in {"auto", "on", "off"}:
         values["dflash"] = DFlashMode(values["dflash"])
+    if isinstance(values.get("mtp"), str) and values["mtp"] in {"auto", "on", "off"}:
+        values["mtp"] = MTPMode(values["mtp"])
+    if isinstance(values.get("reasoning_effort"), str) and values["reasoning_effort"] in {"xhigh", "medium"}:
+        values["reasoning_effort"] = ReasoningEffort(values["reasoning_effort"])
     if isinstance(values.get("drafter_path"), str):
         values["drafter_path"] = Path(values["drafter_path"])
     if isinstance(values.get("sampling"), Mapping):
@@ -98,6 +115,7 @@ def _from_snapshot(
     session: Session,
     metadata: Sequence[SampleMetadata],
     metrics: DFlashMetrics,
+    mtp_metrics: MTPMetrics,
 ) -> RoundResult:
     return RoundResult(
         events=observation.events,
@@ -110,6 +128,7 @@ def _from_snapshot(
         error=None,
         sampling=session.engine.sampling_defaults,
         metrics=metrics,
+        mtp_metrics=mtp_metrics,
         metadata=list(metadata),
         native_calls=[],
     )
@@ -168,6 +187,7 @@ def _observe(
         error=error,
         sampling=session.engine.sampling_defaults,
         metrics=wrapper.dflash_metrics or DFlashMetrics(),
+        mtp_metrics=wrapper.mtp_metrics or MTPMetrics(),
         metadata=list(recorder.calls),
         native_calls=native.call_log[call_start:],
     )
@@ -258,12 +278,13 @@ def _run_snapshot_parity(
     assert normalized_events(speculative.events) == normalized_events(serial.events)
     assert recorder.speculative == recorder.serial
     return [
-        _from_snapshot(serial, session, recorder.serial, DFlashMetrics()),
+        _from_snapshot(serial, session, recorder.serial, DFlashMetrics(), MTPMetrics()),
         _from_snapshot(
             speculative,
             session,
             recorder.speculative,
             wrapper.dflash_metrics or DFlashMetrics(),
+            wrapper.mtp_metrics or MTPMetrics(),
         ),
     ]
 
@@ -315,14 +336,19 @@ def _run_rounds(
 
 def _metric_branches(native: ScenarioFakeNative, wrapper: satyrn_agent.SatyrnEngine) -> set[str]:
     labels = set[str]()
-    metrics = wrapper.dflash_metrics or DFlashMetrics()
     if any(count == 0 for count in native.draft_results):
         labels.add("zero-drafts")
+    if wrapper.mtp_metrics is not None:
+        metrics: DFlashMetrics | MTPMetrics = wrapper.mtp_metrics
+        replacement = 0
+    else:
+        metrics = wrapper.dflash_metrics or DFlashMetrics()
+        replacement = metrics.replacement_anchors
     if metrics.drafts_accepted < metrics.drafts_offered:
         labels.add("partial-acceptance")
     if metrics.drafts_offered > 0 and metrics.drafts_accepted == metrics.drafts_offered:
         labels.add("full-acceptance")
-    if metrics.replacement_anchors:
+    if replacement:
         labels.add("replacement-anchor")
     if metrics.discarded_tails:
         labels.add("discarded-tail")
@@ -340,6 +366,8 @@ def _infer_branches(
         labels.add("anchor")
     if isinstance(wrapper.decode_step, PlainStep):
         labels.add("plain-step")
+    elif isinstance(wrapper.decode_step, MTPStep):
+        labels.add("mtp-step")
     elif isinstance(wrapper.decode_step, DFlashStep):
         labels.add("dflash-step")
     if recorder.calls:
@@ -437,6 +465,13 @@ def assert_scenario(scenario: Scenario, result: ScenarioResult) -> None:
         }, prefix
         if "acceptance_rate" in expected["metrics"]:
             assert actual.metrics.acceptance_rate == expected["metrics"]["acceptance_rate"], prefix
+        if "mtp_metrics" in expected:
+            expected_mtp = expected["mtp_metrics"]
+            assert asdict(actual.mtp_metrics) == {
+                name: value for name, value in expected_mtp.items() if name != "acceptance_rate"
+            }, prefix
+            if "acceptance_rate" in expected_mtp:
+                assert actual.mtp_metrics.acceptance_rate == expected_mtp["acceptance_rate"], prefix
         assert [type(event).__name__ for event in actual.events] == expected["event_types"], prefix
         if "transcript" in expected:
             assert actual.transcript == tuple(expected["transcript"]), prefix

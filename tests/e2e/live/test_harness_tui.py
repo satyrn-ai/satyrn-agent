@@ -230,7 +230,11 @@ def test_real_metal_satyrn_harness_tui(
             assert await command("/think-budget") == (
                 "think budget 64 tokens, bias 2.0, close bias, until first write off"
             )
-            await prompt("Confirm the README identifying text is still in our history.", max_tokens=256)
+            # The restored Qwen session thinks for roughly 330 tokens before it answers
+            # this confirmation, so the shared 256-token cap truncates it and the
+            # round ends with max_tokens. Keep the cap generous: hitting it again
+            # still fails the round, only later.
+            await prompt("Confirm the README identifying text is still in our history.", max_tokens=512)
 
             before_compact = controller.state.recorder.snapshot()
             compacted = await command("/compact")

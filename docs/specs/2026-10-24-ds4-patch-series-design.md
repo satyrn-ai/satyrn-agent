@@ -72,6 +72,7 @@ the number each patch has on disk:
 | `qwen35/0016` | reduce dense Q4_K decode through `__dp4a` | none, authored here | not offered, fork only | n/a, CUDA only |
 | `qwen35/0017` | four rows per decode warp | none, authored here | not offered, fork only | n/a, CUDA only |
 | `qwen35/0018` | reduce dense Q6_K decode through `__dp4a` too | none, authored here | not offered, fork only | n/a, CUDA only |
+| `qwen35/0063` | graph-aware model-residency budget on CUDA | none, authored here | not offered, fork only | n/a, CUDA only |
 
 The five Metal-affecting patches are adopted as of 2026-11-12; `0014`-`0018` are
 CUDA-only, so the Metal gate does not apply to them. The gate for those five was `ds4-check --model qwen35 --build`,
@@ -79,15 +80,65 @@ CUDA-only, so the Metal gate does not apply to them. The gate for those five was
 Qwen3.8-27B-Q4_K_M.gguf bash tests/ds4_e2e_test.sh` on an Apple M4 Max: the
 CUDA additions left the Metal paths working, which is what adoption required.
 
-`ds4-check --model qwen35` applies all 55 patches onto a pristine clone of the
+`ds4-check --model qwen35` applies all 65 patches onto a pristine clone of the
 pin, and the reconstructed tree matches `.ds4/tree` byte for byte in every file
 the series touches.
 
-Every one of the 55 carries `Upstream:`, `Retire-when:` and
+Patch messages are expected to carry `Upstream:`, `Retire-when:` and
 `Carried-commits:`. `0014`-`0018` shipped without them and were reworded in the
-scratch tree and re-exported, not edited in their generated files.
+scratch tree and re-exported, not edited in their generated files. `0057` and
+`0058` still need these trailers; #55 tracks their scratch-tree rewording and
+re-export.
 
-### 2.2 Stock Qwen4-35B on Metal
+`qwen35/0063` revisits `0014`. That patch's admission test compared the model
+against a constant `max(total/8, 6 GiB)` margin, calibrated on the scratch of a
+short context, so it ignored the term that grows with the context: at
+`ctx=100000` the pinned 27B copied 15.66 GiB of weights into a 24 GiB RTX 3090
+that had 22.00 GiB free and then aborted session creation with 6.34 GiB left
+for a 7.20 GiB plan (KV 6.11 GiB + buffers 1.09 GiB). `0063` hands
+`cuda_model_make_resident` the same context plan the startup memory plan prints
+and makes that plan plus the existing 2 GiB CUDA safety a floor under the
+margin, on both the pre-copy test and the post-copy recheck; an explicit
+`DS4_CUDA_RESERVE_GIB` can still ask for more room but no longer for less. It
+carries the next free file number rather than slotting beside `0014` because
+`0014`, `0015` and the Bonsai range were already exported, and the series
+rewords in the scratch tree and re-exports instead of renumbering generated
+files.
+
+### 2.2 Bonsai 2.5 on CUDA
+
+`patches/qwen35/0056`-`0062` and `0064` extend the same model directory with
+the Bonsai 2.5 ternary checkpoint path. They are CUDA-only: the Metal Bonsai
+product and its MTP defaults remain pending, so no Metal gate applies. `0065`
+keeps the shared device-capability API linkable on ROCm.
+
+| File | Patch | Carried commits | Upstream | Status |
+| --- | --- | --- | --- | --- |
+| `qwen35/0056` | Bonsai 2.5 host transforms and Q2_0 graph validation | none, authored here | not offered, fork only | adopted; CUDA checks pass |
+| `qwen35/0057` | Bonsai 2.5 Q2_0 CUDA graph | none, authored here | not offered, fork only | adopted; CUDA checks pass |
+| `qwen35/0058` | Bonsai 2.5 PQ2_0 host loading groundwork | none, authored here | not offered, fork only | adopted; CUDA checks pass |
+| `qwen35/0059` | Bonsai 2.5 PTQ1_0 CUDA weight products | none, authored here | not offered, fork only | adopted; CUDA checks pass |
+| `qwen35/0060` | Bonsai 2.5 built-in MTP on CUDA | none, authored here | not offered, fork only | adopted; CUDA checks pass |
+| `qwen35/0061` | Fix short MTP continuation syncs on CUDA | none, authored here | not offered, fork only | adopted; CUDA checks pass |
+| `qwen35/0062` | Fix built-in MTP after checkpoint reactivation | none, authored here | not offered, fork only | adopted; CUDA checks pass |
+| `qwen35/0064` | Require a complete folded Bonsai transform inventory | none, authored here | not offered, fork only | adopted; host and CPU/CUDA builds pass |
+| `qwen35/0065` | Define the GPU capability fallback on ROCm | none, authored here | not offered, fork only | source/link check and CPU/CUDA builds pass; ROCm link not run |
+
+The CUDA checks run on the RTX 3060 described in the validation report. They
+use the PTQ1_0 artifact
+`e0fc5f3d47b9c926d52677d303b19df356a2376614b3e1cb9973865fc04ca431`,
+host-mapped weights, the dedicated Bonsai live fixture, and explicit consumer
+`3/0` acceptance. The patches are **adopted for the recorded CUDA gates**:
+the final RTX 3090 run also passed all five qwen35 native suites and the full
+serial Qwen behavioral prompt set against the approved target identity. Metal
+and Qwen DFlash acceptance remain outside this CUDA adoption.
+
+`ds4-check --model qwen35` applies all 65 patches onto a pristine clone of the
+pin. The reconstruction is byte-identical to the editable tree for every touched
+file, `0062`-`0065` included. Exported patch subjects use stable `[PATCH n]`
+headers without a series total.
+
+### 2.3 Stock Qwen4-35B on Metal
 
 `qwen35/0019`-`0055` add the stock 35B model, quantized n-grams, stock Metal
 quantizations, chat behavior, residency/profile hardening, Q6_K tiled MoE,

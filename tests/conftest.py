@@ -17,7 +17,7 @@ if TYPE_CHECKING:
 import pytest
 from ds4py import Session, ThinkMode
 from ds4py._native.protocol import Snapshot
-from ds4py.engine.decode import PlainStep
+from ds4py.engine.decode import DecodeStep, PlainStep
 from ds4py.engine.events import Event, Prefill, ReserveReached, Stopped, Token
 from ds4py.engine.logits import LogitsView
 from ds4py.engine.sampling import SamplingPolicy
@@ -29,6 +29,7 @@ import satyrn_agent
 from satyrn_agent.config import SatyrnConfig
 from satyrn_agent.dflash import DFlashMetrics, DFlashStep
 from satyrn_agent.engine import SatyrnEngine
+from satyrn_agent.mtp import MTPStep
 from tests.e2e.corpus import is_expected_metrics, load_corpus
 
 
@@ -265,7 +266,7 @@ def restore_snapshot(
     prompt_tokens: int,
     snapshot: Snapshot,
     rng: int,
-    step: DFlashStep,
+    step: DecodeStep,
     scripted_native: ScenarioFakeNative | None = None,
 ) -> None:
     if scripted_native is not None:
@@ -289,8 +290,8 @@ def serial_then_speculative(
 ) -> tuple[RoundObservation, RoundObservation, int]:
     import time
 
-    if not isinstance(wrapper.decode_step, DFlashStep):
-        pytest.fail("the parity fixture requires a configured DFlashStep")
+    if not isinstance(wrapper.decode_step, DFlashStep | MTPStep):
+        pytest.fail("the parity fixture requires a configured speculative step")
     step = wrapper.decode_step
     prompt_tokens = prepare_chat(session, prompt, tools=tools)
     session._worker.call(lambda engine, native: native.sync(session.transcript.tokens)).result()

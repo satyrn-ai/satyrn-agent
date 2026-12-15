@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from .config import validate_integer, validate_think_bias
+from .config import validate_integer, validate_mtp_p_min, validate_think_bias
 from .config_io import config_from_dict, is_mapping, validate_think_budget_document
 from .errors import ConfigurationError, MissingDrafterPath
 
@@ -49,6 +49,10 @@ def configure_parser(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--think-close", choices=("bias", "force"))
     parser.add_argument("--think-until-first-write", action=argparse.BooleanOptionalAction, default=None)
     parser.add_argument("--no-think-budget", action="store_true")
+    parser.add_argument("--mtp", choices=("auto", "on", "off"))
+    parser.add_argument("--builtin-mtp-draft-tokens", type=_non_negative_int)
+    parser.add_argument("--mtp-p-min", type=float)
+    parser.add_argument("--reasoning-effort", choices=("xhigh", "medium"))
 
 
 def _project_values(project_dir: Path) -> tuple[dict[str, object], Path]:
@@ -132,6 +136,15 @@ def resolve_settings(args: argparse.Namespace, project_dir: Path) -> ResolvedSet
         values["drafter_path"] = _resolve_path(args.drafter, project_dir)
     if args.draft_tokens is not None:
         values["draft_tokens"] = args.draft_tokens
+    if args.mtp is not None:
+        values["mtp"] = args.mtp
+    if args.builtin_mtp_draft_tokens is not None:
+        values["builtin_mtp_draft_tokens"] = args.builtin_mtp_draft_tokens
+    if args.mtp_p_min is not None:
+        validate_mtp_p_min(args.mtp_p_min)
+        values["mtp_p_min"] = args.mtp_p_min
+    if args.reasoning_effort is not None:
+        values["reasoning_effort"] = args.reasoning_effort
 
     _merge_think_budget(args, values, source)
     satyrn_values = dict(values)

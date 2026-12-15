@@ -10,9 +10,17 @@ from ds4py.model import ResponseTerminalError
 from ds4py.tui import TUI
 from prompt_toolkit.output import DummyOutput
 
-from satyrn_agent.config import ThinkCloseMode
+from satyrn_agent.config import MTPMode, ThinkCloseMode
 from satyrn_agent.errors import DFlashError
-from tests.e2e.model_free._harness import Harness, native_for, native_for_dflash, native_for_rounds, open_harness
+from satyrn_agent.mtp import MTPStep
+from tests.e2e.model_free._harness import (
+    Harness,
+    native_for,
+    native_for_dflash,
+    native_for_mtp,
+    native_for_rounds,
+    open_harness,
+)
 
 
 def make_tui(harness: Harness) -> TUI:
@@ -416,3 +424,39 @@ def test_close_clears_hook_and_unsubscribes_run_end_exactly_once(
             assert controller.think_hook.snapshot() is None
         finally:
             tui.close()
+
+
+def test_new_and_switch_restore_startup_mtp_and_fork_retains_it(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    native = native_for_mtp("alpha beta gamma")
+    argv = ["--mtp", "auto", "--nothink", "--temp", "0", "--top-k", "0", "--top-p", "0", "--min-p", "0"]
+    with open_harness(tmp_path, native, argv, monkeypatch, interactive=True) as harness:
+        tui = make_tui(harness)
+        controller = harness.wrappers[0].controller
+
+        async def scenario() -> None:
+            await harness.runtime.run("first")
+            saved = await harness.runtime.save()
+            assert isinstance(controller.state.step, MTPStep)
+
+            await tui.commands.execute("/mtp off")
+            assert controller.state.mtp_requested is MTPMode.OFF
+            assert isinstance(controller.state.step, PlainStep)
+            await harness.runtime.fork()
+            assert controller.state.mtp_requested is MTPMode.OFF
+            assert isinstance(controller.state.step, PlainStep)
+
+            await harness.runtime.new()
+            assert controller.state.mtp_requested is MTPMode.AUTO
+            assert isinstance(controller.state.step, MTPStep)
+            assert tui.footer.custom["mtp"].startswith("mtp: auto/on")
+
+            await tui.commands.execute("/mtp off")
+            await harness.runtime.switch(saved.session_id)
+            assert controller.state.mtp_requested is MTPMode.AUTO
+            assert isinstance(controller.state.step, MTPStep)
+            assert tui.footer.custom["mtp"].startswith("mtp: auto/on")
+
+        asyncio.run(scenario())

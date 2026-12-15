@@ -197,6 +197,34 @@ export SATYRN_TEST_DRAFTER="$HOME/models/dflash-Qwen3.8-27B-Q4_0.gguf"
 See [tests/e2e/README.md](tests/e2e/README.md) for the other required inputs and
 the test command.
 
+## Bonsai 2.5 on CUDA
+
+The CUDA demo configuration runs the pinned PTQ1_0 MTP artifact
+`Ternary-Bonsai-2.5-27B-PTQ1_0-mtp.gguf`
+(SHA-256 `e0fc5f3d47b9c926d52677d303b19df356a2376614b3e1cb9973865fc04ca431`)
+through the patched engine with built-in MTP. The consumer/Ampere default is
+explicit `3` draft tokens and `p_min=0`; unmodified CUDA AUTO still resolves
+`3/0.1`. The weights are loaded host-mapped on a 12 GiB card, so the live
+default-context gate (`ctx=100000`) needs roughly `8.4 GiB` of free device
+memory: the `5.80 GiB` model plus the `6.11 GiB` KV and `1.09 GiB` buffers do
+not fit resident alongside a desktop GPU consumer. Close other GPU users before
+running it.
+
+```bash
+export SATYRN_TEST_LIB="$PWD/.ds4/lib-cuda/libds4.so"
+export BONSAI25_MODEL=/path/to/Ternary-Bonsai-2.5-27B-PTQ1_0-mtp.gguf
+export BONSAI25_BACKEND=cuda
+export BONSAI25_MTP_P_MIN=0
+tools/ds4-cuda.sh uv run --frozen pytest tests/e2e/live/test_bonsai25_mtp.py -q
+```
+
+The live Bonsai file uses its own fixture and `BONSAI25_*` variables; it never
+falls back to the Qwen `SATYRN_TEST_MODEL` / `SATYRN_TEST_DRAFTER` inputs. See
+[tests/e2e/README.md](tests/e2e/README.md) for the native harness, sanitizer
+profile and supported-state controls. The patches are adopted for the recorded
+CUDA gates, including the pinned Qwen serial regression on the RTX 3090. Metal
+and Qwen DFlash acceptance remain outside this adoption.
+
 ## Layout
 
 - `src/satyrn_agent/` — typed downstream engine factory, optional native

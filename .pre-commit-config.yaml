@@ -5,6 +5,9 @@ repos:
     rev: v6.0.0
     hooks:
       - id: check-added-large-files
+        # The pinned tensor inventory contract is intentionally large and is
+        # validated by the Bonsai corpus tests instead of the size heuristic.
+        exclude: ^tests/e2e/bonsai25/reference\.json$
       - id: check-case-conflict
       - id: check-json
       - id: check-merge-conflict

@@ -75,6 +75,65 @@ reasons. Tests load it through typed validators and fail with corpus-adjustment
 diagnostics when a required branch is not reached. Do not replace that branch
 with a mock, a coverage exclusion, or a post-round skip.
 
+### Bonsai 2.5 CUDA MTP fixture
+
+`test_bonsai25_mtp.py` is the dedicated CUDA live fixture. It requires:
+
+```bash
+export BONSAI25_BACKEND=cuda
+export BONSAI25_MODEL=/path/to/Ternary-Bonsai-2.5-27B-PTQ1_0-mtp.gguf
+export SATYRN_TEST_LIB=/path/to/patched/libds4.so
+export BONSAI25_MTP_P_MIN=0
+tools/ds4-cuda.sh uv run --frozen pytest tests/e2e/live/test_bonsai25_mtp.py -q
+```
+
+The fixture hash-checks the PTQ1_0 artifact against the Bonsai corpus, asserts
+the opened backend and `sm_86` device identity, and requires explicit consumer
+`3/0` (or the test's stated AUTO control). It does not use the Qwen
+`SATYRN_TEST_MODEL` or `SATYRN_TEST_DRAFTER` variables and never skips a branch
+because they are absent. The Python file covers ordinary text, xhigh and medium
+reasoning effort, native tools, multi-turn, `/mtp`, `/new`, `/switch`, and fork.
+The native `test_bonsai25_mtp_cuda` harness covers supported-state round-trips
+and atomic open-verify refusals with unchanged continued generation.
+
+The native state/error acceptance gate is:
+
+```bash
+BONSAI25_MTP_MODEL="$BONSAI25_MODEL" \
+  tools/ds4-cuda.sh env CUDA_ARCH=sm_86 \
+  .ds4/tree/tests/test_bonsai25_mtp_cuda
+```
+
+The native reference-parity gate uses the same approved model and the checked-in
+reference contract:
+
+```bash
+BONSAI25_MODEL="$BONSAI25_MODEL" \
+BONSAI25_REFERENCE=tests/e2e/bonsai25/reference.json \
+BONSAI25_BACKEND=cuda \
+BONSAI25_MTP_MODE=auto \
+BONSAI25_MTP_DRAFT_TOKENS=3 \
+BONSAI25_MTP_P_MIN=0 \
+  tools/ds4-cuda.sh env CUDA_ARCH=sm_86 \
+  .ds4/tree/tests/test_bonsai25_live
+```
+
+The CUDA sanitizer profile is:
+
+```bash
+BONSAI25_MTP_MODEL="$BONSAI25_MODEL" BONSAI25_MTP_SANITIZER=1 \
+  tools/ds4-cuda.sh compute-sanitizer --tool memcheck --leak-check=no \
+  .ds4/tree/tests/test_bonsai25_mtp_cuda
+```
+
+`ctx=100000` with host-mapped `5.80 GiB` weights plans `6.11 GiB` KV plus
+`1.09 GiB` buffers, so the 12 GiB RTX 3060 gate needs about `8.4 GiB` free.
+Close other GPU consumers. The separate Task 11 Qwen regression used the
+approved `Qwen3.8-27B-Q4_K_M.gguf` target, omitted the drafter, disabled DFlash
+and ran serial `PlainStep` at `ctx=100000`. Its final evidence is
+`evidence/task11-qwen-rtx3090-serial-prompt-set.log`. The dedicated Bonsai
+fixture does not execute or claim Qwen DFlash support.
+
 ## Run
 
 ```bash

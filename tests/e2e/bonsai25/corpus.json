@@ -1,0 +1,71 @@
+{
+  "format_version": 1,
+  "targets": {
+    "metal": {
+      "architecture": "bonsai25",
+      "path_env": "BONSAI25_PQ2_0_MTP",
+      "sha256": "ededc9fc0a8a6a8dd30914d107b2d2ce7674d789f1d05a1a481f240609aa6c23",
+      "quantization": "PQ2_0",
+      "sampling_defaults": {
+        "temperature": 1.0,
+        "top_k": 20,
+        "top_p": 0.95,
+        "min_p": 0.0
+      }
+    },
+    "cuda": {
+      "architecture": "bonsai25",
+      "path_env": "BONSAI25_PTQ1_0_MTP",
+      "sha256": "e0fc5f3d47b9c926d52677d303b19df356a2376614b3e1cb9973865fc04ca431",
+      "quantization": "PTQ1_0",
+      "sampling_defaults": {
+        "temperature": 1.0,
+        "top_k": 20,
+        "top_p": 0.95,
+        "min_p": 0.0
+      }
+    }
+  },
+  "cases": [
+    {
+      "name": "ordinary",
+      "prompt": "Reply with exactly: OK",
+      "seed": 1,
+      "temperature": 0.0,
+      "max_tokens": 24,
+      "branches": []
+    },
+    {
+      "name": "xhigh",
+      "prompt": "A train leaves at 14:35 and travels 2.5 hours. What time does it arrive? Think carefully.",
+      "seed": 1,
+      "temperature": 0.0,
+      "max_tokens": 24,
+      "branches": []
+    },
+    {
+      "name": "medium",
+      "prompt": "A train leaves at 14:35 and travels 2.5 hours. What time does it arrive? Think carefully.",
+      "seed": 1,
+      "temperature": 0.0,
+      "max_tokens": 24,
+      "branches": []
+    },
+    {
+      "name": "native-tool",
+      "prompt": "What is the weather in Cape Town? Use the weather tool.",
+      "seed": 1,
+      "temperature": 0.0,
+      "max_tokens": 24,
+      "branches": []
+    },
+    {
+      "name": "multi-turn",
+      "prompt": "Name a capital city in Europe.",
+      "seed": 1,
+      "temperature": 0.0,
+      "max_tokens": 24,
+      "branches": []
+    }
+  ]
+}

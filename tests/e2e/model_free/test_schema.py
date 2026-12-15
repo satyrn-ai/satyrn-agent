@@ -165,3 +165,78 @@ def test_duplicate_scenario_ids_are_rejected(tmp_path: Path) -> None:
 
     with pytest.raises(ValueError, match="duplicate"):
         load_scenarios([first, second])
+
+
+# --- Built-in MTP scenario schema ---------------------------------------------
+
+
+def test_loaded_builtin_mtp_scenario_uses_generated_types() -> None:
+    scenario = load_scenario(SCHEMA_ROOT / "scenarios" / "mtp-full-acceptance.json")
+
+    assert scenario["native"]["model_family"] == "bonsai25"
+    assert scenario["native"]["has_builtin_mtp"] is True
+    assert scenario["native"]["mtp_verify_rows"] == 2
+    assert scenario["rounds"][0]["expect"]["mtp_metrics"]["drafts_accepted"] == 2
+
+
+def test_cuda_backend_is_supported_for_mtp_scenarios(tmp_path: Path) -> None:
+    document = valid_document()
+    document["backend"] = "cuda"
+
+    assert load_scenario(write_document(tmp_path / "cuda.json", document))["backend"] == "cuda"
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("model_family", "unknown"),
+        ("has_builtin_mtp", "yes"),
+        ("mtp_verify_rows", -1),
+        ("has_reasoning_effort", 1),
+    ],
+)
+def test_invalid_mtp_native_settings_are_rejected(tmp_path: Path, field: str, value: object) -> None:
+    document = valid_document()
+    document["native"][field] = value
+
+    with pytest.raises(ValueError, match="scenario does not match"):
+        load_scenario(write_document(tmp_path / f"{field}.json", document))
+
+
+@pytest.mark.parametrize(
+    "call",
+    [
+        {"op": "configure_mtp", "mode": 3},
+        {"op": "configure_mtp", "draft_tokens": -1},
+        {"op": "configure_mtp", "p_min": 1.1},
+        {"op": "mtp_metrics", "metrics": {"committed_blocks": 1}},
+        {"op": "model_family", "family": "unknown"},
+    ],
+)
+def test_invalid_mtp_native_calls_are_rejected(tmp_path: Path, call: dict[str, object]) -> None:
+    document = valid_document()
+    document["native"]["calls"].append(call)
+
+    with pytest.raises(ValueError, match="scenario does not match"):
+        load_scenario(write_document(tmp_path / "mtp-call.json", document))
+
+
+@pytest.mark.parametrize("value", ["bogus", 1])
+def test_invalid_mtp_config_is_rejected_by_the_config_schema(tmp_path: Path, value: object) -> None:
+    document = valid_document()
+    document["config"]["mtp"] = value
+
+    with pytest.raises(ValueError, match="scenario does not match"):
+        load_scenario(write_document(tmp_path / "mtp-config.json", document))
+
+
+def test_mtp_on_with_dflash_on_is_rejected_by_the_config_schema(tmp_path: Path) -> None:
+    document = valid_document()
+    document["config"] = {
+        "dflash": "on",
+        "drafter_path": "drafter.gguf",
+        "mtp": "on",
+    }
+
+    with pytest.raises(ValueError, match="scenario does not match"):
+        load_scenario(write_document(tmp_path / "both-drafters.json", document))

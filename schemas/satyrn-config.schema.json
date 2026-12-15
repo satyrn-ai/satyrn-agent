@@ -40,6 +40,46 @@
           "type": "null"
         }
       ]
+    },
+    "mtp": {
+      "type": "string",
+      "enum": [
+        "auto",
+        "on",
+        "off"
+      ],
+      "default": "auto"
+    },
+    "builtin_mtp_draft_tokens": {
+      "type": "integer",
+      "minimum": 0,
+      "default": 0
+    },
+    "mtp_p_min": {
+      "oneOf": [
+        {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "reasoning_effort": {
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "xhigh",
+            "medium"
+          ]
+        },
+        {
+          "type": "null"
+        }
+      ]
     }
   },
   "allOf": [
@@ -61,6 +101,31 @@
         "properties": {
           "drafter_path": {
             "type": "string"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "required": [
+          "mtp"
+        ],
+        "properties": {
+          "mtp": {
+            "const": "on"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "dflash": {
+            "enum": [
+              "auto",
+              "off"
+            ]
+          },
+          "drafter_path": {
+            "type": "null"
           }
         }
       }

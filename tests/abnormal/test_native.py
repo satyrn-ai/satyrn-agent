@@ -6,7 +6,7 @@ import pytest
 from ds4py.errors import MissingBinding
 
 from satyrn_agent._native import CtypesDFlashNative, NativeSampling
-from satyrn_agent.errors import DFlashError
+from satyrn_agent.errors import DFlashError, MTPError
 
 DFLASH_NAMES = {
     "ds4_engine_has_dflash",
@@ -196,3 +196,43 @@ def test_sampling_defaults_reject_invalid_native_values(index: int, value: float
 
     with pytest.raises(DFlashError, match="invalid sampling defaults"):
         native.sampling_defaults(1)
+
+
+@pytest.mark.parametrize(
+    ("binding", "call"),
+    [
+        pytest.param(
+            "ds4_session_builtin_mtp_configure",
+            lambda native: native.mtp_configure(1, 2, 3, 0.0),
+            id="configure",
+        ),
+        pytest.param(
+            "ds4_session_builtin_mtp_verify",
+            lambda native: native.mtp_verify(1, 40, [41, 42]),
+            id="verify",
+        ),
+        pytest.param(
+            "ds4_session_builtin_mtp_verify_select",
+            lambda native: native.mtp_select(1, 0),
+            id="select",
+        ),
+        pytest.param(
+            "ds4_session_builtin_mtp_verify_commit",
+            lambda native: native.mtp_commit(1, 1),
+            id="commit",
+        ),
+        pytest.param(
+            "ds4_session_builtin_mtp_metrics",
+            lambda native: native.mtp_metrics(1),
+            id="metrics",
+        ),
+    ],
+)
+def test_mtp_native_failures_use_mtp_error(binding: str, call: Callable[[CtypesDFlashNative], object]) -> None:
+    bindings = FakeBindings()
+    bindings.functions[binding] = lambda *args: 1
+    native = CtypesDFlashNative(bindings)
+
+    with pytest.raises(MTPError) as caught:
+        call(native)
+    assert caught.value.operation == binding

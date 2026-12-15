@@ -1,14 +1,27 @@
+import json
 from pathlib import Path
 from types import MappingProxyType
 from typing import cast
 
 import pytest
+from jsonschema import Draft202012Validator
 
 import satyrn_agent
 from satyrn_agent import config_from_dict
-from satyrn_agent.config import DFlashMode, SamplingOverrides, SatyrnConfig, ThinkBudgetConfig, ThinkCloseMode
+from satyrn_agent.config import (
+    DFlashMode,
+    ModelFamily,
+    MTPMode,
+    ReasoningEffort,
+    SamplingOverrides,
+    SatyrnConfig,
+    ThinkBudgetConfig,
+    ThinkCloseMode,
+)
 from satyrn_agent.errors import ConfigurationError
+from satyrn_agent.mtp import ResolvedMTPPolicy, resolve_mtp_policy
 from tests.e2e.model_free._runner import run_scenario
+from tests.e2e.model_free._schema import CONFIG_SCHEMA_PATH
 from tests.e2e.scenarios._generated.scenario_types import Scenario
 
 
@@ -133,3 +146,177 @@ def test_invalid_external_config_never_opens_native(monkeypatch: pytest.MonkeyPa
     result = run_scenario(scenario)
 
     assert isinstance(result.rounds[0].error, ConfigurationError)
+
+
+# --- MTP and reasoning-effort configuration -----------------------------------
+
+
+def test_mtp_defaults_preserve_existing_behavior() -> None:
+    config = SatyrnConfig()
+
+    assert config.mtp is MTPMode.AUTO
+    assert config.builtin_mtp_draft_tokens == 0
+    assert config.mtp_p_min is None
+    assert config.reasoning_effort is None
+
+
+def test_schema_nullable_reasoning_effort_round_trips_to_the_parser() -> None:
+    document = {"reasoning_effort": None, "mtp_p_min": None}
+    Draft202012Validator(json.loads(CONFIG_SCHEMA_PATH.read_text())).validate(document)
+
+    config = config_from_dict(document)
+
+    assert config.reasoning_effort is None
+    assert config.mtp_p_min is None
+
+
+def test_external_mtp_values_convert_to_domain_config() -> None:
+    config = config_from_dict(
+        {
+            "mtp": "on",
+            "builtin_mtp_draft_tokens": 3,
+            "mtp_p_min": 0.0,
+            "reasoning_effort": "medium",
+        }
+    )
+
+    assert config.mtp is MTPMode.ON
+    assert config.builtin_mtp_draft_tokens == 3
+    assert config.mtp_p_min == 0.0
+    assert config.reasoning_effort is ReasoningEffort.MEDIUM
+
+
+@pytest.mark.parametrize(
+    ("document", "error", "match"),
+    [
+        ({"mtp": True}, TypeError, "mtp"),
+        ({"mtp": "bogus"}, ConfigurationError, "mtp"),
+        ({"builtin_mtp_draft_tokens": True}, TypeError, "builtin_mtp_draft_tokens"),
+        ({"builtin_mtp_draft_tokens": 1.5}, TypeError, "builtin_mtp_draft_tokens"),
+        ({"builtin_mtp_draft_tokens": -1}, ConfigurationError, "builtin_mtp_draft_tokens"),
+        ({"mtp_p_min": True}, TypeError, "mtp_p_min"),
+        ({"mtp_p_min": "0.5"}, TypeError, "mtp_p_min"),
+        ({"mtp_p_min": -0.1}, ConfigurationError, "mtp_p_min"),
+        ({"mtp_p_min": 1.1}, ConfigurationError, "mtp_p_min"),
+        ({"mtp_p_min": float("nan")}, ConfigurationError, "finite"),
+        ({"mtp_p_min": float("inf")}, ConfigurationError, "finite"),
+        ({"reasoning_effort": True}, TypeError, "reasoning_effort"),
+        ({"reasoning_effort": "low"}, ConfigurationError, "reasoning_effort"),
+        ({"reasoning_effort": "high"}, ConfigurationError, "reasoning_effort"),
+        ({"dflash": "on", "drafter_path": "drafter.gguf", "mtp": "on"}, ConfigurationError, "both"),
+        ({"mtp": "on", "drafter_path": "drafter.gguf"}, ConfigurationError, "drafter_path"),
+    ],
+)
+def test_external_config_rejects_invalid_mtp_values(
+    document: object,
+    error: type[Exception],
+    match: str,
+) -> None:
+    with pytest.raises(error, match=match):
+        config_from_dict(document)
+
+
+@pytest.mark.parametrize("value", ["auto", 1, True, None])
+def test_domain_config_rejects_raw_mtp_modes(value: object) -> None:
+    with pytest.raises((TypeError, ValueError), match="mtp"):
+        SatyrnConfig(mtp=cast("MTPMode", value))
+
+
+@pytest.mark.parametrize("value", [1, "xhigh", True])
+def test_domain_config_rejects_raw_reasoning_effort(value: object) -> None:
+    with pytest.raises((TypeError, ValueError), match="reasoning_effort"):
+        SatyrnConfig(reasoning_effort=cast("ReasoningEffort", value))
+
+
+def test_model_family_maps_known_native_variants_only() -> None:
+    assert ModelFamily.from_variant(7) is ModelFamily.QWEN35
+    assert ModelFamily.from_variant(8) is ModelFamily.BONSAI25
+    with pytest.raises(ConfigurationError, match="unknown native model variant 99"):
+        ModelFamily.from_variant(99)
+
+
+def _policy(
+    config: SatyrnConfig,
+    *,
+    backend: str = "metal",
+    family: ModelFamily = ModelFamily.BONSAI25,
+    has_head: bool = True,
+) -> ResolvedMTPPolicy:
+    return resolve_mtp_policy(config, backend=backend, model_family=family, has_builtin_mtp=has_head)
+
+
+@pytest.mark.parametrize(
+    ("backend", "draft_tokens", "p_min"),
+    [("metal", 1, 0.6), ("cuda", 3, 0.1)],
+)
+def test_bonsai_auto_resolves_backend_defaults(backend: str, draft_tokens: int, p_min: float) -> None:
+    policy = _policy(SatyrnConfig(), backend=backend)
+
+    assert policy == ResolvedMTPPolicy(MTPMode.ON, draft_tokens, p_min)
+
+
+def test_bonsai_explicit_caps_and_probability_win() -> None:
+    policy = _policy(SatyrnConfig(builtin_mtp_draft_tokens=2, mtp_p_min=0.0), backend="cuda")
+
+    assert policy == ResolvedMTPPolicy(MTPMode.ON, 2, 0.0)
+
+
+def test_bonsai_auto_without_a_head_resolves_off() -> None:
+    assert _policy(SatyrnConfig(), has_head=False) == ResolvedMTPPolicy(MTPMode.OFF, 0, None)
+
+
+def test_bonsai_explicit_on_without_a_head_fails() -> None:
+    with pytest.raises(ConfigurationError, match="requires a loaded MTP head"):
+        _policy(SatyrnConfig(mtp=MTPMode.ON), has_head=False)
+
+
+def test_bonsai_off_with_a_head_resolves_off() -> None:
+    assert _policy(SatyrnConfig(mtp=MTPMode.OFF)) == ResolvedMTPPolicy(MTPMode.OFF, 0, None)
+
+
+def test_bonsai_auto_on_an_unsupported_backend_resolves_off() -> None:
+    assert _policy(SatyrnConfig(), backend="cpu") == ResolvedMTPPolicy(MTPMode.OFF, 0, None)
+
+
+def test_bonsai_explicit_on_requires_metal_or_cuda() -> None:
+    with pytest.raises(ConfigurationError, match="requires Metal or CUDA"):
+        _policy(SatyrnConfig(mtp=MTPMode.ON), backend="cpu")
+
+
+def test_bonsai_explicit_on_requires_metal_or_cuda_even_without_a_head() -> None:
+    with pytest.raises(ConfigurationError, match="requires a loaded MTP head"):
+        _policy(SatyrnConfig(mtp=MTPMode.ON), backend="cpu", has_head=False)
+
+
+@pytest.mark.parametrize("has_head", [True, False])
+def test_bonsai_rejects_dflash_on_with_and_without_a_head(has_head: bool) -> None:
+    config = SatyrnConfig(dflash=DFlashMode.ON, drafter_path=Path("drafter.gguf"))
+
+    with pytest.raises(ConfigurationError, match="does not support DFlash"):
+        _policy(config, has_head=has_head)
+
+
+@pytest.mark.parametrize("has_head", [True, False])
+def test_bonsai_rejects_a_sidecar_path_with_and_without_a_head(has_head: bool) -> None:
+    config = SatyrnConfig(drafter_path=Path("drafter.gguf"))
+
+    with pytest.raises(ConfigurationError, match="does not support a DFlash drafter path"):
+        _policy(config, has_head=has_head)
+
+
+@pytest.mark.parametrize("has_head", [True, False])
+def test_qwen_rejects_explicit_mtp_on_with_and_without_a_head(has_head: bool) -> None:
+    with pytest.raises(ConfigurationError, match="not supported for Qwen"):
+        _policy(SatyrnConfig(mtp=MTPMode.ON), family=ModelFamily.QWEN35, has_head=has_head)
+
+
+@pytest.mark.parametrize("mode", [MTPMode.AUTO, MTPMode.OFF])
+def test_qwen_mtp_never_engages(mode: MTPMode) -> None:
+    config = SatyrnConfig(mtp=mode)
+
+    assert _policy(config, family=ModelFamily.QWEN35) == ResolvedMTPPolicy(MTPMode.OFF, 0, None)
+
+
+def test_both_explicit_draft_systems_are_invalid_at_construction() -> None:
+    with pytest.raises(ConfigurationError, match="both be on"):
+        SatyrnConfig(dflash=DFlashMode.ON, drafter_path=Path("drafter.gguf"), mtp=MTPMode.ON)
