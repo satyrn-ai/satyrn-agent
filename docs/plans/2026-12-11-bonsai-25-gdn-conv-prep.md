@@ -141,17 +141,17 @@ git -C .ds4/tree commit --amend --no-edit
 - Modify: `docs/reports/bonsai-2-5-27b-validation.md`
 - Modify: `docs/specs/2026-12-11-bonsai-25-gdn-conv-prep-design.md` status/evidence
 - Modify: `docs/plans/2026-12-11-bonsai-25-gdn-conv-prep.md` checkboxes/evidence
-- Create: `patches/qwen35/0050-*.patch`
+- Create: `patches/qwen35/0087-*.patch`
 
 **Interfaces:**
 - Consumes: the amended native commit and all Task 1/2 evidence.
-- Produces: reconstructed patch `0050`, an updated issue 59 report, and one outer Conventional Commit.
+- Produces: reconstructed patch `0087`, an updated issue 59 report, and one outer Conventional Commit.
 
 - [ ] **Step 1: Run native and sanitizer regressions**
 
 Run Qwen host/oracle/graph, Qwen CUDA quant/recurrent/attention, Qwen4 CUDA, Bonsai host/CUDA/MTP CUDA, and compute-sanitizer memcheck on the focused front and model-backed MTP path. Expected: all applicable suites pass and memcheck reports zero errors; record unrelated pre-existing limitations exactly.
 
-- [ ] **Step 2: Export and reconstruct patch 0050**
+- [ ] **Step 2: Export and reconstruct patch 0087**
 
 ```bash
 devenv shell -- ds4-export
@@ -197,5 +197,5 @@ ordinary T=2 fused at `5.019230 µs` versus `5.538560 µs` for the old pair.
 
 The native tree was reset to `d11f7669010b7ffefe421455d38547329795fc7e`.
 Task 2 Steps 4 and 5 and all of Task 3 were not run: no live throughput claim,
-native amend, patch `0050`, reconstruction, or fresh export review exists.
+native amend, patch `0087`, reconstruction, or fresh export review exists.
 The negative result is recorded in the spec and validation report instead.

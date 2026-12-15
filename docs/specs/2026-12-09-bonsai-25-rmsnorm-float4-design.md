@@ -236,7 +236,7 @@ add/norm work, and the remaining full decode gaps.
 
 ## Patch export and provenance
 
-Export the native change as patch `0048` with a focused description. Its
+Export the native change as patch `0085` with a focused description. Its
 metadata must include `Reference`, `Upstream`,
 `Native-change: ds4_bonsai25_cuda.cuh,ds4.c,ds4_gpu.h,Makefile,tests/test_bonsai25_cuda.c,tests/test_bonsai25_rms_norm_dispatch.c`,
 `Retire-when`, and `Carried-commits`. Keep the CUPTI comparison script and

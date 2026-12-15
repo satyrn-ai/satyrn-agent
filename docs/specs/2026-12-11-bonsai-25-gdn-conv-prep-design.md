@@ -220,7 +220,7 @@ and timing variance even when the stage passes.
   front behavior.
 - Keep alpha/beta projection outside the measured fused kernel and outside this
   stage's arithmetic changes.
-- Export one native change as patch `0050` with complete provenance, then make
+- Export one native change as patch `0087` with complete provenance, then make
   one outer Conventional Commit. Do not push or open a PR.
 
 ## Measured outcome: rejected
@@ -251,4 +251,4 @@ pair. The stop rule therefore applies despite the ordinary improvement.
 
 Native was reset to `d11f7669010b7ffefe421455d38547329795fc7e`. Live
 throughput, patch export, and the full issue-level acceptance run were not
-performed. No patch `0050` was exported. Issue 59 remains open.
+performed. No patch `0087` was exported. Issue 59 remains open.

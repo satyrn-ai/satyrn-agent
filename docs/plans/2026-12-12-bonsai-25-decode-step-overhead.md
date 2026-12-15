@@ -145,7 +145,7 @@ is excluded today.
 
 ## Task 3 — Capture verify mode
 
-Verify decode runs with no graph coverage: `0044` refuses decode graphs under
+Verify decode runs with no graph coverage: `0081` refuses decode graphs under
 verify modes because the graph key would need the draft tokens.
 
 1. Move the per-pass draft tokens into a device buffer and refresh it before
@@ -153,7 +153,7 @@ verify modes because the graph key would need the draft tokens.
 2. Failing test first: a verify fixture that captures with one draft set,
    replays with a different draft set, and asserts the accepted rows, tokens,
    and counters match the eager path exactly.
-3. Lift the `0044` refusal for the decode path only, keeping it for every other
+3. Lift the `0081` refusal for the decode path only, keeping it for every other
    verify caller, and record why in the patch provenance.
 4. Gate: the draft-refresh test, the model-backed MTP suite, and the live
    five-prompt parity run with counters `102/37/139/4/0` unchanged.
@@ -257,7 +257,7 @@ Do not implement on-device selection until that split is measured.
 ### Task 4 re-plan: measured split
 
 Three ordinary-prompt runs, MTP on, 24 tokens each, with the new verify-phase
-timers (`0054` plus the forward/readback split):
+timers (`0091` plus the forward/readback split):
 
 | Phase | ms/token |
 |---|---:|
@@ -328,7 +328,7 @@ the launch-site byte accounting:
 | launch gaps, graphs off | 1.73 | - |
 | total | 11.88 | 528 GB/s |
 
-Corrected after `0060`: PTQ1_0 blocks are 28 bytes, not 24, so every byte figure
+Corrected after `0097`: PTQ1_0 blocks are 28 bytes, not 24, so every byte figure
 below was 14 % low. The product is at 77 % of peak, not 66 %, and the remaining
 headroom on it is under 1 ms.
 

@@ -147,17 +147,17 @@ git -C .ds4/tree commit --amend --no-edit
 - Modify: `docs/reports/bonsai-2-5-27b-validation.md`
 - Modify: `docs/specs/2026-12-10-bonsai-25-split-attention-design.md` status/evidence
 - Modify: `docs/plans/2026-12-10-bonsai-25-split-attention.md` checkboxes/evidence
-- Create: `patches/qwen35/0049-*.patch`
+- Create: `patches/qwen35/0086-*.patch`
 
 **Interfaces:**
 - Consumes: the amended native commit and all Task 1/2 evidence.
-- Produces: reconstructed patch `0049`, an updated issue 59 report, and one outer Conventional Commit.
+- Produces: reconstructed patch `0086`, an updated issue 59 report, and one outer Conventional Commit.
 
 - [x] **Step 1: Run native and sanitizer regressions**
 
 Run Qwen host/oracle/graph, Qwen CUDA quant/recurrent/attention, Qwen4 CUDA, Bonsai host/CUDA/MTP CUDA, and compute-sanitizer memcheck on the changed short-row tests and Bonsai MTP path. Expected: all applicable suites pass and memcheck reports zero errors; record any unrelated pre-existing limitation exactly.
 
-- [x] **Step 2: Export and reconstruct patch 0049**
+- [x] **Step 2: Export and reconstruct patch 0086**
 
 ```bash
 devenv shell -- ds4-export

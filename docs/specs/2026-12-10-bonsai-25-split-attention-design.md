@@ -186,7 +186,7 @@ remaining end-to-end gap even if this stage passes.
 ## Implementation result
 
 Native commit `d11f7669010b7ffefe421455d38547329795fc7e` implements this
-design and exports as patch `0049`. The final strict grouped-plus-merge means
+design and exports as patch `0086`. The final strict grouped-plus-merge means
 are `10.802063 µs` for one row and `12.626063 µs` for four rows, passing both
 PrismML limits and improving over the failed unsplit means. Twenty oracle
 cases, byte-exact trunk and NextN fallback policies, live dispatch, two

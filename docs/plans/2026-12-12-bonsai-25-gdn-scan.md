@@ -129,7 +129,7 @@ git -C .ds4/tree commit --amend --no-edit
 
 Tasks 1 and 2 measured a temporary both-dispatch candidate. Task 3 rejected
 ordinary L8 through the B/C live gate. Final native commit `d43024a3` and patch
-`0050` therefore contain verify-only dispatch. The completed checkboxes above
+`0087` therefore contain verify-only dispatch. The completed checkboxes above
 record the measurement work, not ordinary promotion.
 
 ### Task 3: Live Acceptance, Export, Review, and Outer Commit
@@ -138,11 +138,11 @@ record the measurement work, not ordinary promotion.
 - Modify: `docs/reports/bonsai-2-5-27b-validation.md`
 - Modify: `docs/specs/2026-12-12-bonsai-25-gdn-scan-design.md` outcome/evidence
 - Modify: `docs/plans/2026-12-12-bonsai-25-gdn-scan.md` checkboxes/outcome
-- Create on pass only: `patches/qwen35/0050-*.patch`
+- Create on pass only: `patches/qwen35/0087-*.patch`
 
 **Interfaces:**
 - Consumes: amended native commit, final A/B/C configurations, and all prior evidence.
-- Produces: reconstructed patch `0050`, measured issue 59 report, and one outer Conventional Commit; a rejected experiment instead produces only negative-result documentation.
+- Produces: reconstructed patch `0087`, measured issue 59 report, and one outer Conventional Commit; a rejected experiment instead produces only negative-result documentation.
 
 - [x] **Step 1: Run isolated live parity and five-pair throughput gates**
 
@@ -156,7 +156,7 @@ Run Qwen host/oracle/graph, Qwen CUDA quant/recurrent/attention, Qwen4 CUDA, Bon
 
 Expected: all applicable suites pass and memcheck reports zero errors. Record unrelated pre-existing limitations exactly; do not weaken tests or claim to fix unrelated failures.
 
-- [x] **Step 3: Export and reconstruct patch 0050**
+- [x] **Step 3: Export and reconstruct patch 0087**
 
 ```bash
 devenv shell -- ds4-export
@@ -184,7 +184,7 @@ Dispatch a fresh read-only `reviewer` with the spec, plan, complete native diff 
 
 - [x] **Step 6: Commit the outer result and verify cleanliness**
 
-On pass, stage only patch `0050`, this spec, this plan, and the validation report:
+On pass, stage only patch `0087`, this spec, this plan, and the validation report:
 
 ```bash
 git commit -m "perf(ds4): optimize Bonsai GDN scan"

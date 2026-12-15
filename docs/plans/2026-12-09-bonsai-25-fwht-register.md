@@ -36,7 +36,7 @@
 - Modify: `.ds4/tree/cuda/mmq/bonsai25_fwht.cuh`
 - Modify: `.ds4/tree/cuda/mmq/ds4_bonsai25_fwht.cu`
 - Test: `.ds4/tree/tests/test_bonsai25_cuda.c`
-- Export: `patches/qwen35/0046-perf-ds4-use-register-warp-Bonsai-FWHT-Q8.patch`
+- Export: `patches/qwen35/0083-perf-ds4-use-register-warp-Bonsai-FWHT-Q8.patch`
 - Local evidence: `.superpowers/sdd/2026-12-09-bonsai-25-prismml-parity/`
 
 **Interfaces:**
@@ -73,7 +73,7 @@ Expected: the mutation fails for the intended reason; restored code passes all s
 - [x] **Step 7: Commit the native change and export it**
 
 Commit only native source and tests in `.ds4/tree` with message `perf(ds4): use register warp Bonsai FWHT Q8`. Run `devenv shell -- ds4-export` from the outer worktree, then `devenv shell -- ds4-check --model qwen35`.
-Expected: patch 0046 is created; reconstruction passes; outer tree contains no generated scratch files.
+Expected: patch 0083 is created; reconstruction passes; outer tree contains no generated scratch files.
 
 ### Task 2: Live Parity, Fresh Profile, and Throughput
 
@@ -114,7 +114,7 @@ Add the exact native/outer identities, commands, correctness results, launch sha
 ### Task 3: Compatibility Gates and Branch Review
 
 **Files:**
-- Review: patch 0046 and `docs/reports/bonsai-2-5-27b-validation.md`
+- Review: patch 0083 and `docs/reports/bonsai-2-5-27b-validation.md`
 - Local evidence: `.superpowers/sdd/2026-12-09-bonsai-25-prismml-parity/`
 
 **Interfaces:**
@@ -136,7 +136,7 @@ Expected: only intended patches/spec/plan/report changes; no scratch-tree files,
 Use the canonical `reviewer` role with the issue requirements, design, plan, base/head refs, diff, and evidence. Address Critical and Important findings through focused red/green checks.
 Expected: no unresolved Critical or Important findings.
 
-Result: the fresh reviewer found no Critical issues and one Important issue: patches 0046-0047 lacked the required ledger metadata and PrismML provenance. The two native messages were reworded without changing either tree, the patches were re-exported in outer commit `6377c640dea7d158b409443abbc5df0df0df4f9a`, and a second export was byte-idempotent. Canonical `ds4-check --model qwen35` passed after the correction. No Critical or Important finding remains unresolved.
+Result: the fresh reviewer found no Critical issues and one Important issue: patches 0083-0084 lacked the required ledger metadata and PrismML provenance. The two native messages were reworded without changing either tree, the patches were re-exported in outer commit `6377c640dea7d158b409443abbc5df0df0df4f9a`, and a second export was byte-idempotent. Canonical `ds4-check --model qwen35` passed after the correction. No Critical or Important finding remains unresolved.
 
 - [x] **Step 4: Commit documentation and report readiness**
 

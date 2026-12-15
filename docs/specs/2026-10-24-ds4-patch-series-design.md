@@ -72,7 +72,7 @@ the number each patch has on disk:
 | `qwen35/0016` | reduce dense Q4_K decode through `__dp4a` | none, authored here | not offered, fork only | n/a, CUDA only |
 | `qwen35/0017` | four rows per decode warp | none, authored here | not offered, fork only | n/a, CUDA only |
 | `qwen35/0018` | reduce dense Q6_K decode through `__dp4a` too | none, authored here | not offered, fork only | n/a, CUDA only |
-| `qwen35/0026` | graph-aware model-residency budget on CUDA | none, authored here | not offered, fork only | n/a, CUDA only |
+| `qwen35/0063` | graph-aware model-residency budget on CUDA | none, authored here | not offered, fork only | n/a, CUDA only |
 
 The five Metal-affecting patches are adopted as of 2026-11-12; `0014`-`0018` are
 CUDA-only, so the Metal gate does not apply to them. The gate for those five was `ds4-check --model qwen35 --build`,
@@ -80,22 +80,22 @@ CUDA-only, so the Metal gate does not apply to them. The gate for those five was
 Qwen3.8-27B-Q4_K_M.gguf bash tests/ds4_e2e_test.sh` on an Apple M4 Max: the
 CUDA additions left the Metal paths working, which is what adoption required.
 
-`ds4-check --model qwen35` applies the full twenty-eight-patch series onto a
-pristine clone of the pin, and the reconstructed tree matches `.ds4/tree` byte
-for byte in every file the series touches.
+`ds4-check --model qwen35` applies all 102 patches onto a pristine clone of the
+pin, and the reconstructed tree matches `.ds4/tree` byte for byte in every file
+the series touches.
 
 Patch messages are expected to carry `Upstream:`, `Retire-when:` and
 `Carried-commits:`. `0014`-`0018` shipped without them and were reworded in the
-scratch tree and re-exported, not edited in their generated files. `0020` and
-`0021` still need these trailers; #55 tracks their scratch-tree rewording and
+scratch tree and re-exported, not edited in their generated files. `0057` and
+`0058` still need these trailers; #55 tracks their scratch-tree rewording and
 re-export.
 
-`qwen35/0026` revisits `0014`. That patch's admission test compared the model
+`qwen35/0063` revisits `0014`. That patch's admission test compared the model
 against a constant `max(total/8, 6 GiB)` margin, calibrated on the scratch of a
 short context, so it ignored the term that grows with the context: at
 `ctx=100000` the pinned 27B copied 15.66 GiB of weights into a 24 GiB RTX 3090
 that had 22.00 GiB free and then aborted session creation with 6.34 GiB left
-for a 7.20 GiB plan (KV 6.11 GiB + buffers 1.09 GiB). `0026` hands
+for a 7.20 GiB plan (KV 6.11 GiB + buffers 1.09 GiB). `0063` hands
 `cuda_model_make_resident` the same context plan the startup memory plan prints
 and makes that plan plus the existing 2 GiB CUDA safety a floor under the
 margin, on both the pre-copy test and the post-copy recheck; an explicit
@@ -107,22 +107,22 @@ files.
 
 ### 2.2 Bonsai 2.5 on CUDA
 
-`patches/qwen35/0019`-`0025` and `0027` extend the same model directory with
+`patches/qwen35/0056`-`0062` and `0064` extend the same model directory with
 the Bonsai 2.5 ternary checkpoint path. They are CUDA-only: the Metal Bonsai
-product and its MTP defaults remain pending, so no Metal gate applies. `0028`
+product and its MTP defaults remain pending, so no Metal gate applies. `0065`
 keeps the shared device-capability API linkable on ROCm.
 
 | File | Patch | Carried commits | Upstream | Status |
 | --- | --- | --- | --- | --- |
-| `qwen35/0019` | Bonsai 2.5 host transforms and Q2_0 graph validation | none, authored here | not offered, fork only | adopted; CUDA checks pass |
-| `qwen35/0020` | Bonsai 2.5 Q2_0 CUDA graph | none, authored here | not offered, fork only | adopted; CUDA checks pass |
-| `qwen35/0021` | Bonsai 2.5 PQ2_0 host loading groundwork | none, authored here | not offered, fork only | adopted; CUDA checks pass |
-| `qwen35/0022` | Bonsai 2.5 PTQ1_0 CUDA weight products | none, authored here | not offered, fork only | adopted; CUDA checks pass |
-| `qwen35/0023` | Bonsai 2.5 built-in MTP on CUDA | none, authored here | not offered, fork only | adopted; CUDA checks pass |
-| `qwen35/0024` | Fix short MTP continuation syncs on CUDA | none, authored here | not offered, fork only | adopted; CUDA checks pass |
-| `qwen35/0025` | Fix built-in MTP after checkpoint reactivation | none, authored here | not offered, fork only | adopted; CUDA checks pass |
-| `qwen35/0027` | Require a complete folded Bonsai transform inventory | none, authored here | not offered, fork only | adopted; host and CPU/CUDA builds pass |
-| `qwen35/0028` | Define the GPU capability fallback on ROCm | none, authored here | not offered, fork only | source/link check and CPU/CUDA builds pass; ROCm link not run |
+| `qwen35/0056` | Bonsai 2.5 host transforms and Q2_0 graph validation | none, authored here | not offered, fork only | adopted; CUDA checks pass |
+| `qwen35/0057` | Bonsai 2.5 Q2_0 CUDA graph | none, authored here | not offered, fork only | adopted; CUDA checks pass |
+| `qwen35/0058` | Bonsai 2.5 PQ2_0 host loading groundwork | none, authored here | not offered, fork only | adopted; CUDA checks pass |
+| `qwen35/0059` | Bonsai 2.5 PTQ1_0 CUDA weight products | none, authored here | not offered, fork only | adopted; CUDA checks pass |
+| `qwen35/0060` | Bonsai 2.5 built-in MTP on CUDA | none, authored here | not offered, fork only | adopted; CUDA checks pass |
+| `qwen35/0061` | Fix short MTP continuation syncs on CUDA | none, authored here | not offered, fork only | adopted; CUDA checks pass |
+| `qwen35/0062` | Fix built-in MTP after checkpoint reactivation | none, authored here | not offered, fork only | adopted; CUDA checks pass |
+| `qwen35/0064` | Require a complete folded Bonsai transform inventory | none, authored here | not offered, fork only | adopted; host and CPU/CUDA builds pass |
+| `qwen35/0065` | Define the GPU capability fallback on ROCm | none, authored here | not offered, fork only | source/link check and CPU/CUDA builds pass; ROCm link not run |
 
 The CUDA checks run on the RTX 3060 described in the validation report. They
 use the PTQ1_0 artifact
@@ -133,10 +133,68 @@ the final RTX 3090 run also passed all five qwen35 native suites and the full
 serial Qwen behavioral prompt set against the approved target identity. Metal
 and Qwen DFlash acceptance remain outside this CUDA adoption.
 
-`ds4-check --model qwen35` applies all twenty-eight patches onto a pristine
-clone of the pin. The reconstruction is byte-identical to the editable tree for
-every touched file, `0025`-`0028` included. Existing patch subjects use the
-`[PATCH n/28]` denominator instead of the previous `[PATCH n/27]` denominator.
+`patches/qwen35/0066`-`0102` add the CUDA decode-parity and performance work
+documented in `docs/reports/bonsai-2-5-27b-validation.md`.
+
+`ds4-check --model qwen35` applies all 102 patches onto a pristine clone of the
+pin. The reconstruction is byte-identical to the editable tree for every touched
+file, `0062`-`0065` included. Exported patch subjects use stable `[PATCH n]`
+headers without a series total.
+
+### 2.3 Stock Qwen4-35B on Metal
+
+`qwen35/0019`-`0055` add the stock 35B model, quantized n-grams, stock Metal
+quantizations, chat behavior, residency/profile hardening, Q6_K tiled MoE,
+BF16 dense prefill tiles, PLE hash validation, opt-in BF16 decode
+combine-norm, tool-result delimiters and legacy escaping, backend-specific
+fusion tests, preserved F16 combine-norm defaults, and the M4 Max Q6_K, BF16
+HC-down, BF16 HC-up, Q4_K mid, and Q4_K down decode kernels, M4 Max GDN
+front geometry, and the flattened Q4_K mid word kernel:
+
+| File | Patch | Carried commits | Upstream | Metal gate |
+| --- | --- | --- | --- | --- |
+| `qwen35/0019` | add the 35B model contract | none, authored here | not offered, fork only | pass, M4 Max |
+| `qwen35/0020` | read stock Q5_0 n-grams directly | none, authored here | not offered, fork only | pass, M4 Max |
+| `qwen35/0021` | run stock quantizations on Metal | none, authored here | not offered, fork only | pass, M4 Max |
+| `qwen35/0022` | support the tokenizer and chat template | none, authored here | not offered, fork only | pass, M4 Max |
+| `qwen35/0023` | harden stock Metal mapping and profile validation | none, authored here | not offered, fork only | pass, M4 Max |
+| `qwen35/0024` | tile Q6_K routed-down prefill | none, authored here | not offered, fork only | pass, M4 Max |
+| `qwen35/0025` | gate stock graph test on Apple | none, authored here | not offered, fork only | pass, M4 Max |
+| `qwen35/0026` | align Q6_K tile gate with Metal | none, authored here | not offered, fork only | pass, M4 Max |
+| `qwen35/0027` | add BF16 dense prefill tiles | none, authored here | not offered, fork only | pass, M4 Max |
+| `qwen35/0028` | validate stock PLE hash arrays | none, authored here | not offered, fork only | pass, M4 Max |
+| `qwen35/0029` | bound PLE table validation | none, authored here | not offered, fork only | pass, M4 Max |
+| `qwen35/0030` | add BF16 decode combine norm | none, authored here | not offered, fork only | pass, M4 Max |
+| `qwen35/0031` | preserve CUDA combine norm dispatch | none, authored here | not offered, fork only | pass, M4 Max |
+| `qwen35/0032` | close tool results with the required newline | none, authored here | not offered, fork only | pass, M4 Max |
+| `qwen35/0033` | gate decode fusion tests to Metal | none, authored here | not offered, fork only | pass, M4 Max |
+| `qwen35/0034` | align multimodal tool result rendering | none, authored here | not offered, fork only | pass, M4 Max |
+| `qwen35/0035` | preserve F16 combine norm defaults | none, authored here | not offered, fork only | pass, M4 Max |
+| `qwen35/0036` | add Q6_K decode down kernel | none, authored here | not offered, fork only | pass, M4 Max |
+| `qwen35/0037` | default Q6_K down on M4 Max | none, authored here | not offered, fork only | pass, M4 Max |
+| `qwen35/0038` | isolate Q6_K down geometry | none, authored here | not offered, fork only | pass, M4 Max |
+| `qwen35/0039` | keep CUDA combine norm F16 only | none, authored here | not offered, fork only | pass, M4 Max |
+| `qwen35/0040` | align fusion and geometry test gates | none, authored here | not offered, fork only | pass, M4 Max |
+| `qwen35/0041` | preserve legacy tool response escaping | none, authored here | not offered, fork only | pass, M4 Max |
+| `qwen35/0042` | add BF16 decode row parallel kernels | none, authored here | not offered, fork only | pass, M4 Max |
+| `qwen35/0043` | default BF16 decode on M4 Max | none, authored here | not offered, fork only | pass, M4 Max |
+| `qwen35/0044` | tighten BF16 decode dispatch | none, authored here | not offered, fork only | pass, M4 Max |
+| `qwen35/0045` | clarify BF16 combine norm device gate | none, authored here | not offered, fork only | pass, M4 Max |
+| `qwen35/0046` | add BF16 HC up prefetch kernel | none, authored here | not offered, fork only | pass, M4 Max |
+| `qwen35/0047` | default BF16 HC up on M4 Max | none, authored here | not offered, fork only | pass, M4 Max |
+| `qwen35/0048` | use canonical BF16 HC up reads | none, authored here | not offered, fork only | pass, M4 Max |
+| `qwen35/0049` | reject duplicate fused tensor entries | none, authored here | not offered, fork only | pass, M4 Max |
+| `qwen35/0050` | add Q4_K mid prefetch kernel | none, authored here | not offered, fork only | pass, M4 Max |
+| `qwen35/0051` | simplify Q4_K mid to one row | none, authored here | not offered, fork only | pass, M4 Max |
+| `qwen35/0052` | add Q4_K down word kernel | none, authored here | not offered, fork only | pass, M4 Max |
+| `qwen35/0053` | enable Q4_K mid and down on M4 Max | none, authored here | not offered, fork only | pass, M4 Max |
+| `qwen35/0054` | default GDN front 512 on M4 Max | none, authored here | not offered, fork only | pass, M4 Max |
+| `qwen35/0055` | flatten Q4_K mid word kernel | none, authored here | not offered, fork only | pass, M4 Max |
+
+The Qwen4 gate includes the reconstructed native suites, live stock-GGUF
+inference and tool calls, fixed-position logit comparisons, and three-run
+2048/8192-token benchmarks. Exact 64-token llama.cpp chat parity remains an
+open failure and is not part of the adoption claim.
 
 ## 3. Goals, non-goals, anti-goals
 
@@ -233,9 +291,10 @@ common series must apply on its own to the pinned upstream tree. Model
 directories apply in directory-name order, and each model series starts at the
 previous model's tip; it need not apply directly to the pin or to common.
 Numbered `format-patch` filenames define order within each directory, and
-numbering restarts in each directory. The `[PATCH n/m]` text in subjects is not
-authoritative. No series file is needed because directory order and filename
-order are deterministic and patches are never interleaved.
+numbering restarts in each directory. Exported subjects use `[PATCH n]` with
+an unpadded decimal number and no total. Their mbox `From` separators omit
+local commit IDs. No series file is needed because directory order and
+filename order are deterministic and patches are never interleaved.
 
 The chosen alternative is a real reusable base, not an ownership-only split of
 an interleaved series. An interleaved split would need a manifest and could

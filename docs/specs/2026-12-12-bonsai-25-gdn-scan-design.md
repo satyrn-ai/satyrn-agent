@@ -237,7 +237,7 @@ Issue 59 remains open unless fresh full-corpus medians reach at least `100.39`
 tok/s off and `176.71 tok/s` with three drafts. Report variance and the remaining
 gap even after a passing stage.
 
-Export one native change as patch `0050` with complete provenance only after all
+Export one native change as patch `0087` with complete provenance only after all
 applicable gates and fresh review pass. Reconstruct from a pristine native tree,
 rerun focused checks, and make one outer Conventional Commit. Do not push or
 open a PR.
@@ -255,7 +255,7 @@ open a PR.
 ## Final outcome (2026-12-12)
 
 The stage exports verify-only L8 in native commit
-`d43024a308dd7e597b759bac33ceaf24439be115` and patch `0050`. Ordinary L8 is
+`d43024a308dd7e597b759bac33ceaf24439be115` and patch `0087`. Ordinary L8 is
 absent from the final source, together with `DS4_QWEN4_NO_GDN_L8_ORDINARY`.
 The global fallback and old generic scan remain.
 

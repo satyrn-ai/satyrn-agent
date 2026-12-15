@@ -53,7 +53,7 @@ Two facts drive this design:
 2. **MTP-on decode pays a per-forward host stall.** Every forward is preceded by
    a 0.93 ms host stall, and the three-draft loop runs about 1.5 forwards per
    token, so the stalls cost 1.36 ms per token. Verify-mode decode runs with no
-   graph coverage at all, by design (`0044` refuses decode graphs under verify
+   graph coverage at all, by design (`0081` refuses decode graphs under verify
    modes).
 
 Kernel work already reaches the target on its own in the on-mode arm: 5.33 ms
@@ -99,7 +99,7 @@ middle is captured as well, keeping the existing position-independent island
 contract, or add the missing island for the section between the current two.
 Success is measured by the recorded `graph_node` share and by the gap total.
 
-**A2. Extend capture to verify mode, or batch its launches.** `0044` refuses
+**A2. Extend capture to verify mode, or batch its launches.** `0081` refuses
 decode graphs under verify modes because the verify graph key includes the
 draft-token arguments. Two acceptable resolutions: move the draft tokens into
 device memory so the graph key becomes position- and draft-independent, or

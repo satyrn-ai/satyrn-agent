@@ -326,12 +326,12 @@ tree.
 | Item | Value |
 | --- | --- |
 | Native commit | `ba55017e` `Add Bonsai 2.5 host transforms and Q2_0 graph validation` |
-| Export | `ds4-export` writes `patches/qwen35/0019-Add-Bonsai-2.5-host-transforms-and-Q2_0-graph-valida.patch` |
+| Export | `ds4-export` writes `patches/qwen35/0056-Add-Bonsai-2.5-host-transforms-and-Q2_0-graph-valida.patch` |
 | Generated tip | `.ds4/tree/.git/ds4-state` `EXPORTED_HEAD=ba55017e` (not staged) |
 | Reconstruction after export | `tools/ds4-check.sh --model qwen35`, exit 0 |
 | Outer commit | `feat(ds4): add the Bonsai host graph oracle` (committed with this section) |
 
-The export also refreshed the `From` hash and `[PATCH n/19]` header of the
+The export also refreshed the `From` hash and `[PATCH n/56]` header of the
 earlier 18 patches; their diffs are unchanged apart from those generated lines.
 
 ### Implemented surface
@@ -380,7 +380,7 @@ DS4_QWEN35_ORACLE_HOST_ONLY=1 ./tests/test_qwen35_oracle   # pass, host rows
 DS4_BONSAI25_Q2_0_GGUF=.../Ternary-Bonsai-2.5-27B-Q2_0-mtp.gguf \
   ./tests/test_bonsai25_host     # pass, real-Q2_0 metadata/fingerprint/template
 CUDA_ARCH=sm_86 tools/ds4-check.sh --model qwen35 --build --backend cuda
-                                                           # pass, 24 patches
+                                                           # pass, 61 patches
 make -C .ds4/check/qwen35 test-bonsai25-host               # pass
 make -C .ds4/check/qwen35 test-qwen35-host                 # pass (host gate)
 DS4_QWEN35_ORACLE_HOST_ONLY=1 .ds4/check/qwen35/tests/test_qwen35_oracle
@@ -400,8 +400,8 @@ metadata/fingerprint/template check only: overall Stage 0 remains blocked and
 ### Fix round 1
 
 The review found the fingerprint too permissive and the RF1 wrong-direction
-fixture passing through the inverse-list error. Both are fixed in patch 0019
-(native `013d6c7c`, exported as patch `0019` in this commit): exact block/width/sign-digest contract,
+fixture passing through the inverse-list error. Both are fixed in patch 0056
+(native `013d6c7c`, exported as patch `0056` in this commit): exact block/width/sign-digest contract,
 required forward directions, and a fixture that keeps `token_embd` in the
 inverse list while listing it forward. Each guard was disabled once to prove
 its fixture fails without it (block size, tied output, sign widths, sign
@@ -473,7 +473,7 @@ counter uses relaxed atomics. The approved-slice polish round added true
 absent-key self-tests (in addition to the null cases), recorded the exact
 fix-2 reconstructed sanitizer/live commands in the evidence manifest, and
 corrected the PTQ1_0 comment to 5.8 GiB; production code is unchanged. Patch
-0022 also carries the mandatory `Upstream:`, `Retire-when:` and
+0059 also carries the mandatory `Upstream:`, `Retire-when:` and
 `Carried-commits:` trailers.
 
 | Gate | Focused | Reconstructed |
@@ -562,7 +562,7 @@ resident execution or performance result is implemented or claimed here.
 
 Status: **partial slice complete; Task 7 not complete.**
 
-Patch 0023 `Add Bonsai 2.5 built-in MTP on CUDA` (SHA-256
+Patch 0060 `Add Bonsai 2.5 built-in MTP on CUDA` (SHA-256
 `492fcde0adbcb86b674afebbc91c1bd60cb3d7152b90bb105331b991a7929851`) adds the
 frozen native ABI, NextN loading, chained drafting, target verification,
 commit/discard accounting, RF3 state replay and the CUDA kernels. Python policy,
@@ -638,10 +638,10 @@ model-free pytest `490 passed` with `100.00%` branch coverage.
 
 ### Task 11 CUDA demo defaults
 
-Status: **adopted for the recorded CUDA gates.** Patch 0024
+Status: **adopted for the recorded CUDA gates.** Patch 0061
 `Fix short MTP continuation syncs on CUDA` and the other Bonsai CUDA patches
-are adopted. The completed Task 8 patch 0023 commits were not amended. Patch
-0026 separately fixes a pre-existing Qwen/CUDA residency-budget defect found
+are adopted. The completed Task 8 patch 0060 commits were not amended. Patch
+0063 separately fixes a pre-existing Qwen/CUDA residency-budget defect found
 by the final Qwen regression; it is not a Bonsai regression. Metal acceptance
 remains separate and is not claimed here.
 
@@ -660,7 +660,7 @@ because MTP was active, which the graph also uses for verify, and the
 `verify != OFF` test made it store a verify seed instead of catching the MTP
 cache up. The checkpoint advanced to `1800` while `cache_pos` stayed `1799`;
 the next sync reset the MTP cache to zero and the following 17-token
-continuation failed at token `1800`. Patch 0024 keys the catch-up and the
+continuation failed at token `1800`. Patch 0061 keys the catch-up and the
 verify-host logits read on the actual verify call (`qwen35_no_write_back`), not
 the kernel mode. Short ordinary forwards keep the MMA row arithmetic and now
 catch the cache up; a real verify still seeds the commit path. The native
@@ -669,7 +669,7 @@ the next sync and draft to keep working. It fails before the fix
 (`the MTP cache did not survive a short continuation sync`) and passes after
 it.
 
-Patch 0025 `fix(ds4): rebuild built-in MTP after checkpoint reactivation`
+Patch 0062 `fix(ds4): rebuild built-in MTP after checkpoint reactivation`
 removes the remaining state-integrity refusal: after `OFF`, the next explicit
 `ON` at a synchronized checkpoint allocates a fresh MTP cache and replays the
 committed transcript through the ordinary sync path. This includes ordinary
@@ -800,7 +800,7 @@ patch-ledger trailers.
   CUDA-wide: `metal-demo-default` `1/0.6`, `cuda-datacenter-blackwell` `3/0.1`
   and `cuda-consumer-rtx4090` `3/0.0`. The `sm_86` capability assertion stays
   CUDA-only, so the CUDA gate is not weakened.
-* Patch 0025 regains the mandatory `Upstream:`, `Retire-when:` and
+* Patch 0062 regains the mandatory `Upstream:`, `Retire-when:` and
   `Carried-commits:` trailers.
 
 | Item | Value |
@@ -809,7 +809,7 @@ patch-ledger trailers.
 | Amend diff | `git diff 922699da e8d0b1cb --stat` empty: no source or tree byte changed |
 | Outer commits | `9d64d8a1dc9fc910270e6487a1332f1e1a5f9868` (patch ledger), `0314b489e23e37579a0368523c0dcc651abc1076` (capability and profile fixes) |
 
-The amend only reworded the native commit message and regenerated patch 0025,
+The amend only reworded the native commit message and regenerated patch 0062,
 whose `From` hash and body changed while every hunk and all 24 other patch files
 stayed byte-identical.
 
@@ -833,7 +833,7 @@ reconstruction evidence.
 
 ### PR 49 CPU build regression fix
 
-Status: **fixed and independently rebuilt.** Patch 0025 placed
+Status: **fixed and independently rebuilt.** Patch 0062 placed
 `ds4_builtin_mtp_rebuild_at_checkpoint` outside `DS4_HAS_QWEN4_GPU` even though
 its graph type and allocation helpers exist only inside that guard. The CPU
 build failed with `unknown type name 'ds4_qwen4_gpu_graph'`. Native commit
@@ -852,8 +852,8 @@ portable results, not new live model evidence.
 
 ### Task 11 final CUDA adoption
 
-Status: **adopted for the scoped CUDA gates.** Bonsai patches 0019-0025 pass
-the recorded native, live MTP and Qwen behavioral regressions. Patch 0026
+Status: **adopted for the scoped CUDA gates.** Bonsai patches 0056-0062 pass
+the recorded native, live MTP and Qwen behavioral regressions. Patch 0063
 fixes the separate pre-existing Qwen/CUDA residency defect exposed by that
 regression. No Metal or Qwen DFlash adoption is implied.
 
@@ -865,7 +865,7 @@ regression. No Metal or Qwen DFlash adoption is implied.
 | Hardware | NVIDIA GeForce RTX 3090, compute capability 8.6 (`sm_86`) |
 | Runtime profile | `ctx=100000`, no drafter, DFlash off, serial `PlainStep` |
 
-Patch 0026 replaces the constant-only residency margin with
+Patch 0063 replaces the constant-only residency margin with
 `max(existing reserve, graph plan + 2 GiB)`. The final Qwen graph plan is
 `7.19 GiB`, so the effective reserve is `9.19 GiB`. A 15.66 GiB model copy no
 longer fits on the 24 GiB card at this context, so every serial session stayed
@@ -912,7 +912,7 @@ verified here. The 2 GiB margin is not a universal measured-peak guarantee.
 Final portable gates also passed: complete CPU and CUDA `sm_86`
 reconstruction/builds, shell suite `50 passed`, model-free suite `492 passed`
 with `100.00%` coverage, and the complete static gate. Kimi reviews of the CPU
-guard and patch 0026 both returned `Ready: yes`.
+guard and patch 0063 both returned `Ready: yes`.
 
 ### Remaining
 
@@ -1013,7 +1013,7 @@ prompts. No Qwen DFlash or server-level performance claim is added.
 
 A fresh-context review of the complete implementation returned **With fixes**.
 The review-hardened native head is
-`69a7e7acbb2fc4301360469ebb8bd467a72d1dac`, exported as patches 0029-0036.
+`69a7e7acbb2fc4301360469ebb8bd467a72d1dac`, exported as patches 0066-0073.
 The outer commit containing this section carries the regenerated series.
 
 - Planar row-tile ceiling division now uses unsigned arithmetic. Allocation-free
@@ -1053,7 +1053,7 @@ the fifth prompt was `104` / `37` / `141`, so later prompts appeared to add
 every earlier prompt's work again. Recomputing differences from the same saved
 log lines reproduces the per-prompt values below exactly.
 
-Native head `814ea513e05ae54074203a680a3b49ce760abff8`, exported as patch 0037
+Native head `814ea513e05ae54074203a680a3b49ce760abff8`, exported as patch 0074
 `fix(ds4): report per-prompt Bonsai MTP metrics`. The patch carries
 `Upstream: not offered, fork only`,
 `Retire-when: the live Bonsai parity harness reports per-prompt MTP counters natively`,
@@ -1123,12 +1123,12 @@ stages remain. This is a performance stage; it does not complete the blocked
 reference matrix or any Metal gate above.
 
 Native head `6cd074c5693f6327f7db37d94558d1b2d60b6551` adds the paired kernel,
-exported as patch 0038 `perf(ds4): pair F32 GDN alpha beta projections`; native
+exported as patch 0075 `perf(ds4): pair F32 GDN alpha beta projections`; native
 head `ab7907d05186dfeab684dd9ce369989a75aae311` adds the shape guard below,
-exported as patch 0039 `fix(ds4): refuse wrap-capable paired GDN row lengths`.
+exported as patch 0076 `fix(ds4): refuse wrap-capable paired GDN row lengths`.
 Both patches carry `Upstream: not offered, fork only` or `Native-change:`, a
 `Retire-when:` line, and `Carried-commits: none (authored here)`. The series is
-39 patches. The downstream commits that carry this section ship the regenerated
+76 patches. The downstream commits that carry this section ship the regenerated
 series.
 
 #### Implemented surface
@@ -1303,10 +1303,10 @@ remain.  This is a performance stage; it does not complete the blocked reference
 matrix or any Metal gate above.
 
 Native head `aa71ef949bafd59871f09cea70c3cbd43978adc7` adds the guard, exported
-as patch 0040 `perf(ds4): fuse PTQ planar finite output guards`.  The patch
+as patch 0077 `perf(ds4): fuse PTQ planar finite output guards`.  The patch
 carries `Upstream: not offered, fork only`, a `Native-change:` line, a
 `Retire-when:` line, and `Carried-commits: none (authored here)`.  The series is
-40 patches; patches 0001-0039 differ only in their `[PATCH n/40]` numbering.
+77 patches; patches 0001-0076 differ only in their `[PATCH n/77]` numbering.
 The downstream commit that carries this section ships the regenerated series.
 
 #### Implemented surface
@@ -1451,10 +1451,10 @@ This is a performance stage and does not complete the blocked reference matrix
 or any Metal gate above.
 
 Native head `ca3b407d13807f96ae596edb02ca1c4ae286db62` fuses the stage, exported
-as patch 0041 `perf(ds4): fuse Bonsai FWHT and planar Q8 production`.  The patch
+as patch 0078 `perf(ds4): fuse Bonsai FWHT and planar Q8 production`.  The patch
 carries `Upstream: not offered, fork only`, a `Native-change:` line, a
 `Retire-when:` line, and `Carried-commits: none (authored here)`.  The series is
-41 patches; patches 0001-0040 differ only in their `[PATCH n/41]` numbering.
+78 patches; patches 0001-0077 differ only in their `[PATCH n/78]` numbering.
 The downstream commit that carries this section ships the regenerated series.
 
 #### Implemented surface
@@ -1701,8 +1701,8 @@ unchanged valid-triple path, not a new live measurement.
 
 Follow-up native commit `28dbcc2832b02517b193be857e0edbdb52e0c207` carries
 `fix(ds4): reject wrapping Bonsai permutations and replay fresh activations`
-with the same four provenance trailers.  It is exported as patch 0042 and the
-series is 42 patches; patches 0001-0041 differ only in their `[PATCH n/42]`
+with the same four provenance trailers.  It is exported as patch 0079 and the
+series is 79 patches; patches 0001-0078 differ only in their `[PATCH n/79]`
 numbering.
 
 Exact fix-round commands and results:
@@ -1733,12 +1733,12 @@ threshold, so this is a stage result for an author decision and Task 6 was not
 started.
 
 The Stage 5 capture head `51a6e318aa24471bf4b3896e547295359e44dd9a` is exported
-as patch 0043 `perf(ds4): capture Bonsai GDN decode islands`.  Review fix 1
+as patch 0080 `perf(ds4): capture Bonsai GDN decode islands`.  Review fix 1
 adds native head `ae36743011ece388c66a11659deb047498d0a3fe`, exported as patch
-0044 `fix(ds4): refuse decode graphs under verify modes`.  Both patches carry
+0081 `fix(ds4): refuse decode graphs under verify modes`.  Both patches carry
 `Upstream: not offered, fork only`, a `Native-change:` line, a `Retire-when:`
-line, and `Carried-commits: none (authored here)`.  The series is 44 patches;
-patches 0001-0043 differ only in their `[PATCH n/44]` numbering, and 0044 adds
+line, and `Carried-commits: none (authored here)`.  The series is 81 patches;
+patches 0001-0080 differ only in their `[PATCH n/81]` numbering, and 0081 adds
 the verify-mode eligibility guard and its production-boundary gate.  The
 downstream commit that carries this section ships the regenerated series.
 
@@ -1989,8 +1989,8 @@ Native head `937907042af9643ef64a3906c333750009d24779`
 (`perf(ds4): route Bonsai Q4_0 through MMVQ`), exported as downstream
 `fcc212c83141ad791fafc6918aabae7c6d460e5d`
 (`perf(ds4): export Bonsai Q4_0 MMVQ products`), which regenerates the series as
-45 patches and adds
-`patches/qwen35/0045-perf-ds4-route-Bonsai-Q4_0-through-MMVQ.patch`.  The
+82 patches and adds
+`patches/qwen35/0082-perf-ds4-route-Bonsai-Q4_0-through-MMVQ.patch`.  The
 validation base for this stage is downstream
 `ff9556b11878cf4814d7c6eb0a3261bfe90fde12`.  The native commit carries
 `Upstream: not offered, fork only`, `Native-change:`, `Retire-when:` and
@@ -2406,14 +2406,14 @@ target is met.  This section does not claim completion of issue 59.
 
 - Base outer commit: `1b0f35ad45d2a329f6bc17200d2feb86e943a5fa`.
 - Native commit: `c3d1997f` (`perf(ds4): use register warp Bonsai FWHT Q8`),
-  exported as `patches/qwen35/0046-perf-ds4-use-register-warp-Bonsai-FWHT-Q8.patch`.
-- Outer patch commit: `b67c8cf`; the other 45 patch headers changed only their
-  exporter-managed commit IDs and `[PATCH n/46]` totals.
+  exported as `patches/qwen35/0083-perf-ds4-use-register-warp-Bonsai-FWHT-Q8.patch`.
+- Outer patch commit: `b67c8cf`; the other 82 patch headers changed only their
+  exporter-managed commit IDs and `[PATCH n/83]` totals.
 - Follow-up native commit: `088b0943` (`perf(ds4): specialize unpermuted Bonsai
   FWHT loads`), exported as
-  `patches/qwen35/0047-perf-ds4-specialize-unpermuted-Bonsai-FWHT-loads.patch`.
+  `patches/qwen35/0084-perf-ds4-specialize-unpermuted-Bonsai-FWHT-loads.patch`.
 - Outer patch commit: `990fc83`; the earlier headers changed only their
-  exporter-managed commit IDs and `[PATCH n/47]` totals.
+  exporter-managed commit IDs and `[PATCH n/84]` totals.
 - Review metadata commit: `6377c640dea7d158b409443abbc5df0df0df4f9a`. It adds
   the required upstream, retirement, carried-commit, and pinned PrismML
   provenance to both patch ledgers. The native message-only reword preserves
@@ -2648,7 +2648,7 @@ medians improve, but neither full decode target is met.
 - Native commit: `8cf37412e47e16d94a0acc4c265f398db8373915`
   (`perf(ds4): add float4 Bonsai RMSNorm`).
 - Exported patch:
-  `patches/qwen35/0048-perf-ds4-add-float4-Bonsai-RMSNorm.patch`.
+  `patches/qwen35/0085-perf-ds4-add-float4-Bonsai-RMSNorm.patch`.
 - Reference: PrismML `41c86f7d6d0ab27c5d0529958d7ee7aa3091309f`,
   specifically the weighted float4 arithmetic in `norm.cu` and `common.cuh`.
 - The patch changes only `ds4_bonsai25_cuda.cuh`, `ds4.c`, `ds4_gpu.h`,
@@ -2670,7 +2670,7 @@ The patch carries `Reference`, `Upstream`, `Native-change`, `Retire-when`, and
 `Carried-commits` trailers. Its `From` line records the final native hash.
 `Carried-commits: none (authored here)` follows the series convention for an
 authored commit. A repeated forced export was byte-idempotent across the full
-series. The first 47 patches changed only their exporter-managed totals.
+series. The first 84 patches changed only their exporter-managed totals.
 
 ### Numerical and native gates
 
@@ -2843,7 +2843,7 @@ PROGRESS.** The split-key tile improves both fresh decode medians, but the
 
 - Native commit: `d11f7669010b7ffefe421455d38547329795fc7e`.
 - Exported patch:
-  `patches/qwen35/0049-perf-ds4-split-Bonsai-short-row-tensor-attention.patch`.
+  `patches/qwen35/0086-perf-ds4-split-Bonsai-short-row-tensor-attention.patch`.
 - `attention_group` accepts contiguous key splits and writes the existing
   `(max, denominator, accumulator)` partial layout. One through eight dense
   Qwen3.5 rows use at most eight splits and the existing `attn_merge` gate.
@@ -2857,7 +2857,7 @@ PROGRESS.** The split-key tile improves both fresh decode medians, but the
   32-bit split endpoints and tile offsets cannot wrap. Apple preprocessing
   leaves only the shared header declaration and no short-entry call. This is a
   source-level audit, not a macOS link or `test-qwen35-graph` run.
-- The forced second export was byte-idempotent across all 49 patches.
+- The forced second export was byte-idempotent across all 86 patches.
   Canonical patch reconstruction passed, and pristine CPU and `sm_86` CUDA
   trees built through the locked uv-provided `ds4py`.
 
@@ -2983,7 +2983,7 @@ in `.superpowers/sdd/2026-12-11-bonsai-25-gdn-conv-prep/`.
 ### Implementation and identities
 
 Native commit `d43024a308dd7e597b759bac33ceaf24439be115` adds an eight-lane
-D=128 scan. Patch `0050-perf-ds4-add-exact-eight-lane-GDN-scan.patch` exports
+D=128 scan. Patch `0087-perf-ds4-add-exact-eight-lane-GDN-scan.patch` exports
 that commit with full provenance and the MIT license for the adapted source.
 The final dispatch serves only four-row verify. Ordinary decoding stays on the
 old scan. The public entries, generic scan, and graph call sites did not change.
@@ -3093,7 +3093,7 @@ encoded as five separate launches.
 
 ### Island coverage and correctness
 
-Patch `0051` makes the post-attention norm, gate and up projections, SwiGLU and
+Patch `0088` makes the post-attention norm, gate and up projections, SwiGLU and
 down projection island 2 of the decode-graph store. Only the one-row decode
 shape is captured, because the graph key carries no row count. Verify and batch
 shapes, steering, stage and expert profiling, debug prefixes and
@@ -3127,7 +3127,7 @@ unmet; this is task 1 of four in the decode-overhead stage.
 ### Native, export, and outer gates
 
 The canonical tree at head reproduces the fixture, `ds4-check` reconstructs the
-series from `0051`, and the shell suite passes 50/50.
+series from `0088`, and the shell suite passes 50/50.
 
 The remaining decode-overhead work, in spec order: capture the eager prefix with
 a device-side position, capture verify mode with draft tokens in device memory,
@@ -3137,7 +3137,7 @@ and select the MTP prefix on device.
 
 The attention norm and q/k/v projections of a gated-attention layer do not read
 the rope position; `ds4_gpu_qwen35_attn_prep_tensor` is the first call that
-does. Patch `0052` makes that prefix island 3, so four launches per attention
+does. Patch `0089` makes that prefix island 3, so four launches per attention
 layer replay instead of encoding.
 
 The gate had to change shape. Island 1 replays on only 42 of 64 trunk layers,
@@ -3169,7 +3169,7 @@ device memory, then verify mode, then on-device MTP selection.
 ### Task 3: decode islands under verify rows
 
 Islands 2 and 3 read neither a draft token nor the rope position, so the verify
-refusal in `0044` was about the row count, not correctness. Patch `0053` carries
+refusal in `0081` was about the row count, not correctness. Patch `0090` carries
 the row count in the graph key's variant field and keeps one store slot per
 captured shape, so a four-row verify pass replays the MLP tail and the attention
 prefix instead of encoding nine launches per layer. Island 1 keeps its refusal,
@@ -3213,7 +3213,7 @@ Selection is 0.15 ms/token, so an on-device selection kernel would be worth
 under 1 % of the on-mode budget and does not justify a new engine API and
 kernel. The measured stall sits inside `verify`, which bundles the forward with
 host staging and a `T`-row logits readback of 2.4 MB per four-row pass. Patch
-`0054` keeps the phase timers in the harness so the split can be measured
+`0091` keeps the phase timers in the harness so the split can be measured
 rather than guessed, and the spec and plan record the re-plan.
 
 ### Task 4: measured split, and what replaces it
@@ -3267,8 +3267,8 @@ before recording.
 
 ### Stage close
 
-Accepted for the decode-overhead stage: islands 2 and 3 (`0051`, `0052`), the
-verify-shape key (`0053`), the phase timers (`0054`, `0055`). Measured at steady
+Accepted for the decode-overhead stage: islands 2 and 3 (`0088`, `0089`), the
+verify-shape key (`0090`), the phase timers (`0091`, `0092`). Measured at steady
 clocks with a discarded warm-up, the off-mode arm is 6.8-9.3 % faster than no
 graphs across sessions and the three-draft arm 1.9 %. The remaining gap to
 `100.39` tok/s is not launch overhead: the verified accounting leaves about
@@ -3280,7 +3280,7 @@ should target kernel time, not host overhead.
 
 ### Weight-traffic accounting: where decode actually reads
 
-`0056` counts resolved weight bytes at the fused Bonsai entry and at the unfused
+`0093` counts resolved weight bytes at the fused Bonsai entry and at the unfused
 PTQ1_0 entry. One ordinary prompt decodes 24 tokens and reports:
 
     decode traffic: PTQ 0.00 GB, fused 19.35 GB -> 0.81 GB/token
@@ -3306,8 +3306,8 @@ that worked edited one site and printed once. Keep that.
 
 ### The roofline premise was wrong: decode reads 0.81 GB per token
 
-`0056` counted weight bytes at the Bonsai-specific entries and reported 0.81
-GB/token for the fused path with zero elsewhere. `0057` adds the generic path and
+`0093` counted weight bytes at the Bonsai-specific entries and reported 0.81
+GB/token for the fused path with zero elsewhere. `0094` adds the generic path and
 the arms now agree:
 
 | Arm | unfused PTQ | fused | generic | per token |
@@ -3351,7 +3351,7 @@ capture and multiply by replays.
 
 ### Corrected again: 28-byte blocks, product at 77 % of peak
 
-`0060` fixed the counters: `block_ptq1_0` is 28 bytes per 128 values, and my
+`0097` fixed the counters: `block_ptq1_0` is 28 bytes per 128 values, and my
 accounting used 24, so every bandwidth figure was 14 % low. The size now comes
 from the shared layout rather than a repeated literal - `sizeof(block_ptq1_0)` at
 the product launch site and `tensor_nbytes`, which reads the gguf type table, on
@@ -3378,11 +3378,11 @@ large projections, 465 for 5120x5120 - in seconds rather than a model run.
 ### Instrumentation defect: the product counter was read cumulatively
 
 Both corrections above divide a counter by one prompt's decode time and token
-count. The launch-site counter added in `0058` was read after decode with no
+count. The launch-site counter added in `0095` was read after decode with no
 baseline, so its value covered everything the process had launched: the prompt's
 own prefill, every earlier prompt in the same run, and, with MTP on, the draft
 forwards. Dividing that by the last prompt's tokens and milliseconds does not
-give a per-token or a per-second figure. `0058` now snapshots the counter before
+give a per-token or a per-second figure. `0095` now snapshots the counter before
 decode and reports the delta.
 
 Withdrawn until re-measured with the corrected harness:
@@ -3403,7 +3403,7 @@ the product is already memory-bound. The withdrawn figures also do not close
 against each other (`6.26 - 5.38 = 0.88`, not `0.79`), which is a second sign
 that the two paths were not measured the same way.
 
-`0058` also drops the summed total. With MMQ off the generic projection path and
+`0095` also drops the summed total. With MMQ off the generic projection path and
 the unfused PTQ1_0 entry record the same weight read, so adding the three
 families counts that traffic twice. The harness prints the families without
 summing them, and takes GB/token and GB/s from the launch site, the only counter

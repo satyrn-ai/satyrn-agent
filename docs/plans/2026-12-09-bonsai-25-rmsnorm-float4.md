@@ -18,7 +18,7 @@
 - Exact five-prompt tokens, existing log-probability bounds, built-in MTP counters, and memcheck are mandatory. No production test switch or test-only production seam.
 - Strict standalone targets are 3.590287 us off and 3.213649 us on. A red strict gate must be reported. Full issue targets remain 100.39 and 176.71 tok/s.
 - Evidence belongs in `.superpowers/sdd/2026-12-09-bonsai-25-rmsnorm-float4/`; do not stage evidence, build output, scratch traces, or the decode marker.
-- Export native work as patch `0048` with complete provenance. Do not open, merge, or retarget a PR.
+- Export native work as patch `0085` with complete provenance. Do not open, merge, or retarget a PR.
 
 ## Review Focus
 
@@ -154,14 +154,14 @@ The final native history has one RMSNorm commit, so export creates exactly one n
 ### Task 3: Live Acceptance, Patch Export, and Validation Report
 
 **Files:**
-- Create: `patches/qwen35/0048-perf-ds4-add-float4-Bonsai-RMSNorm.patch`
+- Create: `patches/qwen35/0085-perf-ds4-add-float4-Bonsai-RMSNorm.patch`
 - Modify: `docs/reports/bonsai-2-5-27b-validation.md`
 - Modify: `docs/plans/2026-12-09-bonsai-25-rmsnorm-float4.md` checkboxes
 - Evidence: `.superpowers/sdd/2026-12-09-bonsai-25-rmsnorm-float4/`
 
 **Interfaces:**
 - Consumes: the final native commit, the specialized public entry, and the evidence gates from Tasks 1-2.
-- Produces: byte-idempotent patch `0048`, reconstructed-tree verification, and a measured stop decision for issue 59.
+- Produces: byte-idempotent patch `0085`, reconstructed-tree verification, and a measured stop decision for issue 59.
 
 - [x] **Step 1: Run full live parity and fresh uninstrumented benchmarks**
 
@@ -173,14 +173,14 @@ Using the loop in the FWHT `task-2-commands.txt`, run one warmup plus five fresh
 
 Run Bonsai CUDA, Bonsai MTP CUDA, Bonsai host, Qwen host/oracle/graph, Qwen CUDA quant/recurrent/attention, and memcheck on the final native tree. Run ordinary live calls with default graphs and `DS4_CUDA_DECODE_GRAPHS=0`. Expected: all applicable suites pass, exact tokens/counters remain stable, and memcheck reports zero errors. Preserve the pre-existing Qwen4 CUDA Q4_K `multi gemv` limitation if reproduced; do not claim it passes.
 
-- [x] **Step 3: Export patch 0048 with provenance and verify reconstruction**
+- [x] **Step 3: Export patch 0085 with provenance and verify reconstruction**
 
 ```bash
 devenv shell -- ds4-export
 devenv shell -- ds4-check --model qwen35
 ```
 
-Ensure patch `0048` contains only the intended native files and includes `Reference`, `Upstream`, `Native-change: ds4_bonsai25_cuda.cuh,ds4.c,ds4_gpu.h,Makefile,tests/test_bonsai25_cuda.c,tests/test_bonsai25_rms_norm_dispatch.c`, `Retire-when`, and `Carried-commits`, with the final native hash in `From`. Pin PrismML `41c86f7d6d0ab27c5d0529958d7ee7aa3091309f` and its `norm.cu`/`common.cuh` arithmetic. Repeat export and require no byte changes. Reconstruct and test pristine CPU and `sm_86` CUDA trees.
+Ensure patch `0085` contains only the intended native files and includes `Reference`, `Upstream`, `Native-change: ds4_bonsai25_cuda.cuh,ds4.c,ds4_gpu.h,Makefile,tests/test_bonsai25_cuda.c,tests/test_bonsai25_rms_norm_dispatch.c`, `Retire-when`, and `Carried-commits`, with the final native hash in `From`. Pin PrismML `41c86f7d6d0ab27c5d0529958d7ee7aa3091309f` and its `norm.cu`/`common.cuh` arithmetic. Repeat export and require no byte changes. Reconstruct and test pristine CPU and `sm_86` CUDA trees.
 
 - [x] **Step 4: Run outer regression gates**
 
@@ -198,7 +198,7 @@ Append a dated RMSNorm section to `docs/reports/bonsai-2-5-27b-validation.md` wi
 - [x] **Step 6: Commit the outer patch and report**
 
 ```bash
-git add patches/qwen35/0048-perf-ds4-add-float4-Bonsai-RMSNorm.patch docs/reports/bonsai-2-5-27b-validation.md docs/plans/2026-12-09-bonsai-25-rmsnorm-float4.md docs/specs/2026-12-09-bonsai-25-rmsnorm-float4-design.md
+git add patches/qwen35/0085-perf-ds4-add-float4-Bonsai-RMSNorm.patch docs/reports/bonsai-2-5-27b-validation.md docs/plans/2026-12-09-bonsai-25-rmsnorm-float4.md docs/specs/2026-12-09-bonsai-25-rmsnorm-float4-design.md
 git commit -m "perf(ds4): optimize Bonsai weighted RMSNorm"
 ```
 Expected: outer and native worktrees are clean, repeated export is idempotent, and no PR action occurs.
