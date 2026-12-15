@@ -1,0 +1,180 @@
+From bb898dab430e53d803e171816f37f9e266b3303f Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Roch=C3=A9=20Compaan?= <roche@upfrontsoftware.co.za>
+Date: Tue, 15 Dec 2026 10:05:17 +0200
+Subject: [PATCH 65/65] test(ds4): drop the self-comparing GDN scan dispatch
+ test
+
+test_gdn_scan_l8 ran ds4_gpu_qwen4_gdn_scan_tensor twice, once with
+DS4_QWEN4_NO_GDN_L8 set, and compared the two results.  The variable is read
+only by ds4_gpu_qwen35_gdn_scan_verify_tensor, so both arms took the same
+path: the test compared the kernel with itself and could not fail when the
+eight-lane scan was wrong.  Its six cases also covered no shape the generic
+GDN front cases do not.
+
+The eight-lane scan keeps independent coverage where the variable acts:
+check_gdn_scan_verify_l8 in tests/test_bonsai25_cuda.c takes T=4, D=128
+through the verify entry with and without DS4_QWEN4_NO_GDN_L8 and compares
+the l8 kernel's state and output against the generic path.  Removing the
+test also removes its DS4_TEST_QWEN4_GDN_SCAN_ONLY switch and the guard
+helpers only it used.
+---
+ tests/test_qwen4_kernels.c | 132 -------------------------------------
+ 1 file changed, 132 deletions(-)
+
+diff --git a/tests/test_qwen4_kernels.c b/tests/test_qwen4_kernels.c
+index 6e86824c..9dcbe2fe 100644
+--- a/tests/test_qwen4_kernels.c
++++ b/tests/test_qwen4_kernels.c
+@@ -801,135 +801,6 @@ static void test_gdn(arena_t *a, uint32_t Hk, uint32_t Hv, uint32_t D, uint32_t
+     free(mixed); free(alpha_w); free(beta_w);
+ }
+ 
+-/* ---- exact D=128 eight-lane GDN scan dispatch ---- */
+-
+-typedef struct {
+-    ds4_gpu_tensor *base, *view;
+-    uint64_t lead, bytes, total;
+-} gdn_guard;
+-
+-static gdn_guard gdn_guarded(const void *data, uint64_t bytes, int unaligned) {
+-    gdn_guard g = {0};
+-    g.lead = unaligned ? 60u : 64u;
+-    g.bytes = bytes;
+-    g.total = g.lead + bytes + 64u;
+-    uint8_t *host = malloc(g.total);
+-    memset(host, 0x5a, g.total);
+-    if (data) memcpy(host + g.lead, data, bytes);
+-    g.base = ds4_gpu_tensor_alloc(g.total);
+-    if (!g.base) { fprintf(stderr, "GDN guarded allocation failed\n"); exit(1); }
+-    require_ok(ds4_gpu_tensor_write(g.base, 0, host, g.total), "GDN guarded bytes");
+-    g.view = ds4_gpu_tensor_view(g.base, g.lead, bytes);
+-    if (!g.view) { fprintf(stderr, "GDN guarded view failed\n"); exit(1); }
+-    free(host);
+-    return g;
+-}
+-
+-static void gdn_guard_check(const gdn_guard *g) {
+-    uint8_t *got = malloc(g->total);
+-    require_ok(ds4_gpu_tensor_read(g->base, 0, got, g->total), "GDN guard read");
+-    for (uint64_t i = 0; i < g->total; i++) {
+-        if ((i < g->lead || i >= g->lead + g->bytes) && got[i] != 0x5a) {
+-            fprintf(stderr, "GDN guard byte %llu changed to 0x%02x\n",
+-                    (unsigned long long)i, got[i]);
+-            exit(1);
+-        }
+-    }
+-    free(got);
+-}
+-
+-static void gdn_guard_same(const char *what, const gdn_guard *old, const gdn_guard *candidate) {
+-    uint8_t *a = malloc(old->bytes), *b = malloc(old->bytes);
+-    require_ok(ds4_gpu_tensor_read(old->view, 0, a, old->bytes), "GDN old read");
+-    require_ok(ds4_gpu_tensor_read(candidate->view, 0, b, old->bytes), "GDN candidate read");
+-    if (memcmp(a, b, old->bytes)) {
+-        for (uint64_t i = 0; i < old->bytes; i++) {
+-            if (a[i] != b[i]) {
+-                fprintf(stderr, "%s differs at byte %llu: 0x%02x != 0x%02x\n", what,
+-                        (unsigned long long)i, a[i], b[i]);
+-                break;
+-            }
+-        }
+-        exit(1);
+-    }
+-    free(b); free(a);
+-}
+-
+-static void gdn_guard_free(gdn_guard *g) {
+-    ds4_gpu_tensor_free(g->view);
+-    ds4_gpu_tensor_free(g->base);
+-    memset(g, 0, sizeof(*g));
+-}
+-
+-static void gdn_scan_case(uint32_t Hk, uint32_t Hv, uint32_t D, uint32_t T,
+-        int snapshots, int zero_rows, int unaligned) {
+-    const uint32_t C = (2 * Hk + Hv) * D;
+-    const uint64_t state_bytes = (uint64_t)Hv * D * D * sizeof(float);
+-    const uint64_t qkv_bytes = (uint64_t)T * C * sizeof(float);
+-    const uint64_t out_bytes = (uint64_t)T * Hv * D * sizeof(float);
+-    float *state = rand_vec(Hv * D * D, 0.1f), *qkv = rand_vec((uint64_t)T * C, 1.0f);
+-    float *a = malloc((uint64_t)T * Hv * sizeof(float));
+-    float *b = malloc((uint64_t)T * Hv * sizeof(float));
+-    for (uint32_t i = 0; i < T * Hv; i++) { a[i] = 0.9f; b[i] = 0.5f; }
+-    for (uint64_t i = 0; i < (uint64_t)T * C; i++) {
+-        if ((i & 31u) == 0u) qkv[i] *= 1024.0f;
+-        if ((i & 31u) == 16u) qkv[i] *= 0.001f;
+-    }
+-    if (zero_rows) memset(qkv, 0, qkv_bytes);
+-
+-    gdn_guard old_state = gdn_guarded(state, state_bytes, 0);
+-    gdn_guard new_state = gdn_guarded(state, state_bytes, 0);
+-    gdn_guard old_qkv = gdn_guarded(qkv, qkv_bytes, unaligned);
+-    gdn_guard new_qkv = gdn_guarded(qkv, qkv_bytes, unaligned);
+-    gdn_guard old_out = gdn_guarded(NULL, out_bytes, 0);
+-    gdn_guard new_out = gdn_guarded(NULL, out_bytes, 0);
+-    gdn_guard old_snap = {0}, new_snap = {0}, old_snap2 = {0}, new_snap2 = {0};
+-    if (snapshots) {
+-        old_snap = gdn_guarded(NULL, state_bytes, 0);
+-        new_snap = gdn_guarded(NULL, state_bytes, 0);
+-    }
+-    if (snapshots > 1) {
+-        old_snap2 = gdn_guarded(NULL, state_bytes, 0);
+-        new_snap2 = gdn_guarded(NULL, state_bytes, 0);
+-    }
+-    ds4_gpu_tensor *old_a = upload(a, (uint64_t)T * Hv), *new_a = upload(a, (uint64_t)T * Hv);
+-    ds4_gpu_tensor *old_b = upload(b, (uint64_t)T * Hv), *new_b = upload(b, (uint64_t)T * Hv);
+-    const uint32_t st = T - 1;
+-    setenv("DS4_QWEN4_NO_GDN_L8", "1", 1);
+-    require_ok(ds4_gpu_qwen4_gdn_scan_tensor(old_out.view, old_state.view, old_qkv.view,
+-        old_a, old_b, T, Hk, Hv, D, snapshots ? old_snap.view : NULL, st,
+-        snapshots > 1 ? old_snap2.view : NULL, st), "old GDN scan");
+-    unsetenv("DS4_QWEN4_NO_GDN_L8");
+-    require_ok(ds4_gpu_qwen4_gdn_scan_tensor(new_out.view, new_state.view, new_qkv.view,
+-        new_a, new_b, T, Hk, Hv, D, snapshots ? new_snap.view : NULL, st,
+-        snapshots > 1 ? new_snap2.view : NULL, st), "candidate GDN scan");
+-
+-    gdn_guard_same("GDN scan output", &old_out, &new_out);
+-    gdn_guard_same("GDN scan state", &old_state, &new_state);
+-    gdn_guard_same("GDN scan QKV", &old_qkv, &new_qkv);
+-    if (snapshots) gdn_guard_same("GDN scan snapshot", &old_snap, &new_snap);
+-    if (snapshots > 1) gdn_guard_same("GDN scan second snapshot", &old_snap2, &new_snap2);
+-    gdn_guard guards[] = {old_state, new_state, old_qkv, new_qkv, old_out, new_out,
+-                          old_snap, new_snap, old_snap2, new_snap2};
+-    for (size_t i = 0; i < sizeof(guards) / sizeof(guards[0]); i++) {
+-        if (guards[i].base) gdn_guard_check(&guards[i]);
+-        gdn_guard_free(&guards[i]);
+-    }
+-    ds4_gpu_tensor_free(old_b); ds4_gpu_tensor_free(new_b);
+-    ds4_gpu_tensor_free(old_a); ds4_gpu_tensor_free(new_a);
+-    free(b); free(a); free(qkv); free(state);
+-}
+-
+-static void test_gdn_scan_l8(void) {
+-    gdn_scan_case(16, 48, 128, 1, 0, 0, 0);
+-    gdn_scan_case(16, 48, 128, 1, 1, 1, 0);
+-    gdn_scan_case(16, 48, 128, 1, 2, 0, 0);
+-    gdn_scan_case(16, 48, 64, 1, 1, 0, 0);
+-    gdn_scan_case(16, 48, 128, 2, 1, 0, 0);
+-    gdn_scan_case(16, 48, 128, 1, 0, 0, 1);
+-    printf("all exact GDN scan dispatch tests passed\n");
+-}
+-
+ /* ---- indexer matrix scorer ---- */
+ 
+ static void test_idx_score_mm(uint32_t T, uint32_t n, uint32_t pos0) {
+@@ -5707,7 +5578,6 @@ int main(void) {
+         printf("all qwen35 short attention tests passed\n");
+         return 0;
+     }
+-    if (getenv("DS4_TEST_QWEN4_GDN_SCAN_ONLY")) { test_gdn_scan_l8(); return 0; }
+     if (getenv("DS4_TEST_QWEN4_DENSE_ONLY")) {
+         test_dense_mm_large(&arena, 1u);
+         test_dense_mm_large(&arena, 8u);
+@@ -5934,8 +5804,6 @@ int main(void) {
+     test_qwen35_verify(&arena);
+     test_q4_K_mma_word(&arena);
+     test_dflash_drafter(&arena);
+-#else
+-    test_gdn_scan_l8();
+ #endif
+     printf("all qwen4 kernel tests passed\n");
+     return 0;

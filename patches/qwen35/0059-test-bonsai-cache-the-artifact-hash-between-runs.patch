@@ -1,7 +1,7 @@
 From e660921ff51f45e8c2a7ec862949ca7f4c909101 Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Roch=C3=A9=20Compaan?= <roche@upfrontsoftware.co.za>
 Date: Mon, 14 Dec 2026 13:49:08 +0200
-Subject: [PATCH 59/64] test(bonsai): cache the artifact hash between runs
+Subject: [PATCH 59/65] test(bonsai): cache the artifact hash between runs
 
 Hashing 6.2 GB costs 19 s per run, which makes kernel sweeps impractical.
 BONSAI25_HASH_CACHE is an opt-in contract rather than a heuristic: enabling it

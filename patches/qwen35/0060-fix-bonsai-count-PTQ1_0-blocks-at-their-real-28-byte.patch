@@ -1,7 +1,7 @@
 From 8ef9c6f63112075b0aec05b4ccd493cad639fe71 Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Roch=C3=A9=20Compaan?= <roche@upfrontsoftware.co.za>
 Date: Mon, 14 Dec 2026 14:46:17 +0200
-Subject: [PATCH 60/64] fix(bonsai): count PTQ1_0 blocks at their real 28 bytes
+Subject: [PATCH 60/65] fix(bonsai): count PTQ1_0 blocks at their real 28 bytes
 
 The traffic counters used 24 bytes per 128 values, but block_ptq1_0 is 28. Both
 sites now take the layout from the shared definitions instead of a repeated
