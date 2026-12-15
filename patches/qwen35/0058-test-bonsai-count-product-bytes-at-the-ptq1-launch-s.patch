@@ -1,7 +1,7 @@
 From b43eec791893e180493a8df130310e9e6e3a75c9 Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Roch=C3=A9=20Compaan?= <roche@upfrontsoftware.co.za>
 Date: Mon, 14 Dec 2026 13:32:25 +0200
-Subject: [PATCH 58/63] test(bonsai): count product bytes at the ptq1 launch
+Subject: [PATCH 58/64] test(bonsai): count product bytes at the ptq1 launch
  site
 
 The per-entry counters miss captured graphs, which bypass the wrapper on

@@ -1,7 +1,7 @@
 From 5d84010cf5b9f674b7bd6b2fe89b20c845e1dce6 Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Roch=C3=A9=20Compaan?= <roche@upfrontsoftware.co.za>
 Date: Mon, 14 Dec 2026 23:19:32 +0200
-Subject: [PATCH 62/63] fix(ds4): keep CUDA-only entries out of the Metal and
+Subject: [PATCH 62/64] fix(ds4): keep CUDA-only entries out of the Metal and
  ROCm links
 
 ds4.c is compiled by every backend, but the Bonsai 2.5 projections,
