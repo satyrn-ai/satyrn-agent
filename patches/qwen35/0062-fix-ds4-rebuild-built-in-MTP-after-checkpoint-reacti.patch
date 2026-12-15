@@ -1,7 +1,7 @@
-From 14c2c267ae96dd17399c56a4afb7b7fc951d2d07 Mon Sep 17 00:00:00 2001
+From Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Roch=C3=A9=20Compaan?= <roche@upfrontsoftware.co.za>
 Date: Thu, 3 Dec 2026 21:05:59 +0200
-Subject: [PATCH 25/28] fix(ds4): rebuild built-in MTP after checkpoint
+Subject: [PATCH 62] fix(ds4): rebuild built-in MTP after checkpoint
  reactivation
 
 Built-in MTP could not be re-enabled once a checkpoint had been
@@ -34,10 +34,10 @@ Carried-commits: none (authored here)
  6 files changed, 276 insertions(+), 8 deletions(-)
 
 diff --git a/ds4.c b/ds4.c
-index d90f7dd0..d216df0c 100644
+index d0d7ba69..9f07d259 100644
 --- a/ds4.c
 +++ b/ds4.c
-@@ -76408,6 +76408,17 @@ int ds4_engine_model_variant(const ds4_engine *e) {
+@@ -76799,6 +76799,17 @@ int ds4_engine_model_variant(const ds4_engine *e) {
      return DS4_MODEL_VARIANT;
  }
  
@@ -55,7 +55,7 @@ index d90f7dd0..d216df0c 100644
  bool ds4_engine_has_reasoning_effort(ds4_engine *e) {
      (void)e;
      return g_ds4_qwen_reasoning_effort;
-@@ -90839,6 +90850,53 @@ static void ds4_builtin_mtp_record_commit(ds4_builtin_mtp *m, int n_draft, int n
+@@ -91245,6 +91256,53 @@ static void ds4_builtin_mtp_record_commit(ds4_builtin_mtp *m, int n_draft, int n
      if ((uint64_t)n_draft > accepted) m->discarded_tails += (uint64_t)n_draft - accepted;
  }
  
@@ -109,7 +109,7 @@ index d90f7dd0..d216df0c 100644
  int ds4_session_builtin_mtp_configure(ds4_session *s, int mode, int draft_tokens, float p_min,
                                        char *err, size_t errlen) {
      if (!s) {
-@@ -90871,9 +90929,7 @@ int ds4_session_builtin_mtp_configure(ds4_session *s, int mode, int draft_tokens
+@@ -91277,9 +91335,7 @@ int ds4_session_builtin_mtp_configure(ds4_session *s, int mode, int draft_tokens
              payload_set_err(err, errlen, "built-in MTP cannot be enabled with a DFlash drafter");
              return 1;
          }
@@ -121,10 +121,10 @@ index d90f7dd0..d216df0c 100644
          }
          if (!g->bmtp) {
 diff --git a/ds4.h b/ds4.h
-index 0dbb0aac..4c752000 100644
+index c9babebd..5c9492fc 100644
 --- a/ds4.h
 +++ b/ds4.h
-@@ -334,6 +334,9 @@ int ds4_engine_model_id(ds4_engine *e);
+@@ -335,6 +335,9 @@ int ds4_engine_model_id(ds4_engine *e);
  /* The variant recorded by the Stage 0 fingerprint. Bonsai 2.5 reports
   * DS4_VARIANT_BONSAI25 while sharing the dense qwen35 session path. */
  int ds4_engine_model_variant(const ds4_engine *e);
@@ -154,7 +154,7 @@ index 8f2df909..7c882a28 100644
  
  extern "C" void ds4_gpu_cleanup(void) {
 diff --git a/ds4_gpu.h b/ds4_gpu.h
-index e103fd3c..1d8fe72f 100644
+index 561c560d..26fb317a 100644
 --- a/ds4_gpu.h
 +++ b/ds4_gpu.h
 @@ -51,6 +51,9 @@ void ds4_gpu_cleanup(void);
@@ -168,11 +168,11 @@ index e103fd3c..1d8fe72f 100644
  ds4_gpu_tensor *ds4_gpu_tensor_alloc(uint64_t bytes);
  ds4_gpu_tensor *ds4_gpu_tensor_alloc_managed(uint64_t bytes);
 diff --git a/ds4_metal.m b/ds4_metal.m
-index 39feb0ba..d1a40f8d 100644
+index 6fce47f2..ee80782d 100644
 --- a/ds4_metal.m
 +++ b/ds4_metal.m
-@@ -2784,6 +2784,11 @@ static int ds4_gpu_device_name_contains(const char *needle) {
-     return g_metal_device_name[0] != '\0' && strstr(g_metal_device_name, needle) != NULL;
+@@ -2788,6 +2788,11 @@ int ds4_gpu_device_is_m4_max(void) {
+     return ds4_gpu_device_name_contains("M4 Max");
  }
  
 +int ds4_gpu_compute_capability(void) {

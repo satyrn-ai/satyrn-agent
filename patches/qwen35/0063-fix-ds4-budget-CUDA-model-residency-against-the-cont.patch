@@ -1,7 +1,7 @@
-From 9c81b0d38196a56d13943037ec5ec7e0bd718bf4 Mon Sep 17 00:00:00 2001
+From Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Roch=C3=A9=20Compaan?= <roche@upfrontsoftware.co.za>
 Date: Fri, 4 Dec 2026 13:37:52 +0200
-Subject: [PATCH 26/28] fix(ds4): budget CUDA model residency against the
+Subject: [PATCH 63] fix(ds4): budget CUDA model residency against the
  context plan
 
 cuda_model_make_resident copies the whole model into device memory once and
@@ -56,7 +56,7 @@ Carried-commits: none (authored here)
  create mode 100644 ds4_residency.h
 
 diff --git a/Makefile b/Makefile
-index 20d2add0..93964ab7 100644
+index b9c90149..a6e665cc 100644
 --- a/Makefile
 +++ b/Makefile
 @@ -802,7 +802,7 @@ test-bonsai25-mtp-cuda: tests/test_bonsai25_mtp_cuda
@@ -86,7 +86,7 @@ index 20d2add0..93964ab7 100644
  	$(CC) $(CFLAGS) -Wno-unused-function -DDS4_NO_GPU -c -o $@ ds4.c
  
  ds4_cli_cpu.o: ds4_cli.c ds4.h ds4_ssd.h ds4_distributed.h ds4_help.h ds4_prompt_prefix.h linenoise.h
-@@ -1215,7 +1215,7 @@ tests/test_dflash_live: tests/test_dflash_live.o $(CORE_OBJS)
+@@ -1229,7 +1229,7 @@ tests/test_dflash_live: tests/test_dflash_live.o $(CORE_OBJS)
  
  ds4.o ds4_cpu.o ds4_cpu_test_hooks.o ds4_cuda_test_hooks.o ds4_metal.o ds4_cuda.o ds4_rocm.o tests/test_qwen4_cuda.o tests/test_qwen4_kernels.o tests/test_qwen4_ngram_state.o: ds4_qwen4_vision.h
  
@@ -96,7 +96,7 @@ index 20d2add0..93964ab7 100644
  
  # Vendored mmq pieces (see cuda/mmq/VENDOR.md).  ds4_mmq.cu transitively
 diff --git a/ds4.c b/ds4.c
-index d216df0c..162dd80d 100644
+index 9f07d259..7e0da81d 100644
 --- a/ds4.c
 +++ b/ds4.c
 @@ -42,6 +42,7 @@
@@ -107,7 +107,7 @@ index d216df0c..162dd80d 100644
  #include "ds4_tool_text.h"
  #include "ds4_distributed.h"
  #include "ds4_image.h"
-@@ -75962,6 +75963,21 @@ static int ds4_engine_open_internal(ds4_engine **out,
+@@ -76346,6 +76347,21 @@ static int ds4_engine_open_internal(ds4_engine **out,
          uint64_t *load_offsets = NULL;
          uint64_t *load_sizes = NULL;
          uint32_t load_span_count = 0;
@@ -225,10 +225,10 @@ index 7c882a28..4a4a04a8 100644
          uint32_t layer, uint32_t rows, const ds4_gpu_tensor *out_t,
          ds4_gpu_tensor *in_t, uint64_t bytes) {
 diff --git a/ds4_gpu.h b/ds4_gpu.h
-index 1d8fe72f..ab43e10e 100644
+index 26fb317a..d903ffb0 100644
 --- a/ds4_gpu.h
 +++ b/ds4_gpu.h
-@@ -492,6 +492,12 @@ void ds4_gpu_print_memory_report(const char *label);
+@@ -494,6 +494,12 @@ void ds4_gpu_print_memory_report(const char *label);
   * owned ranges are warmed; the rest must never be paged in). Call before
   * the model is mapped. */
  void ds4_gpu_model_residency_skip(int skip);
@@ -242,7 +242,7 @@ index 1d8fe72f..ab43e10e 100644
  int ds4_gpu_warm_command_queue(void);
  
 diff --git a/ds4_metal.m b/ds4_metal.m
-index d1a40f8d..b1e80626 100644
+index ee80782d..53bec742 100644
 --- a/ds4_metal.m
 +++ b/ds4_metal.m
 @@ -2121,6 +2121,13 @@ void ds4_gpu_model_residency_skip(int skip) {

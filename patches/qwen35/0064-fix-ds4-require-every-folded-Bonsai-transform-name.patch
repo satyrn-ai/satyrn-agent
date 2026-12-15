@@ -1,7 +1,7 @@
-From 2160d37b106e901b81ca3fc1659f2800bd4cab1d Mon Sep 17 00:00:00 2001
+From Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Roch=C3=A9=20Compaan?= <roche@upfrontsoftware.co.za>
 Date: Sat, 5 Dec 2026 13:58:07 +0200
-Subject: [PATCH 27/28] fix(ds4): require every folded Bonsai transform name
+Subject: [PATCH 64] fix(ds4): require every folded Bonsai transform name
 
 Stage 0 validated the supplied names and three representative forward weights, but it did not reject a folded tensor omitted from that list. The omitted tensor kept transform role zero, so graph execution could use folded weights against untransformed activations.
 
@@ -16,10 +16,10 @@ Carried-commits: none (authored here)
  2 files changed, 19 insertions(+), 1 deletion(-)
 
 diff --git a/ds4.c b/ds4.c
-index 162dd80d..b7c4a0a8 100644
+index 7e0da81d..584e02f5 100644
 --- a/ds4.c
 +++ b/ds4.c
-@@ -8089,6 +8089,16 @@ static bool bonsai25_validate_fingerprint(const ds4_model *m, const char **error
+@@ -8342,6 +8342,16 @@ static bool bonsai25_validate_fingerprint(const ds4_model *m, const char **error
                                   &folded_type, error)) {
          return false;
      }

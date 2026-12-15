@@ -1,7 +1,7 @@
-From 1bbcf6385ad493b46b945ba2aceaf21123030760 Mon Sep 17 00:00:00 2001
+From Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Roch=C3=A9=20Compaan?= <roche@upfrontsoftware.co.za>
 Date: Thu, 3 Dec 2026 14:16:13 +0200
-Subject: [PATCH 24/28] Fix short MTP continuation syncs on CUDA
+Subject: [PATCH 61] Fix short MTP continuation syncs on CUDA
 
 A one-token continuation sync after a built-in MTP block selected the MMA
 kernel mode used by verify.  The forward then skipped the inline MTP
@@ -24,10 +24,10 @@ Carried-commits: none (authored here)
  2 files changed, 53 insertions(+), 5 deletions(-)
 
 diff --git a/ds4.c b/ds4.c
-index 317b7a51..d90f7dd0 100644
+index cbf7ef63..d0d7ba69 100644
 --- a/ds4.c
 +++ b/ds4.c
-@@ -62221,17 +62221,20 @@ static bool qwen35_graph_forward_tokens(ds4_qwen4_gpu_graph *g, const ds4_model
+@@ -62577,17 +62577,20 @@ static bool qwen35_graph_forward_tokens(ds4_qwen4_gpu_graph *g, const ds4_model
       * all of them with all_rows.  With built-in MTP on, the normalized hidden
       * rows are the NextN drafter's input: every row is normalized so the MTP
       * cache can catch up inline, and a verify keeps its rows for the commit. */
@@ -51,7 +51,7 @@ index 317b7a51..d90f7dd0 100644
                  ok = T <= DS4_BUILTIN_MTP_ROWS &&
                       ds4_gpu_tensor_copy(g->bmtp->seed, 0, g->mixed, 0,
                                           (uint64_t)T * E * sizeof(float)) != 0;
-@@ -62239,7 +62242,7 @@ static bool qwen35_graph_forward_tokens(ds4_qwen4_gpu_graph *g, const ds4_model
+@@ -62595,7 +62598,7 @@ static bool qwen35_graph_forward_tokens(ds4_qwen4_gpu_graph *g, const ds4_model
                  ok = builtin_mtp_catch_up_rows(g, m, w, tokens, T, pos0, g->mixed);
              }
          }
@@ -60,7 +60,7 @@ index 317b7a51..d90f7dd0 100644
              ds4_gpu_tensor *head_src = norm_rows == rows ? g->mixed
                  : ds4_gpu_tensor_view(g->mixed, (uint64_t)(norm_rows - rows) * E * sizeof(float),
                                        (uint64_t)rows * E * sizeof(float));
-@@ -62251,7 +62254,7 @@ static bool qwen35_graph_forward_tokens(ds4_qwen4_gpu_graph *g, const ds4_model
+@@ -62607,7 +62610,7 @@ static bool qwen35_graph_forward_tokens(ds4_qwen4_gpu_graph *g, const ds4_model
      qwen35_graph_verify_rows(g, 0u);
      g->qwen35_verify_now = DS4_QWEN35_VERIFY_OFF;
      if (!ds4_gpu_end_commands()) ok = false;

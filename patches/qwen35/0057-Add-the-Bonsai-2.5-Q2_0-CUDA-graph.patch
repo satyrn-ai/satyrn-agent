@@ -1,11 +1,11 @@
-From 06989bbeba3befd84771983d6702c96afa24b65b Mon Sep 17 00:00:00 2001
+From Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Roch=C3=A9=20Compaan?= <roche@upfrontsoftware.co.za>
 Date: Wed, 2 Dec 2026 14:17:13 +0200
-Subject: [PATCH 20/28] Add the Bonsai 2.5 Q2_0 CUDA graph
+Subject: [PATCH 57] Add the Bonsai 2.5 Q2_0 CUDA graph
 
 ---
  Makefile                   |  29 ++
- ds4.c                      | 231 +++++++++++-
+ ds4.c                      | 230 +++++++++++-
  ds4_bonsai25_cuda.cuh      | 300 +++++++++++++++
  ds4_cuda.cu                |  16 +
  ds4_gpu.h                  |  44 +++
@@ -14,14 +14,14 @@ Subject: [PATCH 20/28] Add the Bonsai 2.5 Q2_0 CUDA graph
  tests/test_bonsai25_cuda.c | 739 +++++++++++++++++++++++++++++++++++++
  tests/test_bonsai25_host.c |  32 ++
  tests/test_bonsai25_live.c | 616 +++++++++++++++++++++++++++++++
- 10 files changed, 2034 insertions(+), 6 deletions(-)
+ 10 files changed, 2034 insertions(+), 5 deletions(-)
  create mode 100644 ds4_bonsai25_cuda.cuh
  create mode 100644 tests/bonsai25_tolerance.h
  create mode 100644 tests/test_bonsai25_cuda.c
  create mode 100644 tests/test_bonsai25_live.c
 
 diff --git a/Makefile b/Makefile
-index 1acad648..4b7ae762 100644
+index 223fb2ec..5a846520 100644
 --- a/Makefile
 +++ b/Makefile
 @@ -780,6 +780,16 @@ tests/test_qwen35_cuda_attention: tests/test_qwen35_cuda_attention.o tests/qwen3
@@ -68,10 +68,10 @@ index 1acad648..4b7ae762 100644
  	$(CC) $(CFLAGS) -c -o $@ ds4.c
  
 diff --git a/ds4.c b/ds4.c
-index ea0f9220..0c5ec7a2 100644
+index 21478362..f8627b42 100644
 --- a/ds4.c
 +++ b/ds4.c
-@@ -2416,6 +2416,11 @@ typedef struct {
+@@ -2457,6 +2457,11 @@ typedef struct {
      uint64_t abs_offset;
      uint64_t elements;
      uint64_t bytes;
@@ -83,7 +83,7 @@ index ea0f9220..0c5ec7a2 100644
  } ds4_tensor;
  
  typedef struct ds4_model {
-@@ -5794,9 +5799,11 @@ static void weights_validate_qwen4_layout(
+@@ -6009,9 +6014,11 @@ static void weights_validate_qwen4_layout(
  
  /* qwen35 projections: the qwen4 dense types plus the K-quants of the common
   * Q4_K_M recipes, which the Metal graph multiplies through the Q4_K and Q6_K
@@ -91,13 +91,13 @@ index ea0f9220..0c5ec7a2 100644
 + * dense kernels, and — for the Bonsai 2.5 variant only — its group-64 Q2_0
 + * rows, which the fingerprint has already laid out. */
  static bool tensor_type_is_qwen35_dense(uint32_t type) {
--    return tensor_type_is_qwen4_dense(type) || type == DS4_TENSOR_Q4_K || type == DS4_TENSOR_Q6_K;
-+    return tensor_type_is_qwen4_dense(type) || type == DS4_TENSOR_Q4_K || type == DS4_TENSOR_Q6_K ||
+-    return tensor_type_is_qwen4_dense(type);
++    return tensor_type_is_qwen4_dense(type) ||
 +           (type == DS4_TENSOR_Q2_0 && ds4_model_is_bonsai25());
  }
  
  static void tensor_expect_qwen35_dense_layout(const ds4_tensor *t, uint64_t d0, uint64_t d1) {
-@@ -7431,6 +7438,36 @@ enum {
+@@ -7684,6 +7691,36 @@ enum {
      "939b15735899a3cd7f34fcf0dd80930b636c6c8b2ff99276c0290a8fe67fa645"
  static const int32_t bonsai25_sign_widths[3] = {5120, 6144, 17408};
  
@@ -134,7 +134,7 @@ index ea0f9220..0c5ec7a2 100644
  typedef struct {
      uint64_t rows;
      uint64_t cols;
-@@ -7739,6 +7776,56 @@ static bool bonsai25_has_hadamard_key(const ds4_model *m) {
+@@ -7992,6 +8029,56 @@ static bool bonsai25_has_hadamard_key(const ds4_model *m) {
      return false;
  }
  
@@ -191,7 +191,7 @@ index ea0f9220..0c5ec7a2 100644
  static const ds4_tensor *bonsai25_find_named(const ds4_model *m, ds4_str name) {
      for (uint64_t i = 0; i < m->n_tensors; i++) {
          if (ds4_str_eq(m->tensors[i].name, name)) return &m->tensors[i];
-@@ -7840,6 +7927,24 @@ static bool bonsai25_validate_mtp(const ds4_model *m, uint32_t block_size, const
+@@ -8093,6 +8180,24 @@ static bool bonsai25_validate_mtp(const ds4_model *m, uint32_t block_size, const
  
  /* Stage 0 fingerprint. Returns false with a static message for any pack that
   * claims Bonsai metadata but cannot be read as the Q2_0 variant. */
@@ -216,7 +216,7 @@ index ea0f9220..0c5ec7a2 100644
  static bool bonsai25_validate_fingerprint(const ds4_model *m, const char **error) {
      bonsai25_hadamard hadamard;
      if (!bonsai25_validate_hadamard(m, &hadamard, error)) return false;
-@@ -7867,11 +7972,21 @@ static bool bonsai25_validate_fingerprint(const ds4_model *m, const char **error
+@@ -8120,11 +8225,21 @@ static bool bonsai25_validate_fingerprint(const ds4_model *m, const char **error
              return false;
          }
          if (!bonsai25_require_q2_0(t, hadamard.block_size, error)) return false;
@@ -238,7 +238,7 @@ index ea0f9220..0c5ec7a2 100644
      if (token_embd_forward) {
          *error = "prism.hadamard lists token_embd.weight as a forward weight; it must be inverse";
          return false;
-@@ -7912,6 +8027,8 @@ static bool bonsai25_validate_fingerprint(const ds4_model *m, const char **error
+@@ -8165,6 +8280,8 @@ static bool bonsai25_validate_fingerprint(const ds4_model *m, const char **error
  static bool qwen35_detect_variant(const ds4_model *m, ds4_variant *out, const char **error) {
      *out = DS4_VARIANT_QWEN35;
      *error = NULL;
@@ -247,7 +247,7 @@ index ea0f9220..0c5ec7a2 100644
      if (!model_find_kv(m, "prism.hadamard.version")) {
          if (bonsai25_has_hadamard_key(m)) {
              *error = "prism.hadamard metadata is incomplete: prism.hadamard.version is missing";
-@@ -59957,6 +60074,10 @@ typedef struct ds4_qwen4_gpu_graph {
+@@ -60274,6 +60391,10 @@ typedef struct ds4_qwen4_gpu_graph {
      float steer_attn_scale;
      float steer_ffn_scale;
      bool dump_prompt_rows;
@@ -258,25 +258,23 @@ index ea0f9220..0c5ec7a2 100644
  } ds4_qwen4_gpu_graph;
  
  static bool qwen4_graph_dense_ok(const ds4_tensor *t) {
-@@ -59977,10 +60098,15 @@ static bool qwen4_graph_expert_ok(const ds4_tensor *t) {
-                   (t->dim[0] % 256u) == 0));
+@@ -60308,8 +60429,14 @@ static bool qwen4_graph_expert_ok(const ds4_tensor *t) {
+                  (qwen4_graph_expert_ktype_ok(t->type, allow_q6k) && (t->dim[0] % 256u) == 0));
  }
  
--/* qwen35 dense projections: the qwen4 dense types plus Q4_K and Q6_K. */
-+/* qwen35 dense projections: the qwen4 dense types plus Q4_K and Q6_K, and —
-+ * only for the Bonsai 2.5 variant, whose folded weights are group-64 Q2_0 —
-+ * the Q2_0 rows.  A Qwen pack still refuses Q2_0 rather than run it through a
-+ * kernel that does not decode it. */
++/* qwen35 dense projections: the qwen4 dense types plus — only for the
++ * Bonsai 2.5 variant, whose folded weights are group-64 Q2_0 — the Q2_0 rows.
++ * A Qwen pack still refuses Q2_0 rather than run it through a kernel that
++ * does not decode it. */
  static bool qwen35_graph_dense_ok(const ds4_tensor *t) {
-     return qwen4_graph_dense_ok(t) ||
--           (t && (t->type == DS4_TENSOR_Q4_K || t->type == DS4_TENSOR_Q6_K) && (t->dim[0] % 256u) == 0);
-+           (t && (t->type == DS4_TENSOR_Q4_K || t->type == DS4_TENSOR_Q6_K) && (t->dim[0] % 256u) == 0) ||
+-    return qwen4_graph_dense_ok(t);
++    return qwen4_graph_dense_ok(t) ||
 +           (t && t->type == DS4_TENSOR_Q2_0 && ds4_model_is_bonsai25() &&
 +            (t->dim[0] % BONSAI25_Q2_0_BLOCK_ELEMS) == 0);
  }
  
- static bool qwen35_graph_weights_supported(const ds4_weights *w) {
-@@ -60174,6 +60300,7 @@ static void qwen4_graph_free(ds4_qwen4_gpu_graph *g) {
+ static bool qwen4_graph_hc_ok(const ds4_tensor *t) {
+@@ -60522,6 +60649,7 @@ static void qwen4_graph_free(ds4_qwen4_gpu_graph *g) {
          &g->draft_head, &g->steer_dirs, &g->ffn_gate, &g->ffn_up, &g->ffn_mid,
          &g->qwen35_verify_part, &g->qwen35_verify_table,
          &g->qwen35_gdn_pre, &g->qwen35_gdn_qkv, &g->qwen35_gdn_ga, &g->qwen35_gdn_gb,
@@ -284,7 +282,7 @@ index ea0f9220..0c5ec7a2 100644
      };
      if (g->owns_scratch) {
          ds4_gpu_tensor **scratch[] = {
-@@ -60357,6 +60484,26 @@ static bool qwen35_graph_alloc(ds4_qwen4_gpu_graph *g, uint32_t ctx_cap, uint32_
+@@ -60705,6 +60833,26 @@ static bool qwen35_graph_alloc(ds4_qwen4_gpu_graph *g, uint32_t ctx_cap, uint32_
      }
      g->pos3 = qwen4_graph_alloc_f32((uint64_t)ctx_cap * 4u);
      ok = ok && g->pos3;
@@ -311,7 +309,7 @@ index ea0f9220..0c5ec7a2 100644
      g->host_pos3 = xmalloc(T * 4u * sizeof(uint32_t));
      g->host_row = xmalloc(T * E * sizeof(float));
      g->host_logits = xmalloc((uint64_t)DS4_N_VOCAB * sizeof(float));
-@@ -60734,10 +60881,50 @@ static bool qwen4_gemv(ds4_gpu_tensor *out, const ds4_model *m, const ds4_tensor
+@@ -61089,10 +61237,50 @@ static bool qwen4_gemv(ds4_gpu_tensor *out, const ds4_model *m, const ds4_tensor
      return qwen4_gemv_rows(out, m, w, x, n_tok, 0u, DS4_QWEN35_VERIFY_OFF);
  }
  
@@ -362,7 +360,7 @@ index ea0f9220..0c5ec7a2 100644
      return qwen4_gemv_rows(out, m, w, x, n_tok, 0u, g->qwen35_verify_now);
  }
  
-@@ -61426,8 +61613,26 @@ static bool qwen35_graph_stage_inputs(ds4_qwen4_gpu_graph *g, const ds4_model *m
+@@ -61781,8 +61969,26 @@ static bool qwen35_graph_stage_inputs(ds4_qwen4_gpu_graph *g, const ds4_model *m
          qwen4_mrope_pos(NULL, 0, g->pos + t, &g->mrope_delta, g->host_pos3 + (uint64_t)t * 4u);
          g->host_pos3[(uint64_t)t * 4u + 3u] = 0;
      }
@@ -391,7 +389,7 @@ index ea0f9220..0c5ec7a2 100644
  }
  
  #if defined(__APPLE__)
-@@ -70576,6 +70781,20 @@ static void qwen4_ref_row(const ds4_model *m, const ds4_tensor *t, uint64_t row,
+@@ -70931,6 +71137,20 @@ static void qwen4_ref_row(const ds4_model *m, const ds4_tensor *t, uint64_t row,
          }
          break;
      }
@@ -753,7 +751,7 @@ index 5a9e847c..91a86317 100644
  
  /* Side region: work encoded between ds4_gpu_side_begin() and
 diff --git a/ds4_gpu.h b/ds4_gpu.h
-index 81e41819..44888b8c 100644
+index 3451a953..0777a50a 100644
 --- a/ds4_gpu.h
 +++ b/ds4_gpu.h
 @@ -45,6 +45,12 @@ typedef struct {
@@ -769,7 +767,7 @@ index 81e41819..44888b8c 100644
  
  ds4_gpu_tensor *ds4_gpu_tensor_alloc(uint64_t bytes);
  ds4_gpu_tensor *ds4_gpu_tensor_alloc_managed(uint64_t bytes);
-@@ -3800,6 +3806,44 @@ int ds4_gpu_qwen4_dense_mm_tensor(
+@@ -3855,6 +3861,44 @@ int ds4_gpu_qwen4_dense_mm_tensor(
          ds4_gpu_tensor *out, const ds4_gpu_tensor *x,
          const void *model_map, uint64_t model_size, uint64_t weight_offset, uint32_t weight_type,
          uint32_t n_tokens, uint32_t in_dim, uint32_t out_rows);
@@ -815,7 +813,7 @@ index 81e41819..44888b8c 100644
                                     uint32_t n_tokens, uint32_t n_hc, uint32_t n_rank);
  int ds4_gpu_qwen4_hc_mix_rows_tensor(ds4_gpu_tensor *mixed, const ds4_gpu_tensor *u, const ds4_gpu_tensor *xn,
 diff --git a/ds4_qwen4_cuda.cuh b/ds4_qwen4_cuda.cuh
-index 7453c4c1..e4fd84db 100644
+index 28a0e772..28b3b7e4 100644
 --- a/ds4_qwen4_cuda.cuh
 +++ b/ds4_qwen4_cuda.cuh
 @@ -2125,10 +2125,17 @@ extern "C" uint64_t ds4_gpu_qwen4_attn_part_floats(uint32_t T, uint32_t H, uint3

@@ -326,7 +326,7 @@ tree.
 | Item | Value |
 | --- | --- |
 | Native commit | `ba55017e` `Add Bonsai 2.5 host transforms and Q2_0 graph validation` |
-| Export | `ds4-export` writes `patches/qwen35/0019-Add-Bonsai-2.5-host-transforms-and-Q2_0-graph-valida.patch` |
+| Export | `ds4-export` writes `patches/qwen35/0056-Add-Bonsai-2.5-host-transforms-and-Q2_0-graph-valida.patch` |
 | Generated tip | `.ds4/tree/.git/ds4-state` `EXPORTED_HEAD=ba55017e` (not staged) |
 | Reconstruction after export | `tools/ds4-check.sh --model qwen35`, exit 0 |
 | Outer commit | `feat(ds4): add the Bonsai host graph oracle` (committed with this section) |
@@ -400,8 +400,8 @@ metadata/fingerprint/template check only: overall Stage 0 remains blocked and
 ### Fix round 1
 
 The review found the fingerprint too permissive and the RF1 wrong-direction
-fixture passing through the inverse-list error. Both are fixed in patch 0019
-(native `013d6c7c`, exported as patch `0019` in this commit): exact block/width/sign-digest contract,
+fixture passing through the inverse-list error. Both are fixed in patch 0056
+(native `013d6c7c`, exported as patch `0056` in this commit): exact block/width/sign-digest contract,
 required forward directions, and a fixture that keeps `token_embd` in the
 inverse list while listing it forward. Each guard was disabled once to prove
 its fixture fails without it (block size, tied output, sign widths, sign
@@ -473,7 +473,7 @@ counter uses relaxed atomics. The approved-slice polish round added true
 absent-key self-tests (in addition to the null cases), recorded the exact
 fix-2 reconstructed sanitizer/live commands in the evidence manifest, and
 corrected the PTQ1_0 comment to 5.8 GiB; production code is unchanged. Patch
-0022 also carries the mandatory `Upstream:`, `Retire-when:` and
+0059 also carries the mandatory `Upstream:`, `Retire-when:` and
 `Carried-commits:` trailers.
 
 | Gate | Focused | Reconstructed |
@@ -562,7 +562,7 @@ resident execution or performance result is implemented or claimed here.
 
 Status: **partial slice complete; Task 7 not complete.**
 
-Patch 0023 `Add Bonsai 2.5 built-in MTP on CUDA` (SHA-256
+Patch 0060 `Add Bonsai 2.5 built-in MTP on CUDA` (SHA-256
 `492fcde0adbcb86b674afebbc91c1bd60cb3d7152b90bb105331b991a7929851`) adds the
 frozen native ABI, NextN loading, chained drafting, target verification,
 commit/discard accounting, RF3 state replay and the CUDA kernels. Python policy,
@@ -636,10 +636,10 @@ model-free pytest `490 passed` with `100.00%` branch coverage.
 
 ### Task 11 CUDA demo defaults
 
-Status: **adopted for the recorded CUDA gates.** Patch 0024
+Status: **adopted for the recorded CUDA gates.** Patch 0061
 `Fix short MTP continuation syncs on CUDA` and the other Bonsai CUDA patches
-are adopted. The completed Task 8 patch 0023 commits were not amended. Patch
-0026 separately fixes a pre-existing Qwen/CUDA residency-budget defect found
+are adopted. The completed Task 8 patch 0060 commits were not amended. Patch
+0063 separately fixes a pre-existing Qwen/CUDA residency-budget defect found
 by the final Qwen regression; it is not a Bonsai regression. Metal acceptance
 remains separate and is not claimed here.
 
@@ -658,7 +658,7 @@ because MTP was active, which the graph also uses for verify, and the
 `verify != OFF` test made it store a verify seed instead of catching the MTP
 cache up. The checkpoint advanced to `1800` while `cache_pos` stayed `1799`;
 the next sync reset the MTP cache to zero and the following 17-token
-continuation failed at token `1800`. Patch 0024 keys the catch-up and the
+continuation failed at token `1800`. Patch 0061 keys the catch-up and the
 verify-host logits read on the actual verify call (`qwen35_no_write_back`), not
 the kernel mode. Short ordinary forwards keep the MMA row arithmetic and now
 catch the cache up; a real verify still seeds the commit path. The native
@@ -667,7 +667,7 @@ the next sync and draft to keep working. It fails before the fix
 (`the MTP cache did not survive a short continuation sync`) and passes after
 it.
 
-Patch 0025 `fix(ds4): rebuild built-in MTP after checkpoint reactivation`
+Patch 0062 `fix(ds4): rebuild built-in MTP after checkpoint reactivation`
 removes the remaining state-integrity refusal: after `OFF`, the next explicit
 `ON` at a synchronized checkpoint allocates a fresh MTP cache and replays the
 committed transcript through the ordinary sync path. This includes ordinary
@@ -797,7 +797,7 @@ patch-ledger trailers.
   CUDA-wide: `metal-demo-default` `1/0.6`, `cuda-datacenter-blackwell` `3/0.1`
   and `cuda-consumer-rtx4090` `3/0.0`. The `sm_86` capability assertion stays
   CUDA-only, so the CUDA gate is not weakened.
-* Patch 0025 regains the mandatory `Upstream:`, `Retire-when:` and
+* Patch 0062 regains the mandatory `Upstream:`, `Retire-when:` and
   `Carried-commits:` trailers.
 
 | Item | Value |
@@ -806,7 +806,7 @@ patch-ledger trailers.
 | Amend diff | `git diff 922699da e8d0b1cb --stat` empty: no source or tree byte changed |
 | Outer commits | `9d64d8a1dc9fc910270e6487a1332f1e1a5f9868` (patch ledger), `0314b489e23e37579a0368523c0dcc651abc1076` (capability and profile fixes) |
 
-The amend only reworded the native commit message and regenerated patch 0025,
+The amend only reworded the native commit message and regenerated patch 0062,
 whose `From` hash and body changed while every hunk and all 24 other patch files
 stayed byte-identical.
 
@@ -830,7 +830,7 @@ reconstruction evidence.
 
 ### PR 49 CPU build regression fix
 
-Status: **fixed and independently rebuilt.** Patch 0025 placed
+Status: **fixed and independently rebuilt.** Patch 0062 placed
 `ds4_builtin_mtp_rebuild_at_checkpoint` outside `DS4_HAS_QWEN4_GPU` even though
 its graph type and allocation helpers exist only inside that guard. The CPU
 build failed with `unknown type name 'ds4_qwen4_gpu_graph'`. Native commit
@@ -849,8 +849,8 @@ portable results, not new live model evidence.
 
 ### Task 11 final CUDA adoption
 
-Status: **adopted for the scoped CUDA gates.** Bonsai patches 0019-0025 pass
-the recorded native, live MTP and Qwen behavioral regressions. Patch 0026
+Status: **adopted for the scoped CUDA gates.** Bonsai patches 0056-0062 pass
+the recorded native, live MTP and Qwen behavioral regressions. Patch 0063
 fixes the separate pre-existing Qwen/CUDA residency defect exposed by that
 regression. No Metal or Qwen DFlash adoption is implied.
 
@@ -862,7 +862,7 @@ regression. No Metal or Qwen DFlash adoption is implied.
 | Hardware | NVIDIA GeForce RTX 3090, compute capability 8.6 (`sm_86`) |
 | Runtime profile | `ctx=100000`, no drafter, DFlash off, serial `PlainStep` |
 
-Patch 0026 replaces the constant-only residency margin with
+Patch 0063 replaces the constant-only residency margin with
 `max(existing reserve, graph plan + 2 GiB)`. The final Qwen graph plan is
 `7.19 GiB`, so the effective reserve is `9.19 GiB`. A 15.66 GiB model copy no
 longer fits on the 24 GiB card at this context, so every serial session stayed
@@ -909,7 +909,7 @@ verified here. The 2 GiB margin is not a universal measured-peak guarantee.
 Final portable gates also passed: complete CPU and CUDA `sm_86`
 reconstruction/builds, shell suite `50 passed`, model-free suite `492 passed`
 with `100.00%` coverage, and the complete static gate. Kimi reviews of the CPU
-guard and patch 0026 both returned `Ready: yes`.
+guard and patch 0063 both returned `Ready: yes`.
 
 ### Remaining
 
