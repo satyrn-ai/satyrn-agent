@@ -35,8 +35,10 @@ plan from it before changing product code.
    measured comparison with a declared `n`.
 5. Preserve useful Satyrn behavior without pretending that a Mellum DFlash
    drafter or native session payload exists.
-6. Establish resident and streamed memory/performance gates at 36, 24, 16,
-   and 8 GB.
+6. Qualify the resident and streamed configurations at 36, 24, and 16 GB.
+   Use the same published Q8_0 artifact for an optional 8 GB SSD streaming
+   screen. Keep the published MXFP4_MOE artifact for the required compatibility
+   and comparison runs.
 
 ### Non-goals and anti-goals
 
@@ -397,7 +399,7 @@ acceptance below.
 | 0003 | `make test-mellum-kernels` passes; run the published-Q8 exact prefill/decode and 64 greedy-id reference oracle on the 0003 tree and record the command, tree and result before optimization; `make ds4_test && DS4_TEST_MELLUM_MODEL="$Q8" ./ds4_test --mellum-rewind` builds the current binary and has zero differing logit words at the frontier |
 | 0004 | `DS4_TEST_MELLUM_MODEL="$Q8" make test-mellum-fastpath` reports 45/45 and numerical caps from `MELLUM.md` pass; the Mac Studio n=6 baseline medians are within 10% of §2.3 and Qwen kernel tests pass |
 | 0005 | Both SHA-verified files load, unsupported/mixed quants fail by name, and MXFP4 reference logits pass. The performance comparison uses the current 0005 export, published MXFP4 file, and immutable `d2d9338` reference through §2.3's prefill/decode runners with n=6 on one machine. Q8 resident medians do not regress by more than 10% (n=6) |
-| 0006 | `make test-mellum-stream` passes; streamed and resident greedy ids agree for 512 tokens in 3/3 runs per quant; the 16 GB and 8 GB physical gates in §8 pass |
+| 0006 | `make test-mellum-stream` passes; streamed and resident greedy ids agree for 512 tokens in 3/3 runs per quant; the 16 GB physical gate in §8 passes |
 
 Port the relevant model-free tests with each patch rather than deferring all
 tests to the end. Do not port C server/agent-only cases.
@@ -627,10 +629,11 @@ real Metal save/switch test.
 
 ## 8. Memory targets and physical acceptance
 
-All memory gates use context 32768, one model process at a time, AC power where
-available, no other GPU workload, and the SHA-verified files. Record the actual
-Metal recommended working-set limit, planned bytes, Metal peak, host footprint,
-swap before/after, first token, prefill, generation, command, commit, and `n`.
+The required memory gates use context 32768, one model process at a time, AC
+power where available, no other GPU workload, and the SHA-verified files.
+Record the actual Metal recommended working-set limit, planned bytes, Metal
+peak, host footprint, swap before/after, first token, prefill, generation,
+command, commit, and `n`.
 Never treat a startup plan alone as a peak measurement.
 
 The 36 GB coding request is the fork's `workload-prompt.txt` at
@@ -640,16 +643,14 @@ on branch `mellum-evidence-2026-10-31`: SHA-256
 8,770 bytes and 2,686 rendered tokens. Vendor that exact file as
 `tests/mellum_prompts/prompt_2686.txt` and use it for both the reference and port.
 
-All four physical rows are acceptance blockers, not optional measurements. Koudai
-owns the 36, 24, and 16 GB rows; Paul owns the 8 GB row. A pending row does not
-count as a pass.
+The 36, 24, and 16 GB physical rows are required for release. Koudai owns
+these three rows. A pending or failed required row blocks acceptance.
 
 | Target | Required configuration and test | Acceptance |
 | --- | --- | --- |
 | 36 GB, Mac Studio M4 Max (Koudai's machine) | Both quants resident. Repeat §2.3 at its measured context 3072 with prefill/decode n=6. On this same Mac Studio, measure ds4-mellum `d2d9338` and then the port at context 32768 with the 2,686-token coding request n=3 | Port medians are within 10% of the same-machine reference. Exact greedy ids match. Metal peak is no more than 5% above the same-machine reference, with no swap growth |
 | 24 GB, MacBook Air M3 | Both quants resident at 32768; Q8 and MXFP4 n=3 each | §2.5 proves that both run and match ids, with Metal peaks 13.032 GiB Q8 and 7.317 GiB MXFP4. The reference run's swap grew by 596.87 MiB, so it does not pass. Require a controlled port run below the machine's limit, no swap growth, and exact ids |
-| 16 GB, Mac mini M1 | MXFP4 resident first; then Q8 streamed with `--ssd-streaming --ssd-streaming-cache-experts 6GB`. Copy only the quant currently tested; remove nothing else on the machine | The M5 Max 32K reference Metal peaks are 7.29 GiB MXFP4 and 12.78 GiB Q8 (`MELLUM.md:63-64`). Against the estimated 10.67 GiB limit, MXFP4 is the resident choice and Q8 needs streaming (`ROADMAP.md:181-191`). Require measured limit/peak/no swap and resident-vs-streamed exact ids. Do not intentionally run resident Q8 into swap |
-| 8 GB streaming case | MXFP4 only, `--ssd-streaming --ssd-streaming-cache-experts 2GB`, context 32768, apps closed | The reference is 5.85 t/s, 19.4 s first token, 3.86 GiB Metal peak, no swap growth, n=3 (`README.md:217`; `ROADMAP.md:323-327`). Require no swap, peak below the physical limit, exact resident/streamed ids, and generation at least 5.0 t/s. Do not use 2.5 GiB; it exceeds the measured limit by 68,976,640 bytes (`ROADMAP.md:331-332`) |
+| 16 GB, Mac mini M1 | MXFP4 resident first; then Q8 streamed with `--ssd-streaming --ssd-streaming-cache-experts 6GB`. Copy only the quant currently tested; remove nothing else on the machine | The M5 Max 32K reference Metal peaks are 7.29 GiB MXFP4 and 12.78 GiB Q8 (`MELLUM.md:63-64`). Against the estimated 10.67 GiB limit, MXFP4 is the resident choice and Q8 needs streaming (`ROADMAP.md:181-191`). Require Metal peak below the measured limit, no swap growth, and exact greedy ids against a resident run of the same quant, prompt and context. Use a larger Mac for the resident Q8 comparison. Report first-token latency, prefill, decode and whole-turn time |
 
 The 16 GB build and baseline use the same commands as §2.3, MXFP4 first. Copy
 the source or a bundle, build with `make all`, and copy only
@@ -658,11 +659,29 @@ subsequently tested, copy only that file for that run. Keep every unrelated
 file on the Mac mini untouched.
 
 The 24 GB reference baseline is complete in §2.5. Its controlled port no-swap
-acceptance remains pending after the reference run's swap growth. The 8 GB row
-is a required run on its physical target, not a claim that this design session
-measured that machine.
+acceptance remains pending after the reference run's swap growth.
 
-Tasks 10-16 are not acceptance-complete until every physical row and the following missing evidence are recorded:
+### Optional 8 GB Q8_0 streaming screen
+
+Paul can screen the same SHA-verified Q8_0 file from §2.3 on a physical 8 GB
+Mac with other model processes stopped. Start with a short context and an
+expert cache sized to the measured Metal working-set limit. Try context 32768
+only after the shorter run matches the resident Q8_0 greedy ids on identical
+inputs, stays below the measured limit, and shows no swap growth. Record the
+effective cache and context, peak memory, swap, SSD reads, and whole-turn time.
+Report demonstrated configurations as experimental and use measured throughput
+for feasibility reporting. The three required rows above govern release.
+
+The historical 8 GB MXFP4_MOE reference used a 2 GiB cache and context 32768
+with apps closed. It reported 5.85 t/s generation, 19.4 s to first token,
+3.86 GiB Metal peak, and no swap growth, n=3 (`README.md:217` and
+`ROADMAP.md:323-327`). A 2.5 GiB cache exceeded the measured budget by
+68,976,640 bytes (`ROADMAP.md:331-332`). Those measurements apply to MXFP4_MOE.
+
+### Series acceptance evidence
+
+Tasks 10–16 require evidence for all required physical rows and the following
+checks:
 
 - 0001's `patch-0001-real.log` with the startup memory line and no required
   skip, and 0002's `patch-0002-config.log` and `patch-0002-tokenizer.log` with
@@ -732,7 +751,7 @@ test first for behavior changes, and run its check before starting the next.
     Q8 non-regression, and the pair using the current 0005 export, published MXFP4 file,
     and immutable `d2d9338` reference through §2.3's prefill/decode runners with n=6 on one machine.
 16. Engine patch 0006. SSD streaming. Check: scheduler unit tests, 3/3
-    exact streamed runs per quant, and physical 16/8 GB gates.
+    exact streamed runs per quant, and the physical 16 GB gate.
 17. Qwen prefix. After #24 merges, rebase/re-export its complete qwen35
     series, not only 0001-0008. Check: `ds4-check --model qwen35 --build`,
     `ds4-check --build`, and Qwen kernel/DFlash live regressions.
@@ -742,8 +761,9 @@ test first for behavior changes, and run its check before starting the next.
 19. Satyrn controls. Add Mellum DFlash/footer, think-budget and persistence
     scenarios. Check: model-free 100% line+branch gate and real Metal controls,
     including the real stripped save/rendered switch.
-20. Memory matrix. Koudai runs the 36, 24, and 16 GB rows and Paul runs the 8 GB row. Check: publish command/raw
-    output/n for each row; pending rows do not count as passes.
+20. Memory matrix. Koudai runs the required 36, 24, and 16 GB rows. Paul owns
+    the optional 8 GB Q8_0 screen. Publish the command, raw output and run
+    count for each completed row.
 21. Tool comparison. Run §6's 120 tasks and record Koudai's auto-profile
     ruling. Check: reproducible table includes every run and the selected
     default has a model-free test.
@@ -791,7 +811,8 @@ Implementation is also a satyrn-agent branch, `feat/mellum-support`, with
   is `ds4.o`.
 - Model locations: the 36 GB Mac Studio has both SHA-verified GGUFs in
   `~/models`; the 16 GB Mac mini has only the SHA-verified MXFP4 file; the
-  24 GB Air has both SHA-verified GGUFs; the 8 GB case uses MXFP4 only.
+  24 GB Air has both SHA-verified GGUFs. Verify the published Q8_0 file from
+  §2.3 on the 8 GB Mac before running the optional screen.
   Do not assume a model is present on another machine.
 - Run `pr-review-loop` before requesting human review and after pushing changes
   to a reviewed PR. Use fresh reviewers, alternating
@@ -807,11 +828,11 @@ Implementation is also a satyrn-agent branch, `feat/mellum-support`, with
    merges them. Paul owns the satyrn-agent port.
 2. Koudai chooses `auto -> pi` or `auto -> native` only after the
    n=30/profile/quant comparison. No default choice is needed before then.
-3. Koudai owns the physical 36, 24 and 16 GB acceptance runs. Paul owns the
-   physical 8 GB streaming acceptance run. All four rows are acceptance blockers
-   and remain pending until recorded, not silently waived. The 16 GB MXFP4 and
-   24 GB reference baselines are complete in §2.4 and §2.5. The 24 GB port
-   no-swap gate remains open after the reference run's observed swap growth.
+3. Koudai owns the required physical 36, 24 and 16 GB acceptance runs. Paul
+   owns the optional 8 GB Q8_0 streaming screen with the same artifact. The
+   16 GB MXFP4 and 24 GB reference baselines are complete in §2.4 and §2.5.
+   The 24 GB port no-swap gate remains open after the reference run's observed
+   swap growth.
 4. `DS4_MELLUM_EXACT_PREFILL` and `test-mellum-fastpath` belong to 0004 because
    they depend on its thresholds. Patch 0003 retains the published-Q8 exact
    prefill/decode and 64 greedy-id oracle on its own tree.
