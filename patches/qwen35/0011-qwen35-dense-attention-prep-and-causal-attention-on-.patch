@@ -39,19 +39,19 @@ Carried-commits: none (authored here)
  create mode 100644 tests/test_qwen35_cuda_attention.c
 
 diff --git a/.gitignore b/.gitignore
-index 2f7d7bad..f47da096 100644
+index d026799e..1e610743 100644
 --- a/.gitignore
 +++ b/.gitignore
-@@ -119,3 +119,4 @@ __pycache__/
- /tests/test_q8_prefill_variants
+@@ -134,3 +134,4 @@ __pycache__/
+ /tests/mellum_trace
  /tests/test_qwen35_cuda_quant
  /tests/test_qwen35_cuda_recurrent
 +/tests/test_qwen35_cuda_attention
 diff --git a/Makefile b/Makefile
-index 563b9b73..306ec205 100644
+index aae140bd..88516f0a 100644
 --- a/Makefile
 +++ b/Makefile
-@@ -770,6 +770,16 @@ tests/test_qwen35_cuda_recurrent: tests/test_qwen35_cuda_recurrent.o tests/qwen3
+@@ -783,6 +783,16 @@ tests/test_qwen35_cuda_recurrent: tests/test_qwen35_cuda_recurrent.o tests/qwen3
  .PHONY: test-qwen35-cuda-recurrent
  test-qwen35-cuda-recurrent: tests/test_qwen35_cuda_recurrent
  	./tests/test_qwen35_cuda_recurrent

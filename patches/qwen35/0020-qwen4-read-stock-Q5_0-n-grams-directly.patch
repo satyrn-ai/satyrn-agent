@@ -16,10 +16,10 @@ Carried-commits: none (authored here)
  2 files changed, 260 insertions(+), 34 deletions(-)
 
 diff --git a/ds4.c b/ds4.c
-index 662c7235..abf13d84 100644
+index d3913784..07e9e683 100644
 --- a/ds4.c
 +++ b/ds4.c
-@@ -2428,6 +2428,7 @@ enum {
+@@ -2494,6 +2494,7 @@ enum {
      DS4_TENSOR_F16      = 1,
      DS4_TENSOR_Q4_0     = 2,
      DS4_TENSOR_Q4_1     = 3,
@@ -27,7 +27,7 @@ index 662c7235..abf13d84 100644
      DS4_TENSOR_Q8_0     = 8,
      DS4_TENSOR_Q2_K     = 10,
      DS4_TENSOR_Q4_K     = 12,
-@@ -2731,12 +2732,25 @@ static void model_prefetch_cpu_mapping(const ds4_model *m) {
+@@ -2797,12 +2798,25 @@ static void model_prefetch_cpu_mapping(const ds4_model *m) {
       * mapping into the page cache before token generation reaches it.
       */
  #if defined(POSIX_MADV_WILLNEED)
@@ -59,7 +59,7 @@ index 662c7235..abf13d84 100644
      }
  #else
      (void)m;
-@@ -2887,9 +2901,11 @@ static void model_unmap_qwen_ngrams(ds4_model *m, const char *path) {
+@@ -2953,9 +2967,11 @@ static void model_unmap_qwen_ngrams(ds4_model *m, const char *path) {
      for (uint64_t i = 0; i < m->n_tensors; i++) {
          const ds4_tensor *t = &m->tensors[i];
          if (ds4_streq(t->name, "per_layer_token_embd.weight")) {
@@ -74,7 +74,7 @@ index 662c7235..abf13d84 100644
              table = t;
          } else {
              if (!t->bytes) ds4_die("unsupported Qwen resident tensor type");
-@@ -2901,8 +2917,9 @@ static void model_unmap_qwen_ngrams(ds4_model *m, const char *path) {
+@@ -2967,8 +2983,9 @@ static void model_unmap_qwen_ngrams(ds4_model *m, const char *path) {
       * rejects them when binding its required n-gram tensor. */
      if (!table) return;
      const long page = sysconf(_SC_PAGESIZE);
@@ -86,7 +86,7 @@ index 662c7235..abf13d84 100644
      int fd = open(path, O_RDONLY | O_CLOEXEC);
      struct stat main_st, table_st;
      if (fd < 0) ds4_die_errno("cannot open n-gram table", path);
-@@ -2921,9 +2938,14 @@ static void model_unmap_qwen_ngrams(ds4_model *m, const char *path) {
+@@ -2987,9 +3004,14 @@ static void model_unmap_qwen_ngrams(ds4_model *m, const char *path) {
      (void)posix_fadvise(fd, (off_t)table->abs_offset, (off_t)table->bytes, POSIX_FADV_NOREUSE);
  #endif
  #endif
@@ -104,7 +104,7 @@ index 662c7235..abf13d84 100644
      m->ngram_fd = fd;
      m->ngram_tensor = table;
  }
-@@ -3778,18 +3800,30 @@ static void model_warm_weights(const ds4_model *m) {
+@@ -3844,18 +3866,30 @@ static void model_warm_weights(const ds4_model *m) {
      const uint8_t *p = m->map;
      volatile uint64_t checksum = 0;
      const double t0 = now_sec();
@@ -141,7 +141,7 @@ index 662c7235..abf13d84 100644
  
      const double t1 = now_sec();
      fprintf(stderr, "ds4: warmed tensor pages in %.3fs (checksum=%llu)\n",
-@@ -5832,8 +5866,8 @@ static void weights_validate_qwen4_layout(
+@@ -5909,8 +5943,8 @@ static void weights_validate_qwen4_layout(
          ds4_die("Qwen GGUF lacks its n-grams; repack with gguf-tools/qwen4_native_ngrams.py");
      if (w->ple_embd) {
          const uint32_t t = w->ple_embd->type;
@@ -152,7 +152,7 @@ index 662c7235..abf13d84 100644
              exit(1);
          }
          if (w->ple_embd->ndim != 2 || w->ple_embd->dim[0] != DS4_N_PLE_HEAD_DIM ||
-@@ -59189,12 +59223,15 @@ static void qwen4_ple_step(int token, int *prev, uint32_t *rows);
+@@ -59529,12 +59563,15 @@ static void qwen4_ple_step(int token, int *prev, uint32_t *rows);
  static bool qwen4_ngram_row(const ds4_model *m, uint32_t row, float *out) {
      const ds4_tensor *t = m->ngram_tensor;
      if (!t || m->ngram_fd < 0 || !out || row >= t->dim[1] ||
@@ -171,7 +171,7 @@ index 662c7235..abf13d84 100644
      const uint64_t offset = t->abs_offset + (uint64_t)row * bytes;
      uint32_t done = 0;
      while (done < bytes) {
-@@ -59206,6 +59243,30 @@ static bool qwen4_ngram_row(const ds4_model *m, uint32_t row, float *out) {
+@@ -59546,6 +59583,30 @@ static bool qwen4_ngram_row(const ds4_model *m, uint32_t row, float *out) {
          }
          done += (uint32_t)n;
      }
@@ -202,7 +202,7 @@ index 662c7235..abf13d84 100644
      for (size_t i = 0; i < t->dim[0]; i++) {
          uint32_t bits = ((uint32_t)raw[2*i] | ((uint32_t)raw[2*i+1] << 8)) << 16;
          if ((bits & 0x7f800000u) == 0x7f800000u) {
-@@ -59623,8 +59684,9 @@ static bool qwen4_graph_weights_supported(const ds4_weights *w) {
+@@ -60003,8 +60064,9 @@ static bool qwen4_graph_weights_supported(const ds4_weights *w) {
          fprintf(stderr, "ds4: Qwen3.8 GPU graph needs Q8_0/Q4_0/F16/BF16/F32 dense weights\n");
          return false;
      }
@@ -214,7 +214,7 @@ index 662c7235..abf13d84 100644
          return false;
      }
      if (DS4_N_NEXTN_PREDICT != 0) {
-@@ -74116,7 +74178,8 @@ static int ds4_engine_open_internal(ds4_engine **out,
+@@ -74622,7 +74684,8 @@ static int ds4_engine_open_internal(ds4_engine **out,
                   load_output,
                   load_output_optional);
      if (e->model.ngram_tensor) {
@@ -224,7 +224,7 @@ index 662c7235..abf13d84 100644
                  (double)e->model.ngram_tensor->bytes / (1024.0 * 1024.0 * 1024.0));
      }
      if (e->vision_ready && DS4_MODEL_FAMILY == DS4_MODEL_FAMILY_DEEPSEEK41) {
-@@ -75417,7 +75480,12 @@ int ds4_engine_embd_dim(ds4_engine *e) {
+@@ -75994,7 +76057,12 @@ int ds4_engine_embd_dim(ds4_engine *e) {
  }
  
  uint64_t ds4_engine_model_bytes(ds4_engine *e) {

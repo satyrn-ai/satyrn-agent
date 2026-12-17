@@ -1,0 +1,295 @@
+From Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Roch=C3=A9=20Compaan?= <roche@upfrontsoftware.co.za>
+Date: Mon, 14 Dec 2026 23:31:01 +0200
+Subject: [PATCH 81] fix(bonsai): let --quality withdraw the approximate
+ Bonsai products
+
+The narrow and wide PTQ1_0 products, the fused transform stage and the
+Bonsai Q4_0 route all quantize their activation to Q8_1, and every one of
+them decided on DS4_CUDA_MMQ alone.  --quality promises exact kernels where
+a faster approximate path exists, so a user asking for it still received
+the approximate product: measured here, 0.37 of a 130-scaled output away
+from the FP32 one on two rows.
+
+The decision now lives in bonsai25_mmq_enabled, which the PTQ narrow and
+wide dispatches, the fused support query and the Q4_0 support query all
+share, and it withdraws the fast paths under quality mode as well.  With
+them withdrawn the graph falls back to the standalone transform and the
+scalar FP32 product, which is what DS4_CUDA_MMQ=0 already selected.
+
+tests/test_bonsai25_cuda.c enables quality before dispatch, compares the
+product against the FP32 oracle and the scalar path bit for bit over a
+narrow and a wide row count, checks both support queries, and restores the
+prior setting.
+---
+ ds4.c                      |  20 +++----
+ ds4_bonsai25_cuda.cuh      |  39 ++++++++-----
+ ds4_gpu.h                  |   9 +--
+ tests/test_bonsai25_cuda.c | 111 +++++++++++++++++++++++++++++++++++++
+ 4 files changed, 150 insertions(+), 29 deletions(-)
+
+diff --git a/ds4.c b/ds4.c
+index 63c969b5..f825b021 100644
+--- a/ds4.c
++++ b/ds4.c
+@@ -61963,11 +61963,11 @@ static bool qwen4_graph_gemv(const ds4_qwen4_gpu_graph *g, ds4_gpu_tensor *out,
+          * the product run as two launches with no transformed row in between.
+          * It is selected only where every one of those stages accepts the
+          * shape, so the inverse direction (which only the standalone transform
+-         * expresses), an unsupported width or row count, and MMQ switched off
+-         * keep the standalone transform plus the old product, and the
+-         * transformed row the fused path skips is read by nobody else.  Metal
+-         * links neither the CUDA Bonsai entries nor the MMQ module the stage
+-         * lives in, so it never builds this path. */
++         * expresses), an unsupported width or row count, MMQ switched off and
++         * quality mode keep the standalone transform plus the old product, and
++         * the transformed row the fused path skips is read by nobody else.
++         * Metal links neither the CUDA Bonsai entries nor the MMQ module the
++         * stage lives in, so it never builds this path. */
+         const uint64_t in_dim64 = w->dim[0];
+         const int64_t sign_off = bonsai25_sign_offset_of(in_dim64);
+         if (w->type == DS4_TENSOR_PTQ1_0 && w->ndim >= 2 && in_dim64 <= UINT32_MAX &&
+@@ -61996,11 +61996,11 @@ static bool qwen4_graph_gemv(const ds4_qwen4_gpu_graph *g, ds4_gpu_tensor *out,
+     /* A Bonsai Q4_0 row carries no folded transform, so the projections that
+      * read it can go straight to the ordinary Q4_0/Q8_1 MMVQ product for the
+      * narrow rows it serves.  The support query keeps every other shape, every
+-     * other weight type, every non-Bonsai graph and DS4_CUDA_MMQ=0 on the
+-     * generic path below; once the MMVQ entry starts, a failed launch is
+-     * reported instead of running the old product over the same output.  The
+-     * Q4_0/Q8_1 product is MMQ module code, which the Darwin link does not
+-     * carry either. */
++     * other weight type, every non-Bonsai graph, DS4_CUDA_MMQ=0 and quality
++     * mode on the generic path below; once the MMVQ entry starts, a failed
++     * launch is reported instead of running the old product over the same
++     * output.  The Q4_0/Q8_1 product is MMQ module code, which the Darwin link
++     * does not carry either. */
+     if (g->bonsai_signs && !w->bonsai_transform && w->type == DS4_TENSOR_Q4_0 &&
+         w->ndim >= 2 && w->dim[0] <= UINT32_MAX && w->dim[1] <= UINT32_MAX &&
+         ds4_gpu_bonsai25_q4_0_mm_supported(n_tok, (uint32_t)w->dim[0])) {
+diff --git a/ds4_bonsai25_cuda.cuh b/ds4_bonsai25_cuda.cuh
+index b7994376..e2956d01 100644
+--- a/ds4_bonsai25_cuda.cuh
++++ b/ds4_bonsai25_cuda.cuh
+@@ -464,6 +464,20 @@ extern "C" int ds4_gpu_bonsai25_entry_calls(uint64_t *out4) {
+     for (int i = 0; i < 4; i++) out4[i] = g_entry_calls[i];
+     return 0;
+ }
++/* The Bonsai 2.5 MMQ/MMVQ decision, in one place because the narrow PTQ1_0
++ * product, the wide one, the fused transform stage and the Q4_0 route all make
++ * it.  Every one of those paths quantizes its activation to Q8_1, which is the
++ * arithmetic --quality exists to withdraw (ds4_help.c: "Prefer exact kernels
++ * where faster approximate paths exist"); the stored Q8_1 codes times the block
++ * scale are not the FP32 product.  Either switch therefore disables them and
++ * leaves the exact FP32 product in place, exactly as DS4_CUDA_MMQ=0 has always
++ * done. */
++static bool bonsai25_mmq_enabled(void) {
++    const char *mmq = getenv("DS4_CUDA_MMQ");
++    if (g_quality_mode) return false;
++    return !mmq || mmq[0] != '0';
++}
++
+ extern "C" int ds4_gpu_bonsai25_ptq1_0_mm_tensor(ds4_gpu_tensor *out, const ds4_gpu_tensor *x,
+         const void *map, uint64_t size, uint64_t off, uint32_t T, uint32_t K, uint32_t M) {
+     ds4_bonsai25_entry_call(0);
+@@ -490,8 +504,7 @@ extern "C" int ds4_gpu_bonsai25_ptq1_0_mm_tensor(ds4_gpu_tensor *out, const ds4_
+     const char *w = cuda_resolve_weight_ptr(map, off, weight_bytes, 0, "Bonsai PTQ1_0 weights");
+     if (!w) return 0;
+     if (T <= MATVEC_TOKENS) {
+-        const char *mmq = getenv("DS4_CUDA_MMQ");
+-        if (!mmq || mmq[0] != '0') {
++        if (bonsai25_mmq_enabled()) {
+             return ds4_mmq_ptq1_0_dense_vec(w, (const float *)x->ptr, (float *)out->ptr,
+                                             (int)M, (int)T, (int)K, cuda_decode_stream()) == 0 ? 1 : 0;
+         }
+@@ -508,8 +521,7 @@ extern "C" int ds4_gpu_bonsai25_ptq1_0_mm_tensor(ds4_gpu_tensor *out, const ds4_
+         }
+         return bonsai_launched();
+     }
+-    const char *mmq = getenv("DS4_CUDA_MMQ");
+-    if ((!mmq || mmq[0] != '0') && K % 256u == 0) {
++    if (bonsai25_mmq_enabled() && K % 256u == 0) {
+         return ds4_mmq_ptq1_0_dense(w, (const float *)x->ptr, (float *)out->ptr,
+                                     (int)M, (int)T, (int)K, cuda_decode_stream()) == 0 ? 1 : 0;
+     }
+@@ -520,16 +532,13 @@ extern "C" int ds4_gpu_bonsai25_ptq1_0_mm_tensor(ds4_gpu_tensor *out, const ds4_
+ 
+ /* The fused forward stage: one launch for the transform and the planar Q8
+  * production, then the PTQ1_0 product over those codes.  Enabling it is the
+- * same DS4_CUDA_MMQ decision the unfused projection makes, and it serves
+- * exactly the shapes ds4_mmq_ptq1_0_fwht_supported accepts.  Every other shape
+- * - a partial transform block, more than eight rows, a row the planar product
+- * cannot tile, MMQ switched off - is refused before the weight resolver runs,
+- * so the graph keeps its standalone transform plus product for those and for
+- * the inverse direction, which the fused interface cannot express. */
+-static bool bonsai25_mmq_enabled(void) {
+-    const char *mmq = getenv("DS4_CUDA_MMQ");
+-    return !mmq || mmq[0] != '0';
+-}
++ * same MMQ/MMVQ decision the unfused projection makes (bonsai25_mmq_enabled),
++ * and it serves exactly the shapes ds4_mmq_ptq1_0_fwht_supported accepts.  Every
++ * other shape - a partial transform block, more than eight rows, a row the
++ * planar product cannot tile, MMQ switched off, quality mode on - is refused
++ * before the weight resolver runs, so the graph keeps its standalone transform
++ * plus product for those and for the inverse direction, which the fused
++ * interface cannot express. */
+ 
+ /* An ordinary Bonsai Q4_0 projection carries no folded transform: the weight
+  * row is 32 values of an fp16 block scale and 16 nibble bytes, and the
+@@ -537,7 +546,7 @@ static bool bonsai25_mmq_enabled(void) {
+  * the scratch and the product, so this entry only proves the shape and the
+  * model-map range and then dispatches once.  The support query launches
+  * nothing; it reports the 1..8 rows and the 256-value width alignment the
+- * Q4_0/Q8_1 vector path accepts, and the existing MMQ switch. */
++ * Q4_0/Q8_1 vector path accepts, and the MMQ/quality policy above. */
+ extern "C" int ds4_gpu_bonsai25_q4_0_mm_supported(uint32_t n_tokens, uint32_t in_dim) {
+     using namespace bonsai25_cuda;
+     if (!n_tokens || n_tokens > (uint32_t)MATVEC_TOKENS) return 0;
+diff --git a/ds4_gpu.h b/ds4_gpu.h
+index 501879bd..704e0835 100644
+--- a/ds4_gpu.h
++++ b/ds4_gpu.h
+@@ -3978,10 +3978,11 @@ int ds4_gpu_bonsai25_ptq1_0_mm_tensor(
+  * module, so the stored values are Q8_1 codes times the Q4_0 block scales.
+  * The support query reports whether the shape can take that entry - 1 through
+  * 8 rows, an in_dim that is nonzero, at most INT_MAX and a whole number of
+- * 256-value groups, and DS4_CUDA_MMQ not disabled - and launches nothing; the
+- * tensor entry returns 1 on successfully queued work and 0 on refusal or
+- * failure, having validated every dimension, view and model-map range before
+- * the launch. */
++ * 256-value groups, DS4_CUDA_MMQ not disabled and --quality off (the Q8_1
++ * activation it quantizes to is the approximation quality withdraws) - and
++ * launches nothing; the tensor entry returns 1 on successfully queued work and
++ * 0 on refusal or failure, having validated every dimension, view and model-map
++ * range before the launch. */
+ int ds4_gpu_bonsai25_q4_0_mm_supported(uint32_t n_tokens, uint32_t in_dim);
+ int ds4_gpu_bonsai25_q4_0_mm_tensor(
+         ds4_gpu_tensor *out, const ds4_gpu_tensor *x,
+diff --git a/tests/test_bonsai25_cuda.c b/tests/test_bonsai25_cuda.c
+index 6991c3a1..51f7a557 100644
+--- a/tests/test_bonsai25_cuda.c
++++ b/tests/test_bonsai25_cuda.c
+@@ -3517,6 +3517,116 @@ static void q4_0_mmq_opt_out(void) {
+     printf("bonsai cuda: Q4_0 MMVQ, opt-out and generic FP32 fallbacks pass\n");
+ }
+ 
++/* --quality must withdraw the approximate Bonsai products.  The narrow PTQ1_0
++ * product, the wide one, the fused transform stage and the Q4_0 route all read
++ * a Q8_1 activation quantization when they are enabled, so quality mode has to
++ * leave the exact FP32 product in place - the disposition DS4_CUDA_MMQ=0 has
++ * always had - and the entries the graph consults have to report unavailable.
++ * A narrow and a wide row count are covered because they fail to different
++ * entry points (the MMVQ vector path and the MMQ matrix path). */
++static void ptq1_0_quality_products(void) {
++    const char *saved = getenv("DS4_CUDA_MMQ");
++    char saved_value[16] = {0};
++    if (saved) snprintf(saved_value, sizeof(saved_value), "%s", saved);
++    unsetenv("DS4_CUDA_MMQ");
++    ds4_gpu_set_quality(false);
++
++    const uint32_t cols = 1024, rows = 6;
++    const uint32_t tokens_per_case[] = {2, 16};
++    const uint64_t row_bytes = (uint64_t)(cols / PTQ1_0_BLOCK) * PTQ1_0_BLOCK_BYTES;
++    const uint64_t weight_bytes = row_bytes * rows;
++    unsigned char *packed = q35_alloc(weight_bytes);
++    float *w = q35_alloc((uint64_t)rows * cols * sizeof(float));
++    fill_random(w, (uint64_t)rows * cols);
++    ptq1_0_encode(packed, w, rows, cols);
++
++    q35_arena arena;
++    q35_arena_init(&arena, weight_bytes);
++    const uint64_t off = q35_arena_add(&arena, packed, weight_bytes);
++    q35_arena_bind(&arena);
++
++    /* The graph's withdrawal points: the fused transform stage and the Q4_0
++     * MMVQ route both consult these queries, and the PTQ1_0 entry consults
++     * neither, so it is checked by what it produces. */
++    ds4_gpu_set_quality(true);
++    q35_require(!ds4_gpu_bonsai25_ptq1_0_fwht_mm_supported(2, BONSAI_BLOCK, BONSAI_BLOCK),
++                "quality mode withdraws the fused Bonsai transform support query");
++    q35_require(!ds4_gpu_bonsai25_q4_0_mm_supported(2, 512),
++                "quality mode withdraws the Bonsai Q4_0 MMVQ support query");
++    ds4_gpu_set_quality(false);
++
++    for (size_t c = 0; c < sizeof(tokens_per_case) / sizeof(tokens_per_case[0]); c++) {
++        const uint32_t tokens = tokens_per_case[c];
++        const uint64_t in_floats = (uint64_t)tokens * cols;
++        const uint64_t out_bytes = (uint64_t)tokens * rows * sizeof(float);
++        float *x = q35_alloc(in_floats * sizeof(float));
++        /* Arbitrary activations: the Q8_1 quantization the fast paths apply is
++         * lossy on these, which is what quality mode is asked to avoid. */
++        fill_random(x, in_floats);
++        ds4_gpu_tensor *gx = q35_upload(x, in_floats);
++        ds4_gpu_tensor *go = ds4_gpu_tensor_alloc(out_bytes);
++        q35_require(go != NULL, "quality PTQ1_0 output buffer");
++        float *exact = q35_alloc(out_bytes);
++        float *quality = q35_alloc(out_bytes);
++        double *ref = q35_alloc((uint64_t)tokens * rows * sizeof(double));
++
++        /* The reference disposition: DS4_CUDA_MMQ=0 is the scalar FP32 product. */
++        setenv("DS4_CUDA_MMQ", "0", 1);
++        q35_require(ds4_gpu_bonsai25_ptq1_0_mm_tensor(go, gx, arena.base, arena.size, off,
++                                                      tokens, cols, rows),
++                    "PTQ1_0 MMQ opt-out dispatch");
++        q35_require(ds4_gpu_tensor_read(go, 0, exact, out_bytes) != 0,
++                    "read PTQ1_0 opt-out rows");
++        unsetenv("DS4_CUDA_MMQ");
++
++        ds4_gpu_set_quality(true);
++        q35_require(ds4_gpu_bonsai25_ptq1_0_mm_tensor(go, gx, arena.base, arena.size, off,
++                                                      tokens, cols, rows),
++                    "PTQ1_0 quality dispatch");
++        q35_require(ds4_gpu_tensor_read(go, 0, quality, out_bytes) != 0,
++                    "read PTQ1_0 quality rows");
++        ds4_gpu_set_quality(false);
++
++        for (uint32_t t = 0; t < tokens; t++) {
++            q35_require(ptq1_0_product_ref_f32(packed, x + (uint64_t)t * cols,
++                                               ref + (uint64_t)t * rows, rows, cols),
++                        "PTQ1_0 quality oracle");
++        }
++        double scale = 1.0;
++        const double worst = max_abs_diff_f32(quality, ref, (uint64_t)tokens * rows, &scale);
++        if (worst > 1e-4 * scale) {
++            fprintf(stderr, "bonsai cuda: --quality PTQ1_0 over %u rows differs from the FP32 "
++                            "product by %g (scale %g)\n", tokens, worst, scale);
++            exit(1);
++        }
++        if (memcmp(quality, exact, out_bytes) != 0) {
++            fprintf(stderr, "bonsai cuda: --quality PTQ1_0 over %u rows is not the scalar "
++                            "product the MMQ opt-out produces\n", tokens);
++            exit(1);
++        }
++
++        free(ref);
++        free(quality);
++        free(exact);
++        ds4_gpu_tensor_free(go);
++        ds4_gpu_tensor_free(gx);
++        free(x);
++    }
++
++    /* Restoring quality restores the fast paths, so the earlier cases in this
++     * binary and any later one see the default policy again. */
++    q35_require(ds4_gpu_bonsai25_ptq1_0_fwht_mm_supported(2, BONSAI_BLOCK, BONSAI_BLOCK),
++                "leaving quality mode re-enables the fused Bonsai transform support query");
++    q35_require(ds4_gpu_bonsai25_q4_0_mm_supported(2, 512),
++                "leaving quality mode re-enables the Bonsai Q4_0 MMVQ support query");
++    if (saved) setenv("DS4_CUDA_MMQ", saved_value, 1); else unsetenv("DS4_CUDA_MMQ");
++
++    q35_arena_free(&arena);
++    free(w);
++    free(packed);
++    printf("bonsai cuda: --quality restores the exact Bonsai products\n");
++}
++
+ /* ------------------------------------------------------------------ */
+ /* Bonsai-only weighted RMSNorm: float4 reduction and in-place safety */
+ /* ------------------------------------------------------------------ */
+@@ -3856,6 +3966,7 @@ int main(void) {
+     q4_0_generic_fp32_case(96, 5, 3);
+     q4_0_refusals();
+     q4_0_mmq_opt_out();
++    ptq1_0_quality_products();
+     /* These use their own deterministic fixture and no shared RNG draws. */
+     check_rms_norm_float4();
+     check_rms_norm_float4_refusals();

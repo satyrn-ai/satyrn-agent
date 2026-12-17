@@ -31,19 +31,19 @@ Carried-commits: none (authored here)
  create mode 100644 tests/test_qwen35_cuda_quant.c
 
 diff --git a/.gitignore b/.gitignore
-index 5bc74787..59525049 100644
+index 5c652964..fbe49b33 100644
 --- a/.gitignore
 +++ b/.gitignore
-@@ -117,3 +117,4 @@ __pycache__/
- 
- /tests/test_qwen4_conv_parallel
- /tests/test_q8_prefill_variants
+@@ -132,3 +132,4 @@ __pycache__/
+ /tools/mellum_s4_measure
+ /tests/test_metal_tensor_lifetime
+ /tests/mellum_trace
 +/tests/test_qwen35_cuda_quant
 diff --git a/Makefile b/Makefile
-index e55714f3..e6f80ce2 100644
+index 1fa2609e..746ec2f9 100644
 --- a/Makefile
 +++ b/Makefile
-@@ -747,6 +747,19 @@ tests/test_qwen4_cuda: tests/test_qwen4_cuda.o ds4_cuda.o ds4_image.o $(MMQ_OBJS
+@@ -760,6 +760,19 @@ tests/test_qwen4_cuda: tests/test_qwen4_cuda.o ds4_cuda.o ds4_image.o $(MMQ_OBJS
  .PHONY: test-qwen4-cuda
  test-qwen4-cuda: tests/test_qwen4_cuda
  	./tests/test_qwen4_cuda
