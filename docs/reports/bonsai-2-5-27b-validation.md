@@ -303,6 +303,9 @@ oracle before that wedge and its identity is recorded separately.
 
 ## 15. Remaining live evidence
 
+*Historical capture status; the Metal items are superseded by §19–§24. The
+other blocked gates remain.*
+
 Metal live capture, PQ2_0 MTP-off token ids, PQ2_0 MTP-on payload, three
 MTP-off runtime captures, execution of the pinned CCCL v3.4.3 testing build,
 the consumer RTX 4090 profile, and raw selected logits remain unavailable.
@@ -436,6 +439,9 @@ and live token/logit parity remain Tasks 3 and later.
 
 ## 17. Task 6 CUDA partial: PTQ1_0 weight products
 
+*Historical CUDA-partial status; the Metal ordinary-decoding gate is
+superseded by §22–§24.*
+
 Status: **DONE for the CUDA partial only.** Full Task 6 remains pending its
 Metal ordinary-decoding gate. This stage implements PTQ1_0 loading, host
 reference decoding and CUDA weight products; it makes no Metal, MTP, adoption,
@@ -566,6 +572,9 @@ Metal kernel, Metal target, Metal live result, MTP execution, weight adoption,
 resident execution or performance result is implemented or claimed here.
 
 ## 18. Task 7 shared native contract and Task 8 CUDA MTP
+
+*Historical pre-Metal status; Task 7's Metal implementation and gates are
+completed in §20–§24.*
 
 Status: **partial slice complete; Task 7 not complete.**
 
@@ -923,7 +932,8 @@ guard and patch 0063 both returned `Ready: yes`.
 Task 7 Metal (implementation, defaults, live gates), Satyrn/Metal adoption and
 full Task 12 remain pending. CUDA Task 11 is adopted for the scoped gates above;
 the retained HIGH-thinking serial tool diagnostic and residency limitations are
-recorded rather than hidden. Task 7 is not marked complete.
+recorded rather than hidden. Task 7 was not marked complete at this historical
+checkpoint.
 
 ## 19. Stage 0 Metal closure on Apple M6
 
@@ -998,7 +1008,8 @@ passed all 56 tests.
 
 *Sections 20–24 preserve the original validation tree's patch numbers and
 30-patch series size. The current 74-patch series exports this Metal work as
-`0066`-`0069`, with follow-ups in `0070`-`0074`.*
+`0066`-`0069`, with follow-ups in `0070`-`0074`. Packing diagnostic strings
+quoted in earlier sections predate `0074`'s rewording.*
 
 Status: **pass on the focused and reconstructed SDK 15 builds.** Native commit
 `9dffe16edadf8897caeed77ebabc49014e1eebfe` exports patch 0027
