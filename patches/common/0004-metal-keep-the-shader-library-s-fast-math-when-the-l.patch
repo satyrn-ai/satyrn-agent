@@ -1,0 +1,244 @@
+From Mon Sep 17 00:00:00 2001
+From: pauleveritt <pauleveritt@me.com>
+Date: Sat, 21 Nov 2026 14:38:18 -0500
+Subject: [PATCH 4] metal: keep the shader library's fast math when the
+ language version is pinned
+
+An explicit MTLLanguageVersion changes MTLCompileOptions.mathMode's default,
+which Apple documents as depending on the language standard version.  Pinning
+3.2 (macOS 15+) or 4.0 (macOS 26+) therefore selected strict IEEE-754 on the
+SDKs tested, while the unpinned build kept fast math; the pinned shaders cost
+about 43% of prefill on the same model and prompt.
+
+State the configuration the unpinned reference gets: mathMode fast and
+mathFloatingPointFunctions fast, guarded like the pins.  DS4_METAL_MATH_SAFE
+stays the diagnostic override, now also selecting the precise floating-point
+functions, and it applies after the fast default in the same function so the
+effective configuration has one source.
+
+The engine reports the effective configuration at shader-library init, and
+tests/test_metal_math_options.c checks it model-free in both modes (make
+test-metal-math-options).
+
+Upstream: offer upstream, as part of the language-version pins
+Retire-when: upstream states the math configuration itself
+Carried-commits: 9da2a7d6fccffcf7109d810baf402066a5219605
+---
+ .gitignore                      |  1 +
+ Makefile                        | 15 +++++++
+ ds4_gpu.h                       |  5 +++
+ ds4_metal.m                     | 69 +++++++++++++++++++++++++++++----
+ tests/test_metal_math_options.c | 41 ++++++++++++++++++++
+ 5 files changed, 124 insertions(+), 7 deletions(-)
+ create mode 100644 tests/test_metal_math_options.c
+
+diff --git a/.gitignore b/.gitignore
+index b60b89ce..b3a706e7 100644
+--- a/.gitignore
++++ b/.gitignore
+@@ -25,6 +25,7 @@
+ /tests/cuda_long_context_smoke
+ /tests/test_layer_pack
+ /tests/test_metal_session_batch
++/tests/test_metal_math_options
+ /tests/test_metal_tp_spec
+ /tests/test_metal_tp_cancel
+ /tests/test_metal_moe_prefill
+diff --git a/Makefile b/Makefile
+index d4877fbe..8a0384f2 100644
+--- a/Makefile
++++ b/Makefile
+@@ -1419,3 +1419,18 @@ gguf-tools/quality-testing/score_official_verify.o: gguf-tools/quality-testing/s
+ 
+ gguf-tools/quality-testing/score_official_verify: gguf-tools/quality-testing/score_official_verify.o ds4_verify_test_hooks.o $(filter-out ds4.o,$(CORE_OBJS)) rax.o ds4_gpu_args.o
+ 	$(if $(filter Darwin,$(UNAME_S)),$(CC) $(CFLAGS),$(DS4_LINK)) -o $@ $^ $(if $(filter Darwin,$(UNAME_S)),$(METAL_LDLIBS),$(DS4_LINK_LIBS))
++
++ifeq ($(UNAME_S),Darwin)
++tests/test_metal_math_options: tests/test_metal_math_options.c ds4_gpu.h $(CORE_OBJS)
++	$(CC) $(CFLAGS) -I. -o $@ $< $(CORE_OBJS) $(METAL_LDLIBS)
++
++.PHONY: test-metal-math-options
++test-metal-math-options: tests/test_metal_math_options
++	DS4_METAL_MATH_SAFE=0 ./tests/test_metal_math_options
++	DS4_METAL_MATH_SAFE=1 ./tests/test_metal_math_options --safe
++endif
++
++.PHONY: clean-metal-math-options
++clean: clean-metal-math-options
++clean-metal-math-options:
++	rm -f tests/test_metal_math_options
+diff --git a/ds4_gpu.h b/ds4_gpu.h
+index 2965aef9..b852162e 100644
+--- a/ds4_gpu.h
++++ b/ds4_gpu.h
+@@ -2,6 +2,7 @@
+ #define DS4_GPU_H
+ 
+ #include <stdbool.h>
++#include <stddef.h>
+ #include <stdint.h>
+ #include "ds4_qwen4_vision.h"
+ #include "ds4_gpu_copy.h"
+@@ -10,6 +11,10 @@
+ extern "C" {
+ #endif
+ 
++/* Metal backend only. Format the effective shader language and math options
++ * for diagnostics without opening a device. Returns 0 for an invalid buffer. */
++int ds4_gpu_math_config_text(char *buf, size_t n);
++
+ /* =========================================================================
+  * GPU Tensor and Command Lifetime.
+  * =========================================================================
+diff --git a/ds4_metal.m b/ds4_metal.m
+index b86815c4..5f7c17c8 100644
+--- a/ds4_metal.m
++++ b/ds4_metal.m
+@@ -2819,9 +2819,13 @@ static MTLCompileOptions *ds4_gpu_compile_options(void) {
+      * and <MetalPerformancePrimitives> needs Metal 4.0 (macOS 26), so pin
+      * the matching language version when the OS provides it. */
+     MTLCompileOptions *options = [MTLCompileOptions new];
++    /* Pinning the language changes the SDK's default mathMode. Preserve
++     * the unpinned compiler's fast math and fast floating-point functions. */
+ #if defined(__MAC_OS_X_VERSION_MAX_ALLOWED) && __MAC_OS_X_VERSION_MAX_ALLOWED >= 150000
+     if (@available(macOS 15.0, *)) {
+         options.languageVersion = MTLLanguageVersion3_2;
++        options.mathMode = MTLMathModeFast;
++        options.mathFloatingPointFunctions = MTLMathFloatingPointFunctionsFast;
+     }
+ #endif
+ #if defined(__MAC_OS_X_VERSION_MAX_ALLOWED) && __MAC_OS_X_VERSION_MAX_ALLOWED >= 260000
+@@ -2829,9 +2833,59 @@ static MTLCompileOptions *ds4_gpu_compile_options(void) {
+         options.languageVersion = MTLLanguageVersion4_0;
+     }
+ #endif
++    /* DS4_METAL_MATH_SAFE stays the diagnostic override: it applies after the
++     * fast default and pins the whole library to strict IEEE-754. */
++    if (ds4_gpu_env_bool("DS4_METAL_MATH_SAFE") > 0) {
++#if defined(__MAC_OS_X_VERSION_MAX_ALLOWED) && __MAC_OS_X_VERSION_MAX_ALLOWED >= 150000
++        if (@available(macOS 15.0, *)) {
++            options.mathMode = MTLMathModeSafe;
++            options.mathFloatingPointFunctions = MTLMathFloatingPointFunctionsPrecise;
++        } else
++#endif
++        {
++#pragma clang diagnostic push
++#pragma clang diagnostic ignored "-Wdeprecated-declarations"
++            options.fastMathEnabled = NO;
++#pragma clang diagnostic pop
++        }
++    }
+     return options;
+ }
+ 
++static void ds4_gpu_format_math_config(MTLCompileOptions *options, char *buf, size_t n) {
++    const char *language = "default";
++#if defined(__MAC_OS_X_VERSION_MAX_ALLOWED) && __MAC_OS_X_VERSION_MAX_ALLOWED >= 150000
++    if (@available(macOS 15.0, *)) {
++        if (options.languageVersion == MTLLanguageVersion3_2) language = "3.2";
++    }
++#endif
++#if defined(__MAC_OS_X_VERSION_MAX_ALLOWED) && __MAC_OS_X_VERSION_MAX_ALLOWED >= 260000
++    if (@available(macOS 26.0, *)) {
++        if (options.languageVersion == MTLLanguageVersion4_0) language = "4.0";
++    }
++#endif
++    const char *mode = "legacy";
++    const char *functions = "legacy";
++#if defined(__MAC_OS_X_VERSION_MAX_ALLOWED) && __MAC_OS_X_VERSION_MAX_ALLOWED >= 150000
++    if (@available(macOS 15.0, *)) {
++        mode = options.mathMode == MTLMathModeFast ? "fast"
++             : options.mathMode == MTLMathModeRelaxed ? "relaxed" : "safe";
++        functions = options.mathFloatingPointFunctions == MTLMathFloatingPointFunctionsFast
++                  ? "fast" : "precise";
++    }
++#endif
++    snprintf(buf, n, "language=%s mathMode=%s mathFloatingPointFunctions=%s",
++             language, mode, functions);
++}
++
++int ds4_gpu_math_config_text(char *buf, size_t n) {
++    if (!buf || n == 0) return 0;
++    @autoreleasepool {
++        ds4_gpu_format_math_config(ds4_gpu_compile_options(), buf, n);
++    }
++    return 1;
++}
++
+ static int ds4_gpu_compile_tensor_probe(void) {
+ #if defined(__MAC_OS_X_VERSION_MAX_ALLOWED) && __MAC_OS_X_VERSION_MAX_ALLOWED >= 260000
+     if (!g_device) return 0;
+@@ -6938,18 +6992,19 @@ int ds4_gpu_init(void) {
+             // simdgroup_multiply_accumulate path on M5, amplifying the
+             // mismatch. MTLMathModeSafe pins the entire library to strict
+             // IEEE-754 semantics. Diagnostic-only: useful to localize drift
+-            // sources but not to ship as a default.
++            // sources. The compile options apply the override above.
++#if defined(__MAC_OS_X_VERSION_MAX_ALLOWED) && __MAC_OS_X_VERSION_MAX_ALLOWED >= 150000
+             if (@available(macOS 15.0, *)) {
+-                options.mathMode = MTLMathModeSafe;
+                 fprintf(stderr, "ds4: Metal shader library math mode = safe (strict IEEE-754) by DS4_METAL_MATH_SAFE\n");
+-            } else {
+-#pragma clang diagnostic push
+-#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+-                options.fastMathEnabled = NO;
+-#pragma clang diagnostic pop
++            } else
++#endif
++            {
+                 fprintf(stderr, "ds4: Metal shader library fast-math disabled by DS4_METAL_MATH_SAFE (pre-macOS 15)\n");
+             }
+         }
++        char math_report[192];
++        ds4_gpu_format_math_config(options, math_report, sizeof math_report);
++        fprintf(stderr, "ds4: Metal shader library %s\n", math_report);
+ 
+         if (drift_hc_stable)      macros[@"DS4_METAL_HC_STABLE"]          = @"1";
+         if (drift_norm_unify)     macros[@"DS4_METAL_NORM_RSQRT_DISABLE"] = @"1";
+diff --git a/tests/test_metal_math_options.c b/tests/test_metal_math_options.c
+new file mode 100644
+index 00000000..8a92873a
+--- /dev/null
++++ b/tests/test_metal_math_options.c
+@@ -0,0 +1,41 @@
++/* Read the effective options on a Metal build without opening a GPU or GGUF. */
++#include "ds4_gpu.h"
++
++#include <Availability.h>
++#include <stdio.h>
++#include <string.h>
++
++int main(int argc, char **argv) {
++    const int want_safe = argc > 1 && !strcmp(argv[1], "--safe");
++    const char *language = "default";
++    const char *mode = "legacy";
++    const char *functions = "legacy";
++
++#if __MAC_OS_X_VERSION_MAX_ALLOWED >= 150000
++    if (__builtin_available(macOS 15.0, *)) {
++        language = "3.2";
++        mode = want_safe ? "safe" : "fast";
++        functions = want_safe ? "precise" : "fast";
++    }
++#endif
++#if __MAC_OS_X_VERSION_MAX_ALLOWED >= 260000
++    if (__builtin_available(macOS 26.0, *)) language = "4.0";
++#endif
++
++    char report[192];
++    if (!ds4_gpu_math_config_text(report, sizeof report)) {
++        fputs("FAIL no Metal shader-library configuration\n", stderr);
++        return 1;
++    }
++    printf("config: %s\n", report);
++
++    char expected[192];
++    snprintf(expected, sizeof expected,
++             "language=%s mathMode=%s mathFloatingPointFunctions=%s",
++             language, mode, functions);
++    if (strcmp(report, expected)) {
++        fprintf(stderr, "FAIL expected %s\n", expected);
++        return 1;
++    }
++    return 0;
++}
