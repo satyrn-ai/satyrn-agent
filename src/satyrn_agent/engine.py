@@ -69,6 +69,9 @@ class SatyrnEngine:
                 family=model_family,
             )
             supports_effort = session.on_worker(lambda handles: native.has_reasoning_effort(handles.engine)).result()
+            if model_family is ModelFamily.MELLUM:
+                # Mellum's template has no reasoning_effort instruction.
+                supports_effort = False
             think = resolve_think_mode(self._config, think=self._think, supports_effort=supports_effort)
             validate_bonsai_sampling(
                 model_family=model_family,
@@ -101,11 +104,15 @@ class SatyrnEngine:
 
     @staticmethod
     def _model_family(session: Session, native: CtypesDFlashNative) -> ModelFamily:
+        if session.engine.info.is_mellum:
+            # The positive predicate wins over an older variant table; Bonsai
+            # still requires the variant fingerprint from its library.
+            return ModelFamily.MELLUM
         variant = session.on_worker(lambda handles: native.model_variant(handles.engine)).result()
         if variant is None:
-            # The Mellum predicate also identifies libraries without the variant API.
-            # Bonsai requires the variant fingerprint.
-            return ModelFamily.MELLUM if session.engine.info.is_mellum else ModelFamily.QWEN35
+            # Libraries without the variant API use Qwen controls unless the
+            # Mellum predicate identified the model above.
+            return ModelFamily.QWEN35
         return ModelFamily.from_variant(variant)
 
     @property

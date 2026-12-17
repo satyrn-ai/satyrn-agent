@@ -68,11 +68,10 @@ def test_streamed_mellum_public_tui_and_rendered_restore(
             "--ssd-streaming",
             "--ssd-streaming-cache-bytes",
             str(CACHE_BYTES),
-            "--nothink",
             "--temp",
             "0",
             "--tokens",
-            "32",
+            "128",
             "--think-budget",
             "1",
         ]

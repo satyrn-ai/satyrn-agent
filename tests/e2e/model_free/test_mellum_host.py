@@ -11,6 +11,7 @@ from ds4py.engine.decode import PlainStep
 from ds4py.engine.logits import LogitsView
 from ds4py.errors import StoreError
 from ds4py.tui_commands import CommandError
+from pydantic_ai.messages import FunctionToolCallEvent, FunctionToolResultEvent
 
 from satyrn_agent.errors import ConfigurationError, DFlashUnavailable
 from tests.e2e.model_free._harness import native_for, open_harness
@@ -98,7 +99,11 @@ def test_mellum_dflash_commands_and_soft_budget(tmp_path: Path, monkeypatch: pyt
 def test_mellum_soft_budget_biases_only_thinking_and_updates_between_rounds(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    native = mellum("reasoning</think>Ready", "more reasoning</think>Again", "reasoning</think>Done")
+    native = mellum(
+        "<think>reasoning</think>Ready",
+        "<think>more reasoning</think>Again",
+        "<think>reasoning</think>Done",
+    )
     end_think = tokenize_rendered("</think>")
     assert len(end_think) == 1
     native.config["end_think_tokens"] = end_think
@@ -146,6 +151,43 @@ def test_mellum_rejects_forced_think_close_at_startup(
         pytest.fail("opened a forced thinking policy for Mellum")
 
 
+def test_mellum_default_thinking_allows_a_direct_hermes_tool_call(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (tmp_path / "README.md").write_text("Mellum direct tool marker")
+    call = '<tool_call>{"name":"read_file","arguments":{"path":"README.md"}}</tool_call>'
+    native = mellum(call, "Read it")
+    with open_harness(tmp_path, native, [], monkeypatch) as harness:
+        events = []
+        harness.runtime.on_event(events.append, kinds={"agent_event"})
+        result = asyncio.run(harness.runtime.run("Read the README"))
+    agent_events = [event.payload["event"] for event in events]
+    assert any(
+        isinstance(event, FunctionToolCallEvent) and event.part.tool_name == "read_file" for event in agent_events
+    )
+    assert any(
+        isinstance(event, FunctionToolResultEvent) and event.part.tool_name == "read_file" for event in agent_events
+    )
+    assert result.output == "Read it"
+
+
+def test_mellum_plain_answer_with_budget_is_not_treated_as_thinking(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    native = mellum("Ready")
+    original = LogitsView.bias
+    biases: list[tuple[bool, int, int, float]] = []
+
+    def observe(view: LogitsView, token: int, delta: float) -> None:
+        biases.append((view.in_think, view.think_tokens, token, delta))
+        original(view, token, delta)
+
+    monkeypatch.setattr(LogitsView, "bias", observe)
+    with open_harness(tmp_path, native, ["--think-budget", "1"], monkeypatch) as harness:
+        assert asyncio.run(harness.runtime.run("Say Ready")).output == "Ready"
+    assert not biases
+
+
 def test_mellum_uses_the_identity_predicate_with_an_older_variant_table(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -153,6 +195,31 @@ def test_mellum_uses_the_identity_predicate_with_an_older_variant_table(
     native.absent.add("ds4_engine_model_variant")
     with open_harness(tmp_path, native, ["--nothink"], monkeypatch) as harness:
         assert harness.runtime.model.sampling.temperature == pytest.approx(0.6)
+
+
+@pytest.mark.parametrize("variant", [7, 8])
+def test_mellum_identity_predicate_wins_over_a_stale_variant_table(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, variant: int
+) -> None:
+    native = mellum("Ready")
+    native.bindings["ds4_engine_model_variant"] = lambda _engine: variant
+    with open_harness(tmp_path, native, ["--nothink"], monkeypatch) as harness:
+        sampling = harness.runtime.model.sampling
+        assert (sampling.temperature, sampling.top_k, sampling.top_p, sampling.min_p) == pytest.approx(
+            (0.6, 20, 0.95, 0.0)
+        )
+
+
+def test_mellum_rejects_reasoning_effort_even_if_native_reports_support(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    native = mellum("Unused")
+    native.config["has_reasoning_effort"] = True
+    with (
+        pytest.raises(ConfigurationError, match="does not support reasoning effort"),
+        open_harness(tmp_path, native, ["--reasoning-effort", "xhigh"], monkeypatch),
+    ):
+        pytest.fail("accepted reasoning effort for Mellum")
 
 
 def test_mellum_stripped_history_switch_and_compaction_refusal(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
