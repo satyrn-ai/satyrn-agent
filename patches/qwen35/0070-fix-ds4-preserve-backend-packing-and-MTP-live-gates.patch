@@ -2,8 +2,12 @@ From Mon Sep 17 00:00:00 2001
 From: Koudai Aono <koxudaxi@gmail.com>
 Date: Thu, 17 Dec 2026 12:02:48 +0900
 Subject: [PATCH 70] fix(ds4): preserve backend packing and MTP live gates
- (R1-1, R1-2)
 
+Keep PQ2_0 admission Apple-only so CUDA refuses the Metal packing before graph construction, and preserve each backend's resolved multi-row verification requirement in the shared live harness.
+
+Upstream: not offered, fork only
+Retire-when: upstream carries equivalent backend admission and live gate checks
+Carried-commits: none (authored here)
 ---
  ds4.c                      |  9 +++++----
  tests/test_bonsai25_live.c |  6 ++++--
