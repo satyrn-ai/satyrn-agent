@@ -293,4 +293,4 @@ Do not add co-author or tool trailers.
 
 - [ ] **Step 7: Push, open the PR, and run the requested review loop**
 
-Push `feat/think-first-write`. Open a PR with a short body covering each setting, defaults, gate results with counts, and a link to this plan. Do not mention tools or agents in the PR body. Run the pr-review-loop skill, alternating reviewer models as the user requested, and ask the user for each ruling.
+Push `feat/think-first-write`. Open a PR with a short body covering each setting, defaults, gate results with counts, and a link to this plan. Do not mention tools or agents in the PR body. Run the [upstream `pr-review-loop` skill](https://github.com/rochecompaan/patchmill/tree/main/skills/pr-review-loop), alternating reviewer models as the user requested, and ask the user for each ruling.

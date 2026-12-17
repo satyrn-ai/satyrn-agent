@@ -129,3 +129,23 @@ corpus cases, and to review and update inline-snapshot files.
 
 Do not commit generated build output, native libraries, traces, virtual
 environments, or local `.devenv` state.
+
+## Pull request review
+
+Agent correctness review happens on the author's side, before a person
+reviews the PR.
+
+- Authors check whether the [`pr-review-loop`](https://github.com/rochecompaan/patchmill/tree/main/skills/pr-review-loop)
+  skill is available. If it is not, they install it from that upstream source
+  into their agent's user-level skill directory, not into this repository.
+  They run it before requesting human review and again after they push code
+  changes, including changes made in answer to a human reviewer.
+- We strongly recommend that human reviewers do not run agents for
+  correctness reviews or post agent-written reviews. The author's loop
+  already covers correctness, and agent reviews on the PR bring back the
+  back-and-forth between agents that the loop replaces.
+- Human reviewers check that the "Evidence head" commit in the PR's
+  "Review evidence" section matches the PR head. They read the visible summary: the items to
+  check, the fixes, and the declined and deferred findings. Then they look at what smells off,
+  maintainability, and fit with the spec.
+- A reviewer who doubts the evidence asks the author to run another loop.
