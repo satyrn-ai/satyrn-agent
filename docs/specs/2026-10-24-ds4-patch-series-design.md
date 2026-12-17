@@ -200,9 +200,10 @@ open failure and is not part of the adoption claim.
 
 `patches/qwen35/0066`-`0069` add the Q2_0 graph, PQ2_0 products, built-in
 MTP and their review fixes on Metal. They are **adopted for the recorded Metal gates** on the Apple M6
-and Mac Studio in the validation report: both SDK 15 and SDK 26 reconstruct and
-run, the exact PQ2_0 artifact passes MTP-off/on parity, two-row and wider
-verification, and the Satyrn live matrix passes. PTQ1_0 on Metal is explicitly
+and Mac Studio in the validation report: SDK 15 reconstructs and runs; a local
+SDK 26 override also builds and passes the native and live gates. The exact
+PQ2_0 artifact passes MTP-off/on parity, two-row and wider verification, and
+the Satyrn live matrix passes. PTQ1_0 on Metal is explicitly
 refused. `0070` keeps PQ2_0 refused on CUDA and requires each backend's resolved
 MTP draft cap plus one verification row in the shared live harness. `0071`
 shares one named command-buffer dispatcher between DFlash and Bonsai. `0072`
