@@ -80,7 +80,7 @@ CUDA-only, so the Metal gate does not apply to them. The gate for those five was
 Qwen3.8-27B-Q4_K_M.gguf bash tests/ds4_e2e_test.sh` on an Apple M4 Max: the
 CUDA additions left the Metal paths working, which is what adoption required.
 
-`ds4-check --model qwen35` applies all 72 patches onto a pristine clone of the
+`ds4-check --model qwen35` applies all 73 patches onto a pristine clone of the
 pin, and the reconstructed tree matches `.ds4/tree` byte for byte in every file
 the series touches.
 
@@ -111,7 +111,8 @@ files.
 the Bonsai 2.5 ternary checkpoint path on CUDA. `0065` keeps the shared
 device-capability API linkable on ROCm. `0066`-`0069` add the Metal product
 and its MTP defaults. `0070` preserves the backend packing and MTP live gates,
-and `0071` shares the named Metal command-buffer dispatcher.
+`0071` shares the named Metal command-buffer dispatcher, and `0073` keeps the
+Metal-only PQ2_0 product call out of CUDA objects.
 
 | File | Patch | Carried commits | Upstream | Status |
 | --- | --- | --- | --- | --- |
@@ -134,9 +135,9 @@ the final RTX 3090 run also passed all five qwen35 native suites and the full
 serial Qwen behavioral prompt set against the approved target identity. Metal
 and Qwen DFlash acceptance remain outside this CUDA adoption.
 
-`ds4-check --model qwen35` applies all 72 patches onto a pristine clone of the
+`ds4-check --model qwen35` applies all 73 patches onto a pristine clone of the
 pin. The reconstruction is byte-identical to the editable tree for every touched
-file, `0062`-`0072` included. Exported patch subjects use stable `[PATCH n]`
+file, `0062`-`0073` included. Exported patch subjects use stable `[PATCH n]`
 headers without a series total.
 
 ### 2.3 Stock Qwen4-35B on Metal
@@ -203,7 +204,8 @@ run, the exact PQ2_0 artifact passes MTP-off/on parity, two-row and wider
 verification, and the Satyrn live matrix passes. PTQ1_0 on Metal is explicitly
 refused. `0070` keeps PQ2_0 refused on CUDA and requires each backend's resolved
 MTP draft cap plus one verification row in the shared live harness. `0071`
-shares one named command-buffer dispatcher between DFlash and Bonsai.
+shares one named command-buffer dispatcher between DFlash and Bonsai. `0073`
+guards the corresponding Metal-only product call on CUDA.
 
 This adoption does not complete the full-support gate. The pinned Qwen Metal
 live regression passes on the Mac Studio, but the mandatory datacenter/
@@ -211,7 +213,7 @@ Blackwell CUDA AUTO `3/0.1` live gate remains pending on matching hardware, so
 the Bonsai design status must not become `Implemented` yet. Patch `0069` folds
 the native contract documentation correction and accepted-draft cache-position
 fix into the final Metal patch and carries the standard trailers. The generated
-series now contains 72 qwen35 patches; export refreshes generated `From` and
+series now contains 73 qwen35 patches; export refreshes generated `From` and
 stable `[PATCH n]` headers without hand-editing or renumbering earlier work.
 
 ## 3. Goals, non-goals, anti-goals
