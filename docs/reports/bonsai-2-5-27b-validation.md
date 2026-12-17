@@ -1,9 +1,9 @@
 # Bonsai 2.5 27B reference validation
 
-Status: **DONE_WITH_CONCERNS.** The captureable Oracle matrix is recorded with
-recomputable selected values, but the required MTP-off/on matrix and Metal
-product reference are incomplete. `reference_acceptance.complete` is `false`
-and the blocked gates below are binding.
+Status: **DONE_WITH_CONCERNS.** The captureable Oracle matrix, required Metal
+MTP-off/on matrix and Metal product reference are recorded with recomputable
+selected values. `reference_acceptance.complete` is `false` because the
+remaining CUDA, raw-logit and pinned-toolchain gates below are still blocked.
 
 The machine-readable contract is `tests/e2e/bonsai25/reference.json`
 (`format_version` 2). Every number and command in this report is taken from that
@@ -996,6 +996,10 @@ passed all 56 tests.
 
 ## 20. Task 3 Q2_0 graph on Metal
 
+*Sections 20–24 preserve the original validation tree's patch numbers and
+30-patch series size. The current 70-patch series exports this Metal work as
+`0066`-`0069`, with the backend-gate follow-up in `0070`.*
+
 Status: **pass on the focused and reconstructed SDK 15 builds.** Native commit
 `9dffe16edadf8897caeed77ebabc49014e1eebfe` exports patch 0027
 `Add the Bonsai 2.5 Q2_0 Metal graph`; the reconstructed head is
@@ -1251,5 +1255,6 @@ remains valid; no full-support claim is made before both profiles pass.
 
 The same review verified that the current report no longer treats the
 reference-only `consumer-cuda-profile` blocker as a contradiction with native
-CUDA consumer acceptance. The Qwen Metal regression and this CUDA gate decision
-are separate open items.
+CUDA consumer acceptance. The Qwen Metal regression has passed on the Mac
+Studio; the restored datacenter/Blackwell CUDA gate remains pending as described
+above.
