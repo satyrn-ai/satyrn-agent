@@ -34,6 +34,7 @@ class ModelFamily(StrEnum):
 
     QWEN35 = "qwen35"
     BONSAI25 = "bonsai25"
+    MELLUM = "mellum"
 
     @classmethod
     def from_variant(cls, variant: int) -> ModelFamily:
@@ -47,6 +48,8 @@ class ModelFamily(StrEnum):
                 return cls.QWEN35
             case 9:
                 return cls.BONSAI25
+            case 10:
+                return cls.MELLUM
             case _:
                 raise ConfigurationError(f"unknown native model variant {variant}")
 

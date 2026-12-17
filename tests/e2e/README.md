@@ -75,6 +75,21 @@ reasons. Tests load it through typed validators and fail with corpus-adjustment
 diagnostics when a required branch is not reached. Do not replace that branch
 with a mock, a coverage exclusion, or a post-round skip.
 
+### Mellum Q8 Metal fixture
+
+`test_mellum_host.py` uses the published Q8 model and the pruned Satyrn
+Metal library. Its Q8 checksum and prompts are pinned in the test. The
+fixture runs a 32K streamed session with a 6 GiB expert cache, checks
+DFlash and compaction refusal, and verifies that a stripped save restores
+rendered history. Set `SATYRN_TEST_QWEN4_MODEL` to a stock Qwen4 GGUF
+to exercise cross-family refusal against a second real engine.
+
+```bash
+SATYRN_TEST_MELLUM_MODEL=/path/to/Mellum2.1-12B-A2.5B-Thinking-Q8_0.gguf \
+SATYRN_TEST_LIB=/path/to/patched/libds4.dylib \
+  devenv shell -- uv run --frozen pytest -q tests/e2e/live/test_mellum_host.py
+```
+
 ### Bonsai 2.5 CUDA MTP fixture
 
 `test_bonsai25_mtp.py` is the dedicated CUDA live fixture. It requires:

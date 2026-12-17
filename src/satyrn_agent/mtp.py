@@ -95,7 +95,8 @@ def resolve_mtp_policy(
             raise ConfigurationError("Bonsai does not support a DFlash drafter path")
     else:
         if config.mtp is MTPMode.ON:
-            raise ConfigurationError("built-in MTP is not supported for Qwen")
+            name = "Mellum" if model_family is ModelFamily.MELLUM else "Qwen"
+            raise ConfigurationError(f"built-in MTP is not supported for {name}")
         return ResolvedMTPPolicy(MTPMode.OFF, 0, None)
     if config.mtp is MTPMode.OFF:
         return ResolvedMTPPolicy(MTPMode.OFF, 0, None)

@@ -215,6 +215,17 @@ def test_bonsai_model_variant_uses_builtin_mtp_on_metal() -> None:
         assert isinstance(wrapper.decode_step, MTPStep)
 
 
+def test_unknown_model_variant_fails_session_setup() -> None:
+    native = ScenarioFakeNative({"script": [10], "calls": []})
+    native.bindings["ds4_engine_model_variant"] = lambda _engine: 99
+
+    with (
+        satyrn_agent.open("scenario.gguf", native=native) as wrapper,
+        pytest.raises(ConfigurationError, match="unknown native model variant 99"),
+    ):
+        wrapper.session()
+
+
 def test_older_qwen_library_keeps_auto_dflash_and_ignores_absent_mtp_bindings() -> None:
     native = native_for_dflash("alpha beta")
     native.absent.update(_MTP_BINDINGS)

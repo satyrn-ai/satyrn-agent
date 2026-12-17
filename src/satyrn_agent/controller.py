@@ -30,6 +30,7 @@ _STATE_KEY = "satyrn.runtime"
 _DFLASH_USAGE = "/dflash [auto|on|off]"
 _MTP_USAGE = "/mtp [auto|on|off]"
 _THINK_USAGE = "/think-budget [<max_tokens> [bias]|off|close <bias|force>|until-first-write <on|off>]"
+_MELLUM_SOFT_BUDGET = "Mellum supports only a soft think budget"
 _MTP_OFF = ResolvedMTPPolicy(MTPMode.OFF, 0, None)
 _MIN_MTP_VERIFY_ROWS = 2
 
@@ -149,6 +150,8 @@ class RuntimeController:
         self._family = model_family
         self._interactive = interactive
         self._closed = False
+        if self._rejects_think_budget(config.think_budget):
+            raise ConfigurationError(_MELLUM_SOFT_BUDGET)
         self.think_hook = ThinkBudgetHook(config.think_budget, end_think_token, closing_tokens, vocab_size)
         self._live_state = session.state(
             _STATE_KEY, lambda: RuntimeState(config.dflash, PlainStep(), Recorder(), config.mtp)
@@ -257,7 +260,7 @@ class RuntimeController:
         policy = resolve_mtp_policy(
             replace(self._config, mtp=requested_mtp),
             backend=self._backend,
-            model_family=ModelFamily.QWEN35,
+            model_family=self._family,
             has_builtin_mtp=False,
         )
         step, verify = select_step(
@@ -424,9 +427,18 @@ class RuntimeController:
         if not args:
             return self._think_text()
         setting = _parse_think_budget(self.think_hook.snapshot(), args)
+        if self._rejects_think_budget(setting):
+            raise CommandError(_MELLUM_SOFT_BUDGET)
         self._session.set_decode_step(self.state.step)
         self.think_hook.set(setting)
         return self._think_text()
+
+    def _rejects_think_budget(self, setting: ThinkBudgetConfig | None) -> bool:
+        return (
+            self._family is ModelFamily.MELLUM
+            and setting is not None
+            and (setting.close is ThinkCloseMode.FORCE or setting.until_first_write)
+        )
 
     def configure_commands(self, registry: SlashCommandRegistry) -> None:
         registry.register("dflash", self.set_dflash, description="Set DFlash mode", usage=_DFLASH_USAGE)
