@@ -32,8 +32,8 @@ default; the earlier scalar kernel remains available through
 
 - A dequantize mismatch between the new tile path and the scalar kernel: both must produce the same selected tokens on the recorded references. Pinned by Task 1's oracle test over both paths.
 - PQ2_0 group-128 block size and byte layout: getting 34 bytes/128 values wrong silently reads the wrong scales. Pinned by Task 1's PQ2_0 oracle case at K=128, 5120, 17408.
-- Non-multiple-of-8 token counts and non-multiple-of-32 dimensions: tile kernels compute padding rows/columns that must be ignored, not written. Pinned by Task 1 at T=1..8 and T=31/32/33 and by Task 2's refusal of unsupported shapes.
-- Overflow and short buffers: `T*K`, `T*M`, and weight byte counts must refuse before dispatch. Pinned by Task 1's refusal cases mirroring `check_pq2_refusals` (`tests/test_bonsai25_metal.c:355-381`).
+- Non-multiple-of-8 token counts and non-multiple-of-32 dimensions: tile kernels compute padding rows/columns that must be ignored, not written. Pinned by Task 1 at T=9/31/32/33, with T=1..8 kept on the scalar path and by Task 2's refusal of unsupported shapes.
+- Overflow and short buffers: `T*K`, `T*M`, and weight byte counts must refuse before dispatch. Pinned by Task 1's refusal cases mirroring `check_pq2_refusals` (`tests/test_bonsai25_metal.c:364-390`).
 - Decode regression: `n_tok <= 8` must not silently switch kernels. Pinned by Task 1's tiled entry points refusing `T <= 8` and Task 2's real-model MTP run.
 - PTQ1_0 stays refused on Metal: no new Metal entry accepts type 143 and the CUDA-only PTQ1_0 tests are untouched. Recorded explicitly in Task 1 Step 1; no Metal PTQ1_0 test exists today.
 
@@ -48,14 +48,14 @@ default; the earlier scalar kernel remains available through
 - Test: `.ds4/tree/tests/test_bonsai25_metal.c`
 
 **Interfaces:**
-- Consumes: `kernel_mul_mm` template at `.ds4/tree/metal/dense.metal:2515`, the GLM-5.3 BF16 instantiation precedent at `.ds4/tree/metal/glm53_bf16.metal:131-140`, `ds4_gpu_get_mul_mm_pipeline(name, bc_inp, bc_out)`.
+- Consumes: `kernel_mul_mm` template at `.ds4/tree/metal/dense.metal:2515`, the GLM-5.3 BF16 instantiation precedent at `.ds4/tree/metal/glm53_bf16.metal:132-144`, `ds4_gpu_get_mul_mm_pipeline(name, bc_inp, bc_out)`.
 - Produces: `int ds4_gpu_bonsai25_q2_0_tiled_tensor(ds4_gpu_tensor *out, const ds4_gpu_tensor *x, const void *map, uint64_t size, uint64_t off, uint32_t T, uint32_t K, uint32_t M)` and the matching `ds4_gpu_bonsai25_pq2_0_tiled_tensor`. Both return 1 on dispatch, 0 on unsupported input. Both use block element counts 64 and 128 and block byte counts 18 and 34.
 
 - [ ] **Step 1: Add a failing oracle test that exercises the tiled entry points**
 
 In `tests/test_bonsai25_metal.c`, add `check_q2_tiled` and `check_pq2_tiled`.
 
-`check_pq2_tiled` reuses the existing `check_pq2_product` helper (which already covers `T` in {1, 2, 4, 8, 31, 32, 33} and `K` in {128, 5120, 17408}, `tests/test_bonsai25_metal.c:384-390`) but calls the new tiled entry point.
+`check_pq2_tiled` reuses the existing `check_pq2_product` helper (which already covers `T` in {1, 2, 4, 8, 31, 32, 33} and `K` in {128, 5120, 17408}, `tests/test_bonsai25_metal.c:392-401`) but calls the new tiled entry point.
 
 `check_q2_tiled` must NOT reuse `check_q2_graph`, which hard-codes `cols = 1024` and whose Hadamard transform would need more than Metal's 32 KB threadgroup memory at larger widths. Give it its own oracle: decode the weights with the existing `decode_q2` helper (`tests/test_bonsai25_metal.c:204`) and compute `want[t][r] = sum_k decode_q2(weight[r][k]) * x[t][k]` in double precision, then compare against the tiled entry point at `cols = 1024` plus one standalone large-K product that does not run the transform. Use the existing 2e-4 / 3e-4 relative-to-max tolerances; if the chosen precision does not meet them, change precision, never the tolerance.
 
@@ -89,7 +89,7 @@ Write the dispatchers by copying `ds4_gpu_glm53_matmul_bf16` (`ds4_metal.m:46886
 
 Keep the same overflow and short-buffer checks as the existing `ds4_gpu_bonsai25_q2x_0_mm_tensor`, and refuse `T <= 8`.
 
-`bonsai25.metal` needs no include for the template: the Metal library is one translation unit concatenated in `ds4_gpu_full_source()` with `metal/dense.metal` before `metal/bonsai25.metal` (`ds4_metal.m:4797` vs `4823`), which is how the GLM-5.3 BF16 instantiation already works.
+`bonsai25.metal` needs no include for the template: the Metal library is one translation unit concatenated in `ds4_gpu_full_source()` with `metal/dense.metal` before `metal/bonsai25.metal` (`ds4_metal.m:4801` vs `4823`), which is how the GLM-5.3 BF16 instantiation already works.
 
 - [ ] **Step 4: Run the test to verify it passes**
 

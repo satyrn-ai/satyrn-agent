@@ -35,11 +35,10 @@ The bottleneck is the kernel those batches reach. `qwen4_gemv_rows` routes
 Q2_0 and PQ2_0 straight to `ds4_gpu_bonsai25_q2_0_mm_tensor` /
 `ds4_gpu_bonsai25_pq2_0_mm_tensor` in its terminal type switch
 (`ds4.c:61491-61512`), bypassing every batched path. The dense-mm branch above
-it admits only F32 and F16 (`ds4.c:61018-61023`); the Q8 batch branch admits
-only Q8_0 (`ds4.c:61029-61031`). `ds4_gpu_qwen4_dense_mm_tensor` itself rejects
-weight types outside `{f32, f16, q8_0}` (`ds4_metal.m:48906`), and
+it admits F32, F16 and BF16 for larger batches (`ds4.c:61455-61475`). The dense-mm
+rejection is `ds4_metal.m:51052` and also accepts BF16, while
 `qwen4_expert_row_bytes` has no row-bytes entry for either Bonsai type
-(`ds4_metal.m:48879-48890`).
+(`ds4_metal.m:48906-48922`).
 
 The one Bonsai product kernel, `kernel_bonsai25_q2_0`
 (`metal/bonsai25.metal:144-176`), gives each threadgroup 4 output rows and 8

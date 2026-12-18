@@ -3,7 +3,7 @@
 | | |
 | --- | --- |
 | Date | 2026-12-05 |
-| Status | Proposed, awaiting approval |
+| Status | Delivered; recorded M6 gates pass |
 | Scope | Metal Q2_0/PQ2_0 decode and short verify only; prefill and CUDA unchanged |
 | Stacked on | `feat/bonsai-2-5-27b-metal-perf` (PR #52) |
 
@@ -21,7 +21,7 @@ recorded numerical contract.
 
 ## 2. Root cause
 
-`kernel_bonsai25_q2_0` (`metal/bonsai25.metal:144-176`) decodes each 2-bit weight to
+`kernel_bonsai25_q2_0` (`metal/bonsai25.metal:158-187`) decodes each 2-bit weight to
 a float and multiplies it into eight independent scalar accumulators, one per
 token. Per 32-value half-block it does 32 decodes and up to 256 multiplies per
 row, and it re-reads `x` for every row and every token.

@@ -3912,7 +3912,7 @@ Status: **passing, measured on the M6; Studio comparison blocked on the model.**
 The dense Q2_0/PQ2_0 Metal path reached only a batched GEMV: four output rows
 and eight token columns per threadgroup, eight scalar FP32 accumulators, no
 simdgroup matrix operation. The dense-mm branch in `qwen4_gemv_rows` admits
-F32/F16 only and the Q8 branch admits Q8_0, so Q2_0/PQ2_0 fell through the
+F32, F16 and BF16 for larger batches, and the Q8 branch admits Q8_0, so Q2_0/PQ2_0 fell through the
 terminal type switch. The host already batched prefill into one
 `qwen4_graph_forward_tokens` call per 2048-token chunk; the kernel, not the
 host, was the per-token bottleneck.

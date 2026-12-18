@@ -11,9 +11,9 @@ Carried-commits: none (authored here)
 ---
  ds4.c                       |   9 +--
  ds4_metal.m                 |  63 ++++++++++---------
- metal/bonsai25.metal        |  40 +++++++-----
+ metal/bonsai25.metal        |  44 +++++++------
  tests/test_bonsai25_metal.c | 121 ++++++++++++++++--------------------
- 4 files changed, 118 insertions(+), 115 deletions(-)
+ 4 files changed, 120 insertions(+), 117 deletions(-)
 
 diff --git a/ds4.c b/ds4.c
 index 102f4d2d..58dfefeb 100644
@@ -151,7 +151,7 @@ index 37b20d8b..8a88408b 100644
          id<MTLCommandBuffer> cb = ds4_gpu_command_buffer(&owned);
          if (!cb) return 0;
 diff --git a/metal/bonsai25.metal b/metal/bonsai25.metal
-index b6abda4a..1314824e 100644
+index b6abda4a..af82e0f9 100644
 --- a/metal/bonsai25.metal
 +++ b/metal/bonsai25.metal
 @@ -102,8 +102,7 @@ struct bonsai25_pq2_0_block128 {
@@ -173,10 +173,14 @@ index b6abda4a..1314824e 100644
  }
  
  void bonsai25_dequantize_q2_0(device const bonsai25_q2_0_block64 * block, short il, thread float4x4 & reg) {
-@@ -141,6 +140,21 @@ kernel mul_mm_t kernel_mul_mm<
+@@ -139,8 +138,23 @@ kernel mul_mm_t kernel_mul_mm<
+         bonsai25_pq2_0_block128, 8, bonsai25_dequantize_pq2_0,
+         float, float4x4, float, float2x4>;
  
- // Four output rows per threadgroup, up to eight token columns per dispatch.
- // Each simdgroup owns one output row and each lane walks 32-value segments.
+-// Four output rows per threadgroup, up to eight token columns per dispatch.
+-// Each simdgroup owns one output row and each lane walks 32-value segments.
++// Four output rows and eight token columns per threadgroup. The scalar and
++// coefficient kernels share this row/token tiling.
 +static inline uint bonsai25_product_row(constant bonsai25_q2_0_args & args, uint group,
 +                                        uint simdgroup, thread uint & token0) {
 +    const uint token_groups = (args.tokens + 7u) / 8u;
@@ -246,7 +250,7 @@ index b6abda4a..1314824e 100644
  
  struct bonsai25_mtp_stage_args {
 diff --git a/tests/test_bonsai25_metal.c b/tests/test_bonsai25_metal.c
-index 2dcd00b0..3c822a26 100644
+index 2dcd00b0..96d00b4b 100644
 --- a/tests/test_bonsai25_metal.c
 +++ b/tests/test_bonsai25_metal.c
 @@ -287,11 +287,18 @@ static void check_q2_graph(uint32_t tokens, int fault) {
@@ -274,11 +278,11 @@ index 2dcd00b0..3c822a26 100644
  
 -static void check_pq2_product(uint32_t tokens, uint32_t cols, int recorded) {
 -    const uint32_t rows = 4;
-+typedef int (*bonsai25_tiled_entry)(ds4_gpu_tensor *, const ds4_gpu_tensor *, const void *,
++typedef int (*bonsai25_product_entry)(ds4_gpu_tensor *, const ds4_gpu_tensor *, const void *,
 +                                   uint64_t, uint64_t, uint32_t, uint32_t, uint32_t);
 +
 +static void check_pq2_product_with_entry(uint32_t tokens, uint32_t cols, int recorded, uint32_t rows,
-+                                         bonsai25_tiled_entry entry, const char *label) {
++                                         bonsai25_product_entry entry, const char *label) {
      const uint64_t row_bytes = (uint64_t)(cols / 128u) * 34u;
      const uint64_t packed_bytes = row_bytes * rows;
      require(q2_weight_map != NULL && q2_weight_map_bytes >= packed_bytes, "PQ2_0 mapped weight capacity");
@@ -359,7 +363,7 @@ index 2dcd00b0..3c822a26 100644
 +    check_pq2_product_with_entry(tokens, cols, 0, rows, ds4_gpu_bonsai25_pq2_0_tiled_tensor, "PQ2_0 tiled product");
 +}
 +
-+static void check_tiled_refusals_for(bonsai25_tiled_entry entry, uint32_t block_elems, uint32_t bad_cols) {
++static void check_tiled_refusals_for(bonsai25_product_entry entry, uint32_t block_elems, uint32_t bad_cols) {
      const uint32_t tokens = 9, cols = 128, rows = 4;
      float x[tokens * cols];
      for (uint32_t i = 0; i < tokens * cols; i++) x[i] = random_float();
