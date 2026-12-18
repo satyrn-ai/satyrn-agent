@@ -61,7 +61,7 @@ Carried-commits: none (authored here)
  create mode 100644 tests/test_bonsai25_host.c
 
 diff --git a/Makefile b/Makefile
-index ce1a706d..fa8c92df 100644
+index 4769e3d0..601ff6d4 100644
 --- a/Makefile
 +++ b/Makefile
 @@ -930,10 +930,10 @@ endif

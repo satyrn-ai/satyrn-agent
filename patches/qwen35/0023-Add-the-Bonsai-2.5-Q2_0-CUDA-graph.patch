@@ -21,7 +21,7 @@ Subject: [PATCH 23] Add the Bonsai 2.5 Q2_0 CUDA graph
  create mode 100644 tests/test_bonsai25_live.c
 
 diff --git a/Makefile b/Makefile
-index fa8c92df..1795e9ac 100644
+index 601ff6d4..1d2478b6 100644
 --- a/Makefile
 +++ b/Makefile
 @@ -914,6 +914,16 @@ tests/test_qwen35_cuda_attention: tests/test_qwen35_cuda_attention.o tests/qwen3

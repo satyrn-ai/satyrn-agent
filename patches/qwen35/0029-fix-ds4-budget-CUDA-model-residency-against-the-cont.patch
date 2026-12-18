@@ -56,7 +56,7 @@ Carried-commits: none (authored here)
  create mode 100644 ds4_residency.h
 
 diff --git a/Makefile b/Makefile
-index a96a4e02..1f0e10c5 100644
+index 05bf0eba..e740065a 100644
 --- a/Makefile
 +++ b/Makefile
 @@ -936,7 +936,7 @@ test-bonsai25-mtp-cuda: tests/test_bonsai25_mtp_cuda
@@ -86,7 +86,7 @@ index a96a4e02..1f0e10c5 100644
  	$(CC) $(CFLAGS) -Wno-unused-function -DDS4_NO_GPU -c -o $@ ds4.c
  
  ds4_cli_cpu.o: ds4_cli.c ds4.h ds4_ssd.h ds4_distributed.h ds4_help.h ds4_prompt_prefix.h linenoise.h
-@@ -1444,7 +1444,7 @@ tests/test_dflash_live: tests/test_dflash_live.o $(CORE_OBJS)
+@@ -1452,7 +1452,7 @@ tests/test_dflash_live: tests/test_dflash_live.o $(CORE_OBJS)
  
  ds4.o ds4_cpu.o ds4_cpu_test_hooks.o ds4_cuda_test_hooks.o ds4_metal.o ds4_cuda.o ds4_rocm.o tests/test_qwen4_cuda.o tests/test_qwen4_kernels.o tests/test_qwen4_ngram_state.o tests/test_qwen4_mtp_prefill.o tests/test_qwen4_mtp_policy.o tests/test_qwen4_memory.o: ds4_qwen4_vision.h
  

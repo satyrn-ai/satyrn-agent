@@ -36,7 +36,7 @@ families, which preprocessing cannot see.  It runs from 'make test'.
  create mode 100755 tests/test_backend_link_surface.sh
 
 diff --git a/Makefile b/Makefile
-index c350d786..e60afa12 100644
+index 36e36150..6844c30d 100644
 --- a/Makefile
 +++ b/Makefile
 @@ -69,7 +69,7 @@ DS4_LINK_LIBS ?= $(CUDA_LDLIBS)
@@ -48,7 +48,7 @@ index c350d786..e60afa12 100644
  
  ifeq ($(UNAME_S),Darwin)
  .PHONY: metal-decode-schedule-bench metal-prefill-variant-bench session-concurrency-bench check-mxfp4-half-lut
-@@ -1721,9 +1721,17 @@ test-web-recovery: tests/test_web_recovery
+@@ -1729,9 +1729,17 @@ test-web-recovery: tests/test_web_recovery
  tests/test_web_recovery: tests/test_web_recovery.c ds4_web.c ds4_web.h
  	$(CC) $(CFLAGS) -Wno-unused-function -o $@ tests/test_web_recovery.c
  

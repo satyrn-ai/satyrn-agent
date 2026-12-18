@@ -23,7 +23,7 @@ class MTPMode(StrEnum):
 
 
 class ReasoningEffort(StrEnum):
-    """The reasoning-effort values exposed by Bonsai's chat template."""
+    """Reasoning-effort values exposed by the Qwen4 and Bonsai chat templates."""
 
     XHIGH = "xhigh"
     MEDIUM = "medium"

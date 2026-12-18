@@ -19,7 +19,7 @@ Carried-commits: none (authored here)
  create mode 100644 tests/test_bonsai25_rms_norm_dispatch.c
 
 diff --git a/Makefile b/Makefile
-index 64fb6f13..c350d786 100644
+index d3bc410b..36e36150 100644
 --- a/Makefile
 +++ b/Makefile
 @@ -921,9 +921,18 @@ tests/test_bonsai25_cuda.o: tests/test_bonsai25_cuda.c tests/bonsai25_test.h tes

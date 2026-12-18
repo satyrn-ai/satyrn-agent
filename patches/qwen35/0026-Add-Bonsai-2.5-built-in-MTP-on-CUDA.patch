@@ -20,7 +20,7 @@ Carried-commits: none (authored here)
  create mode 100644 tests/test_bonsai25_mtp.c
 
 diff --git a/Makefile b/Makefile
-index 1795e9ac..a96a4e02 100644
+index 1d2478b6..05bf0eba 100644
 --- a/Makefile
 +++ b/Makefile
 @@ -924,6 +924,16 @@ tests/test_bonsai25_cuda: tests/test_bonsai25_cuda.o tests/bonsai25_test.o tests

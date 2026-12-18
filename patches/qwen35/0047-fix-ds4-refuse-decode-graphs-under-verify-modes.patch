@@ -38,10 +38,10 @@ Carried-commits: none (authored here)
  create mode 100644 tests/test_qwen35_verify_graph_live.c
 
 diff --git a/Makefile b/Makefile
-index 9b5710ae..64fb6f13 100644
+index 80ded636..d3bc410b 100644
 --- a/Makefile
 +++ b/Makefile
-@@ -1417,6 +1417,24 @@ tests/test_qwen35_verify_live.o: tests/test_qwen35_verify_live.c ds4.h
+@@ -1425,6 +1425,24 @@ tests/test_qwen35_verify_live.o: tests/test_qwen35_verify_live.c ds4.h
  tests/test_qwen35_verify_live: tests/test_qwen35_verify_live.o $(CORE_OBJS)
  	$(CC) $(CFLAGS) -o $@ $^ $(METAL_LDLIBS)
  
