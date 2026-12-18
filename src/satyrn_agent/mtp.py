@@ -121,7 +121,7 @@ def resolve_think_mode(
     *,
     think: int,
     supports_effort: bool | None,
-    model_family: ModelFamily = ModelFamily.BONSAI25,
+    model_family: ModelFamily,
 ) -> int:
     """Apply an explicit reasoning effort without changing unset behavior.
 

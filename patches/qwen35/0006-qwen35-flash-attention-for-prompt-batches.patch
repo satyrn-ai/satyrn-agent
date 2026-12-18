@@ -17,10 +17,10 @@ Carried-commits: 334a9a3 6d985f6 dccb545
  5 files changed, 689 insertions(+), 6 deletions(-)
 
 diff --git a/ds4.c b/ds4.c
-index a5ae5abe..19ae88bf 100644
+index a639eedb..f98d655a 100644
 --- a/ds4.c
 +++ b/ds4.c
-@@ -63184,7 +63184,11 @@ static bool qwen4_graph_stage_inputs(ds4_qwen4_gpu_graph *g, const ds4_model *m,
+@@ -63185,7 +63185,11 @@ static bool qwen4_graph_stage_inputs(ds4_qwen4_gpu_graph *g, const ds4_model *m,
   * RMS-normed q and k with partial NeoX rope, f16 K/V, softmax(qk/sqrt(D))v
   * times sigmoid(gate), then the output projection.  attn_slot numbers the
   * attention layers; under a verify, row t takes the key splits of a decode
@@ -33,7 +33,7 @@ index a5ae5abe..19ae88bf 100644
  static bool qwen35_graph_attention(ds4_qwen4_gpu_graph *g, const ds4_model *m, const ds4_layer_weights *l,
                                     uint32_t il, uint32_t pos0, uint32_t T, uint32_t attn_slot) {
      const float scale = 1.0f / sqrtf((float)DS4_N_HEAD_DIM);
-@@ -63203,6 +63207,9 @@ static bool qwen35_graph_attention(ds4_qwen4_gpu_graph *g, const ds4_model *m, c
+@@ -63204,6 +63208,9 @@ static bool qwen35_graph_attention(ds4_qwen4_gpu_graph *g, const ds4_model *m, c
                                              g->pos3, g->qwen35_verify_table, (uint64_t)attn_slot * 8u,
                                              g->qwen35_verify_part, T, DS4_N_HEAD, DS4_N_HEAD_KV, DS4_N_HEAD_DIM,
                                              pos0, scale) != 0
@@ -84,7 +84,7 @@ index 691d9dc2..0d2b44af 100644
          ds4_gpu_tensor *gated, ds4_gpu_tensor *normed, const ds4_gpu_tensor *R,
          const ds4_gpu_tensor *key, const ds4_gpu_tensor *value,
 diff --git a/ds4_metal.m b/ds4_metal.m
-index 707c28ba..52d286a4 100644
+index eec50685..66257a06 100644
 --- a/ds4_metal.m
 +++ b/ds4_metal.m
 @@ -21782,7 +21782,10 @@ int ds4_gpu_matmul_q6_K_mm_tensor(
@@ -127,7 +127,7 @@ index 707c28ba..52d286a4 100644
  #define QWEN4_ATTN_NSG 6
  #define QWEN4_ATTN_MAX_SPLITS 64
  #define QWEN4_ATTN_ROWS_MAX 64     /* decode batch rows the attention rows kernels take */
-@@ -53091,6 +53101,46 @@ int ds4_gpu_qwen35_attn_prep_tensor(
+@@ -53093,6 +53103,46 @@ int ds4_gpu_qwen35_attn_prep_tensor(
                            MTLSizeMake(n_head + n_head_kv, n_tokens, 1), MTLSizeMake(32, 1, 1), 0);
  }
  
@@ -174,7 +174,7 @@ index 707c28ba..52d286a4 100644
  int ds4_gpu_qwen4_idx_block_key_tensor(
          ds4_gpu_tensor *block_key, const ds4_gpu_tensor *ik_cache, const ds4_gpu_tensor *pos3,
          const void *model_map, uint64_t model_size, uint64_t g_ik_offset,
-@@ -55056,6 +55106,8 @@ static void qwen4_batch_release_scratch(void) {
+@@ -55058,6 +55108,8 @@ static void qwen4_batch_release_scratch(void) {
      ds4_gpu_tensor_free(g_qwen4_gdn_slots);
      g_qwen4_dense_mm_partials = g_qwen4_gdn_slots = NULL;
      g_qwen4_dense_mm_partials_bytes = 0;

@@ -9,6 +9,7 @@ from jsonschema import Draft202012Validator
 
 import satyrn_agent
 from satyrn_agent import config_from_dict
+from satyrn_agent._native import DFlashPolicyNative
 from satyrn_agent.config import (
     DFlashMode,
     ModelFamily,
@@ -19,6 +20,7 @@ from satyrn_agent.config import (
     ThinkBudgetConfig,
     ThinkCloseMode,
 )
+from satyrn_agent.controller import RuntimeController, RuntimeState
 from satyrn_agent.errors import ConfigurationError
 from satyrn_agent.mtp import ResolvedMTPPolicy, resolve_mtp_policy, resolve_think_mode
 from tests.e2e.model_free._runner import run_scenario
@@ -259,7 +261,32 @@ def test_qwen4_reasoning_effort_uses_upstream_max_for_xhigh() -> None:
         == ThinkMode.MEDIUM
     )
     config = SatyrnConfig(reasoning_effort=ReasoningEffort.XHIGH)
-    assert resolve_think_mode(config, think=ThinkMode.HIGH, supports_effort=True) == ThinkMode.HIGH
+    assert (
+        resolve_think_mode(
+            config,
+            think=ThinkMode.HIGH,
+            supports_effort=True,
+            model_family=ModelFamily.QWEN35,
+        )
+        == ThinkMode.HIGH
+    )
+
+
+def test_controller_rejects_unknown_model_family() -> None:
+    controller = RuntimeController.__new__(RuntimeController)
+    controller._family = cast("ModelFamily", json.loads('"future-family"'))
+    controller._config = SatyrnConfig()
+    controller._backend = "metal"
+    controller._native = cast("DFlashPolicyNative", object())
+
+    with pytest.raises(ConfigurationError, match="unsupported model family future-family"):
+        controller._select(
+            0,
+            0,
+            DFlashMode.OFF,
+            MTPMode.OFF,
+            cast("RuntimeState", object()),
+        )
 
 
 def _policy(

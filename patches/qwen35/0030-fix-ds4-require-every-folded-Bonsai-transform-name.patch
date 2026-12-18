@@ -16,10 +16,10 @@ Carried-commits: none (authored here)
  2 files changed, 19 insertions(+), 1 deletion(-)
 
 diff --git a/ds4.c b/ds4.c
-index 07347ecd..e3c4ac91 100644
+index a7afc459..ee12a5c5 100644
 --- a/ds4.c
 +++ b/ds4.c
-@@ -8413,6 +8413,16 @@ static bool bonsai25_validate_fingerprint(const ds4_model *m, const char **error
+@@ -8399,6 +8399,16 @@ static bool bonsai25_validate_fingerprint(const ds4_model *m, const char **error
                                   &folded_type, error)) {
          return false;
      }

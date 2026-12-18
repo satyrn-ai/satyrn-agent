@@ -34,10 +34,10 @@ Carried-commits: none (authored here)
  6 files changed, 276 insertions(+), 8 deletions(-)
 
 diff --git a/ds4.c b/ds4.c
-index 8632bfa4..953532c4 100644
+index e215fc50..293eb01a 100644
 --- a/ds4.c
 +++ b/ds4.c
-@@ -79371,6 +79371,17 @@ int ds4_engine_model_variant(const ds4_engine *e) {
+@@ -79357,6 +79357,17 @@ int ds4_engine_model_variant(const ds4_engine *e) {
      return DS4_MODEL_VARIANT;
  }
  
@@ -55,7 +55,7 @@ index 8632bfa4..953532c4 100644
  bool ds4_engine_has_reasoning_effort(ds4_engine *e) {
      (void)e;
      return g_ds4_qwen_reasoning_effort;
-@@ -94129,6 +94140,53 @@ static void ds4_builtin_mtp_record_commit(ds4_builtin_mtp *m, int n_draft, int n
+@@ -94115,6 +94126,53 @@ static void ds4_builtin_mtp_record_commit(ds4_builtin_mtp *m, int n_draft, int n
      if ((uint64_t)n_draft > accepted) m->discarded_tails += (uint64_t)n_draft - accepted;
  }
  
@@ -109,7 +109,7 @@ index 8632bfa4..953532c4 100644
  int ds4_session_builtin_mtp_configure(ds4_session *s, int mode, int draft_tokens, float p_min,
                                        char *err, size_t errlen) {
      if (!s) {
-@@ -94161,9 +94219,7 @@ int ds4_session_builtin_mtp_configure(ds4_session *s, int mode, int draft_tokens
+@@ -94147,9 +94205,7 @@ int ds4_session_builtin_mtp_configure(ds4_session *s, int mode, int draft_tokens
              payload_set_err(err, errlen, "built-in MTP cannot be enabled with a DFlash drafter");
              return 1;
          }
@@ -121,7 +121,7 @@ index 8632bfa4..953532c4 100644
          }
          if (!g->bmtp) {
 diff --git a/ds4.h b/ds4.h
-index 8240bc3e..4a2cb8d6 100644
+index 2b2077a4..5ae4ac4c 100644
 --- a/ds4.h
 +++ b/ds4.h
 @@ -349,6 +349,9 @@ int ds4_engine_model_id(ds4_engine *e);
@@ -168,7 +168,7 @@ index 7cee9735..070e1dde 100644
  ds4_gpu_tensor *ds4_gpu_tensor_alloc(uint64_t bytes);
  ds4_gpu_tensor *ds4_gpu_tensor_alloc_managed(uint64_t bytes);
 diff --git a/ds4_metal.m b/ds4_metal.m
-index 1d1489d7..83ec22ce 100644
+index ea3584d3..a3832192 100644
 --- a/ds4_metal.m
 +++ b/ds4_metal.m
 @@ -2865,6 +2865,11 @@ static bool ds4_gpu_qwen4_legacy_moe_tuning(void) {

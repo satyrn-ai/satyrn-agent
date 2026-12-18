@@ -15,7 +15,7 @@ that selection (0.15 ms/token) is not the on-mode stall.
  3 files changed, 47 insertions(+)
 
 diff --git a/ds4.c b/ds4.c
-index 4bcfe2ac..51d0883e 100644
+index 77d2180f..10d046d2 100644
 --- a/ds4.c
 +++ b/ds4.c
 @@ -410,6 +410,13 @@ int         g_n_gpus = 0;
@@ -32,7 +32,7 @@ index 4bcfe2ac..51d0883e 100644
  #if defined(DS4_NO_GPU)
  /* CPU-only accessor fallbacks for the public session getters.
   *
-@@ -64924,10 +64931,25 @@ static bool qwen35_graph_mlp_tail(ds4_qwen4_gpu_graph *g, const ds4_model *m,
+@@ -64909,10 +64916,25 @@ static bool qwen35_graph_mlp_tail(ds4_qwen4_gpu_graph *g, const ds4_model *m,
   * with the GDN mixer on 3 of every 4 layers and gated attention on the
   * rest; logits = output(rmsnorm(R) * output_norm).  Same contract as
   * qwen4_graph_forward_tokens. */
@@ -58,7 +58,7 @@ index 4bcfe2ac..51d0883e 100644
      bool ok = true;
      const uint32_t verify = qwen35_graph_verify_select(g, T, &ok);
      if (!ok) return false;
-@@ -64999,7 +65021,10 @@ static bool qwen35_graph_forward_tokens(ds4_qwen4_gpu_graph *g, const ds4_model
+@@ -64984,7 +65006,10 @@ static bool qwen35_graph_forward_tokens(ds4_qwen4_gpu_graph *g, const ds4_model
      if (!ds4_gpu_end_commands()) ok = false;
      if (ok && verify_call) {
          const uint64_t row_bytes = (uint64_t)DS4_N_VOCAB * sizeof(float);
@@ -69,7 +69,7 @@ index 4bcfe2ac..51d0883e 100644
          if (ok && logits_out) {
              if (all_rows) memcpy(logits_out, g->qwen35_verify_host, (size_t)((uint64_t)T * row_bytes));
              else memcpy(logits_out, (const char *)g->qwen35_verify_host + (uint64_t)(T - 1u) * row_bytes,
-@@ -65008,6 +65033,7 @@ static bool qwen35_graph_forward_tokens(ds4_qwen4_gpu_graph *g, const ds4_model
+@@ -64993,6 +65018,7 @@ static bool qwen35_graph_forward_tokens(ds4_qwen4_gpu_graph *g, const ds4_model
      } else if (ok && logits_out) {
          ok = ds4_gpu_tensor_read(g->logits, 0, logits_out, (uint64_t)rows * DS4_N_VOCAB * sizeof(float)) != 0;
      }
@@ -77,7 +77,7 @@ index 4bcfe2ac..51d0883e 100644
      if (ok && !g->qwen35_no_write_back) g->pos += T;
      if (ok) qwen35_graph_dflash_end(g, pos0, T, !g->qwen35_no_write_back);
      return ok;
-@@ -94791,6 +94817,13 @@ int ds4_session_decode_graph_counters(ds4_session *s, uint64_t *captures, uint64
+@@ -94776,6 +94802,13 @@ int ds4_session_decode_graph_counters(ds4_session *s, uint64_t *captures, uint64
      return 0;
  }
  
@@ -92,10 +92,10 @@ index 4bcfe2ac..51d0883e 100644
                                      uint32_t *attention_layers) {
      if (!s) return 1;
 diff --git a/ds4.h b/ds4.h
-index f7144dcb..59ac4856 100644
+index 7845902c..a99ca7f9 100644
 --- a/ds4.h
 +++ b/ds4.h
-@@ -770,6 +770,10 @@ int  ds4_session_decode_graph_counters(ds4_session *s, uint64_t *captures, uint6
+@@ -771,6 +771,10 @@ int  ds4_session_decode_graph_counters(ds4_session *s, uint64_t *captures, uint6
  /* Gated-attention trunk layers and the replays of one decode island.  Island 3
   * is the attention prefix, which must replay once per attention layer per
   * token; the engine owns the layer count so a gate never hardcodes it. */

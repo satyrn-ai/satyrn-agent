@@ -126,7 +126,7 @@ Each row is keyed by its immutable old ID. `subsumed` removes duplicate upstream
 
 ## Migration result
 
-Rebuilt and exported 3 common plus 70 qwen35 patches through `ds4-export`. Both `ds4-check --common-only` and `ds4-check --model qwen35` reconstruct from the pristine new pin. A Metal `ds4-check --model qwen35 --build` through the external ds4-py stack passed, and `ds4py check` reports 58 required bindings and valid layouts. `make test-qwen4-variant-contract` passed on the reconstructed source before export. The common directory remains nonempty, so the conditional empty-common tooling change was not needed.
+Rebuilt and exported 3 common plus 69 qwen35 patches through `ds4-export`. All 105 old IDs remain accounted for across the 72 new files. Both `ds4-check --common-only` and `ds4-check --model qwen35` reconstruct from the pristine new pin. A Metal `ds4-check --model qwen35 --build` through the external ds4-py stack passed, and `ds4py check` reports 58 required bindings and valid layouts. The variant, exact PLE-array, and host-sampling tests pass on the repaired series; dense qwen35/0001 also compiles as `ds4_cpu.o`. The common directory remains nonempty, so the conditional empty-common tooling change was not needed.
 
 ## Integration commits
 
@@ -135,8 +135,7 @@ These new commits resolve upstream conflicts or add migration assertions and hav
 | New ID | Purpose |
 | --- | --- |
 | qwen35/0021 | Pin Qwen4=7, dense qwen35=8, Bonsai=9 and add the fused-entry fixture. |
-| qwen35/0069 | Validate the migrated native contract after the Bonsai header move. |
-| qwen35/0070 | Preserve dense attention prep alongside upstream cache preparation. |
+| qwen35/0069 | Verify that Qwen4 keeps upstream thinking/non-thinking sampling defaults while dense qwen35 retains its legacy defaults. |
 
 ## Evidence separation
 

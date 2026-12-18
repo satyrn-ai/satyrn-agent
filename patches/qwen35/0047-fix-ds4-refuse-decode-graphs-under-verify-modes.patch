@@ -38,10 +38,10 @@ Carried-commits: none (authored here)
  create mode 100644 tests/test_qwen35_verify_graph_live.c
 
 diff --git a/Makefile b/Makefile
-index 756fc4f6..c68e46c0 100644
+index 9b5710ae..64fb6f13 100644
 --- a/Makefile
 +++ b/Makefile
-@@ -1407,6 +1407,24 @@ tests/test_qwen35_verify_live.o: tests/test_qwen35_verify_live.c ds4.h
+@@ -1417,6 +1417,24 @@ tests/test_qwen35_verify_live.o: tests/test_qwen35_verify_live.c ds4.h
  tests/test_qwen35_verify_live: tests/test_qwen35_verify_live.o $(CORE_OBJS)
  	$(CC) $(CFLAGS) -o $@ $^ $(METAL_LDLIBS)
  
@@ -67,10 +67,10 @@ index 756fc4f6..c68e46c0 100644
  # DS4_QWEN35_MODEL=<gguf> DS4_QWEN35_PROMPTS=<jsonl> DS4_QWEN35_FILLER=<text>,
  # DS4_QWEN35_VERIFY_LIVE_ARGS for --first, --prompts, --depths, --ctx
 diff --git a/ds4.c b/ds4.c
-index 11ead39b..4368f144 100644
+index d32b676d..a3a7cf64 100644
 --- a/ds4.c
 +++ b/ds4.c
-@@ -63632,13 +63632,14 @@ static bool qwen4_graph_attention_dispatch(ds4_qwen4_gpu_graph *g, uint32_t il,
+@@ -63618,13 +63618,14 @@ static bool qwen4_graph_attention_dispatch(ds4_qwen4_gpu_graph *g, uint32_t il,
  
  /* Capture the position-independent GDN subgraph when every value its kernels
   * bake in is stable.  The fused front is the one qwen4_graph_fused selects,
@@ -92,7 +92,7 @@ index 11ead39b..4368f144 100644
  static bool qwen4_graph_linear(ds4_qwen4_gpu_graph *g, const ds4_model *m,
                                 const ds4_layer_weights *l, uint32_t il, uint32_t T) {
  #if defined(DS4_HAS_QWEN4_GPU)
-@@ -63650,6 +63651,7 @@ static bool qwen4_graph_linear(ds4_qwen4_gpu_graph *g, const ds4_model *m,
+@@ -63636,6 +63637,7 @@ static bool qwen4_graph_linear(ds4_qwen4_gpu_graph *g, const ds4_model *m,
          T != 0u && T <= 8u &&
          qwen4_graph_fused(g, T) &&
          !g->snap_after_first && !g->snap_after_second &&

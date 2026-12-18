@@ -72,7 +72,7 @@ Carried-commits: none (authored here)
  create mode 100644 cuda/mmq/ds4_bonsai25_fwht.cu
 
 diff --git a/Makefile b/Makefile
-index 1d45bcc1..756fc4f6 100644
+index 8c6656d4..9b5710ae 100644
 --- a/Makefile
 +++ b/Makefile
 @@ -52,7 +52,7 @@ endif
@@ -93,7 +93,7 @@ index 1d45bcc1..756fc4f6 100644
  	$(NVCC) $(NVCCFLAGS) -std=c++17 -I. -c -o $@ $<
  
  tests/test_cuda_q8_0_gemv: tests/test_cuda_q8_0_gemv.o ds4_cuda.o ds4_image.o $(MMQ_OBJS)
-@@ -1434,7 +1434,7 @@ tests/test_dflash_live: tests/test_dflash_live.o $(CORE_OBJS)
+@@ -1444,7 +1444,7 @@ tests/test_dflash_live: tests/test_dflash_live.o $(CORE_OBJS)
  
  ds4.o ds4_cpu.o ds4_cpu_test_hooks.o ds4_cuda_test_hooks.o ds4_metal.o ds4_cuda.o ds4_rocm.o tests/test_qwen4_cuda.o tests/test_qwen4_kernels.o tests/test_qwen4_ngram_state.o tests/test_qwen4_mtp_prefill.o tests/test_qwen4_mtp_policy.o tests/test_qwen4_memory.o: ds4_qwen4_vision.h
  
@@ -102,7 +102,7 @@ index 1d45bcc1..756fc4f6 100644
  	$(NVCC) $(NVCCFLAGS) -c -o $@ ds4_cuda.cu
  
  # Vendored mmq pieces (see cuda/mmq/VENDOR.md).  ds4_mmq.cu transitively
-@@ -1443,12 +1443,15 @@ ds4_cuda.o: ds4_cuda.cu ds4_gpu.h ds4_residency.h ds4_gpu_copy.h ds4_gpu_tp.h ds
+@@ -1453,12 +1453,15 @@ ds4_cuda.o: ds4_cuda.cu ds4_gpu.h ds4_residency.h ds4_gpu_copy.h ds4_gpu_tp.h ds
  cuda/mmq/ds4_ggml_stubs.o: cuda/mmq/ds4_ggml_stubs.cu cuda/mmq/ds4_ggml_stubs.h cuda/mmq/common.cuh
  	$(NVCC) $(NVCCFLAGS) -std=c++17 $(MMQ_INCLUDES) -c -o $@ $<
  
@@ -609,10 +609,10 @@ index e5a620d7..8e3b0dbe 100644
      const void  * W0_q4_K,
      const void  * W1_q4_K,
 diff --git a/ds4.c b/ds4.c
-index e3c4ac91..1a115b08 100644
+index ee12a5c5..009da771 100644
 --- a/ds4.c
 +++ b/ds4.c
-@@ -63361,6 +63361,34 @@ static bool bonsai25_graph_transform(const ds4_qwen4_gpu_graph *g, const ds4_ten
+@@ -63347,6 +63347,34 @@ static bool bonsai25_graph_transform(const ds4_qwen4_gpu_graph *g, const ds4_ten
  static bool qwen4_graph_gemv(const ds4_qwen4_gpu_graph *g, ds4_gpu_tensor *out, const ds4_model *m,
                               const ds4_tensor *w, const ds4_gpu_tensor *x, uint32_t n_tok) {
      if (g->bonsai_signs && w->bonsai_transform) {

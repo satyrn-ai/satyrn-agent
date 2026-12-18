@@ -9,14 +9,14 @@ Retire-when: upstream has both
 Carried-commits: 8b70f74
 ---
  ds4.c | 7 ++++++-
- ds4.h | 4 ++--
- 2 files changed, 8 insertions(+), 3 deletions(-)
+ ds4.h | 5 +++--
+ 2 files changed, 9 insertions(+), 3 deletions(-)
 
 diff --git a/ds4.c b/ds4.c
-index 09d66a5c..c333d55f 100644
+index 1577ad67..cf581cf2 100644
 --- a/ds4.c
 +++ b/ds4.c
-@@ -66685,7 +66685,7 @@ static uint64_t qwen35_payload_tensor_bytes(uint32_t rows);
+@@ -66686,7 +66686,7 @@ static uint64_t qwen35_payload_tensor_bytes(uint32_t rows);
  #endif
  
  bool ds4_session_supports_payload(ds4_session *s) {
@@ -29,7 +29,7 @@ index 09d66a5c..c333d55f 100644
      if (ds4_engine_is_glm_dsa(e)) {
          *top_p = 0.95f;
          *min_p = 0.0f;
-+    } else if (ds4_engine_is_qwen4(e)) {
++    } else if (ds4_engine_is_qwen4(e) && !ds4_engine_is_qwen4_35b(e)) {
 +        *temperature = 0.6f;
 +        *top_k = 20;
 +        *top_p = 0.95f;
@@ -38,17 +38,18 @@ index 09d66a5c..c333d55f 100644
  }
  
 diff --git a/ds4.h b/ds4.h
-index c862df01..77585f5d 100644
+index c862df01..f53072d9 100644
 --- a/ds4.h
 +++ b/ds4.h
-@@ -324,8 +324,8 @@ bool ds4_engine_is_glm53(ds4_engine *e);
+@@ -324,8 +324,9 @@ bool ds4_engine_is_glm53(ds4_engine *e);
  bool ds4_engine_is_qwen4(ds4_engine *e);
  bool ds4_engine_is_qwen4_35b(ds4_engine *e);
  /* The sampler defaults for the loaded model: the generic DS4_DEFAULT_*
 - * values, overridden per family as the CLI does. For hosts that sample
 - * themselves. */
-+ * values, overridden per family as the CLI does (Qwen: 0.6, top_k 20,
-+ * 0.95, 0). For hosts that sample themselves. */
++ * values, overridden for dense qwen35/Bonsai (dense: 0.6, top_k 20, 0.95, 0;
++ * Bonsai thinking: 1.0 with the same other values). Upstream Qwen4-35B uses
++ * ds4_apply_qwen4_sampling_defaults instead of this legacy extension. */
  void ds4_engine_sampling_defaults(ds4_engine *e, float *temperature,
                                    int *top_k, float *top_p, float *min_p);
  /* Qwen3.8 reasoning-effort system instruction for a think mode (NULL when none) */

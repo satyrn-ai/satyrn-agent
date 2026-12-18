@@ -32,7 +32,7 @@ Carried-commits: none (authored here)
  create mode 100644 ds4_qwen4_gdn_f32.h
 
 diff --git a/Makefile b/Makefile
-index 348f0215..1d45bcc1 100644
+index 5fe194c9..8c6656d4 100644
 --- a/Makefile
 +++ b/Makefile
 @@ -915,7 +915,7 @@ tests/test_qwen35_cuda_attention: tests/test_qwen35_cuda_attention.o tests/qwen3
@@ -44,7 +44,7 @@ index 348f0215..1d45bcc1 100644
  	$(CC) $(QUALITY_CFLAGS) -D_GNU_SOURCE -I. -c -o $@ $<
  
  tests/test_bonsai25_cuda: tests/test_bonsai25_cuda.o tests/bonsai25_test.o tests/qwen35_cuda_test.o ds4_cuda.o ds4_image.o $(MMQ_OBJS)
-@@ -1434,7 +1434,7 @@ tests/test_dflash_live: tests/test_dflash_live.o $(CORE_OBJS)
+@@ -1444,7 +1444,7 @@ tests/test_dflash_live: tests/test_dflash_live.o $(CORE_OBJS)
  
  ds4.o ds4_cpu.o ds4_cpu_test_hooks.o ds4_cuda_test_hooks.o ds4_metal.o ds4_cuda.o ds4_rocm.o tests/test_qwen4_cuda.o tests/test_qwen4_kernels.o tests/test_qwen4_ngram_state.o tests/test_qwen4_mtp_prefill.o tests/test_qwen4_mtp_policy.o tests/test_qwen4_memory.o: ds4_qwen4_vision.h
  

@@ -83,10 +83,10 @@ index 679925f5..b017efdd 100644
  	$(CC) $(CFLAGS) -c -o $@ ds4.c
  
 diff --git a/ds4.c b/ds4.c
-index b8953e4f..df9710d4 100644
+index 93661318..13770cc9 100644
 --- a/ds4.c
 +++ b/ds4.c
-@@ -61635,11 +61635,6 @@ static bool qwen35_graph_dense_ok(const ds4_tensor *t) {
+@@ -61636,11 +61636,6 @@ static bool qwen35_graph_dense_ok(const ds4_tensor *t) {
  }
  
  static bool qwen35_graph_weights_supported(const ds4_weights *w) {
@@ -98,7 +98,7 @@ index b8953e4f..df9710d4 100644
      if (!qwen35_graph_dense_ok(w->token_embd) || !qwen35_graph_dense_ok(w->output) || !w->output_norm) {
          fprintf(stderr, "ds4: qwen35 GPU graph: unsupported embedding or output head type\n");
          return false;
-@@ -61668,7 +61663,6 @@ static bool qwen35_graph_weights_supported(const ds4_weights *w) {
+@@ -61669,7 +61664,6 @@ static bool qwen35_graph_weights_supported(const ds4_weights *w) {
          }
      }
      return true;
@@ -106,7 +106,7 @@ index b8953e4f..df9710d4 100644
  }
  
  /* The Metal graph runs a subset of what the loader accepts. */
-@@ -61775,6 +61769,7 @@ static void qwen35_dflash_free(ds4_qwen35_dflash *d) {
+@@ -61776,6 +61770,7 @@ static void qwen35_dflash_free(ds4_qwen35_dflash *d) {
      free(d);
  }
  
@@ -114,7 +114,7 @@ index b8953e4f..df9710d4 100644
  /* The drafter state of a session whose engine holds a drafter: the capture
   * ring (200 MiB at the 27B's width and five taps), the K/V rings (40 MiB),
   * the injection's sub-batch buffers and one draft block's activations. */
-@@ -61817,6 +61812,7 @@ static ds4_qwen35_dflash *qwen35_dflash_alloc(const ds4_dflash_weights *dw, cons
+@@ -61818,6 +61813,7 @@ static ds4_qwen35_dflash *qwen35_dflash_alloc(const ds4_dflash_weights *dw, cons
      }
      return d;
  }
@@ -122,7 +122,7 @@ index b8953e4f..df9710d4 100644
  
  static void qwen4_graph_free(ds4_qwen4_gpu_graph *g) {
      if (!g) return;
-@@ -62576,13 +62572,10 @@ static bool qwen4_graph_linear(ds4_qwen4_gpu_graph *g, const ds4_model *m, const
+@@ -62577,13 +62573,10 @@ static bool qwen4_graph_linear(ds4_qwen4_gpu_graph *g, const ds4_model *m, const
                                             g->snap_after_first ? g->snap_lin_state[il] : NULL, 0u,
                                             g->snap_after_second ? g->snap2_lin_state[il] : NULL, 1u) != 0;
      }
@@ -137,7 +137,7 @@ index b8953e4f..df9710d4 100644
          ok = ds4_gpu_qwen4_gdn_out_tensor(g->lin_o, g->z, m->map, m->size, l->lin_norm->abs_offset, T,
                                            DS4_N_LIN_V_HEAD, DS4_N_LIN_HEAD_DIM, DS4_RMS_EPS) != 0;
      }
-@@ -63179,7 +63172,6 @@ static bool qwen4_graph_stage_inputs(ds4_qwen4_gpu_graph *g, const ds4_model *m,
+@@ -63180,7 +63173,6 @@ static bool qwen4_graph_stage_inputs(ds4_qwen4_gpu_graph *g, const ds4_model *m,
             qwen4_graph_stage_ple(g, m, tokens, T, prefetched_ple);
  }
  
@@ -145,7 +145,7 @@ index b8953e4f..df9710d4 100644
  /* Dense qwen35 gated GQA attention over positions 0..pos: [q|gate] per head,
   * RMS-normed q and k with partial NeoX rope, f16 K/V, softmax(qk/sqrt(D))v
   * times sigmoid(gate), then the output projection.  attn_slot numbers the
-@@ -63207,26 +63199,36 @@ static bool qwen35_graph_attention(ds4_qwen4_gpu_graph *g, const ds4_model *m, c
+@@ -63208,26 +63200,36 @@ static bool qwen35_graph_attention(ds4_qwen4_gpu_graph *g, const ds4_model *m, c
                                            pos0, g->ctx_cap, DS4_ROPE_FREQ_BASE, DS4_RMS_EPS))) {
          return false;
      }
@@ -196,7 +196,7 @@ index b8953e4f..df9710d4 100644
  /* The verify mode of one qwen35 forward.  The session's DFlash mode MMA
   * takes every forward of 1..8 rows.  Off, the diagnostics decide (read per
   * call, as the attention split keys are, so a tool can switch them per
-@@ -63295,6 +63297,8 @@ static bool qwen35_graph_verify_alloc(ds4_qwen4_gpu_graph *g) {
+@@ -63296,6 +63298,8 @@ static bool qwen35_graph_verify_alloc(ds4_qwen4_gpu_graph *g) {
      return true;
  }
  
@@ -205,7 +205,7 @@ index b8953e4f..df9710d4 100644
  /* Embedding rows dequantized on the host into R, and text rope positions. */
  static bool qwen35_graph_stage_inputs(ds4_qwen4_gpu_graph *g, const ds4_model *m, const ds4_weights *w,
                                        const int *tokens, uint32_t T) {
-@@ -63308,6 +63312,7 @@ static bool qwen35_graph_stage_inputs(ds4_qwen4_gpu_graph *g, const ds4_model *m
+@@ -63309,6 +63313,7 @@ static bool qwen35_graph_stage_inputs(ds4_qwen4_gpu_graph *g, const ds4_model *m
             ds4_gpu_tensor_write(g->pos3, (uint64_t)g->pos * 16u, g->host_pos3, (uint64_t)T * 16u);
  }
  
@@ -213,7 +213,7 @@ index b8953e4f..df9710d4 100644
  /* After layer il's FFN residual add, R holds the input of layer il + 1 for
   * every row: llama.cpp's t_layer_inp[il + 1], the drafter's tap when il + 1
   * is one of its target layers.  Rows at positions below cap_from are not
-@@ -63404,6 +63409,74 @@ static void qwen35_dflash_capture_end(ds4_qwen35_dflash *d, uint32_t pos0, uint3
+@@ -63405,6 +63410,74 @@ static void qwen35_dflash_capture_end(ds4_qwen35_dflash *d, uint32_t pos0, uint3
      if (committed) d->feat_end = pos0 + T;
  }
  
@@ -288,7 +288,7 @@ index b8953e4f..df9710d4 100644
  /* Dense qwen35 forward, the layer order of llama.cpp's qwen35 graph:
   *   R += mixer(rmsnorm(R) * attn_norm)
   *   R += down(silu(gate(x)) * up(x)),  x = rmsnorm(R) * post_attention_norm
-@@ -63414,17 +63487,17 @@ static bool qwen35_graph_forward_tokens(ds4_qwen4_gpu_graph *g, const ds4_model
+@@ -63415,17 +63488,17 @@ static bool qwen35_graph_forward_tokens(ds4_qwen4_gpu_graph *g, const ds4_model
                                          const int *tokens, uint32_t T, float *logits_out, bool all_rows) {
      const uint32_t pos0 = g->pos, E = DS4_N_EMBD, F = DS4_N_FF_DENSE;
      const uint32_t n_trunk = DS4_N_LAYER - DS4_N_NEXTN_PREDICT;
@@ -311,7 +311,7 @@ index b8953e4f..df9710d4 100644
      uint32_t attn_slot = 0;
      for (uint32_t il = 0; il < n_trunk && ok; il++) {
          const ds4_layer_weights *l = &w->layer[il];
-@@ -63446,7 +63519,7 @@ static bool qwen35_graph_forward_tokens(ds4_qwen4_gpu_graph *g, const ds4_model
+@@ -63447,7 +63520,7 @@ static bool qwen35_graph_forward_tokens(ds4_qwen4_gpu_graph *g, const ds4_model
          }
          if (ok) ok = qwen4_graph_apply_steering_ffn(g, il, T);
          if (ok) ok = ds4_gpu_add_tensor(g->R, g->R, g->blk, T * E) != 0;
@@ -320,7 +320,7 @@ index b8953e4f..df9710d4 100644
          if (ok && il == 1u && n_trunk > 2u) ok = ds4_gpu_flush_commands() != 0;
      }
      /* A verify computes every row's logits; off computes the last row's, or
-@@ -63461,7 +63534,7 @@ static bool qwen35_graph_forward_tokens(ds4_qwen4_gpu_graph *g, const ds4_model
+@@ -63462,7 +63535,7 @@ static bool qwen35_graph_forward_tokens(ds4_qwen4_gpu_graph *g, const ds4_model
               qwen4_graph_gemv(g, g->logits, m, w->output, g->mixed, rows);
          ds4_gpu_tensor_free(src);
      }
@@ -329,7 +329,7 @@ index b8953e4f..df9710d4 100644
      g->qwen35_verify_now = DS4_QWEN35_VERIFY_OFF;
      if (!ds4_gpu_end_commands()) ok = false;
      if (ok && verify != DS4_QWEN35_VERIFY_OFF) {
-@@ -63476,10 +63549,11 @@ static bool qwen35_graph_forward_tokens(ds4_qwen4_gpu_graph *g, const ds4_model
+@@ -63477,10 +63550,11 @@ static bool qwen35_graph_forward_tokens(ds4_qwen4_gpu_graph *g, const ds4_model
          ok = ds4_gpu_tensor_read(g->logits, 0, logits_out, (uint64_t)rows * DS4_N_VOCAB * sizeof(float)) != 0;
      }
      if (ok && !g->qwen35_no_write_back) g->pos += T;
@@ -342,7 +342,7 @@ index b8953e4f..df9710d4 100644
  /* A DFlash verify of T <= 8 rows at g->pos in the graph's mode (MMA):
   * every row's logits land in qwen35_verify_host; the GDN layers write back
   * neither conv history nor state and keep their rows for qwen35_graph_commit;
-@@ -63655,9 +63729,7 @@ static bool qwen4_graph_forward_tokens_impl(ds4_qwen4_gpu_graph *g,
+@@ -63656,9 +63730,7 @@ static bool qwen4_graph_forward_tokens_impl(ds4_qwen4_gpu_graph *g,
          }
      }
      /* qwen35 checks all_rows itself, after a verify has grown the logit rows */

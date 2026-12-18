@@ -56,7 +56,7 @@ Carried-commits: none (authored here)
  create mode 100644 ds4_residency.h
 
 diff --git a/Makefile b/Makefile
-index 31fa2dae..3d97f588 100644
+index a96a4e02..1f0e10c5 100644
 --- a/Makefile
 +++ b/Makefile
 @@ -936,7 +936,7 @@ test-bonsai25-mtp-cuda: tests/test_bonsai25_mtp_cuda
@@ -86,7 +86,7 @@ index 31fa2dae..3d97f588 100644
  	$(CC) $(CFLAGS) -Wno-unused-function -DDS4_NO_GPU -c -o $@ ds4.c
  
  ds4_cli_cpu.o: ds4_cli.c ds4.h ds4_ssd.h ds4_distributed.h ds4_help.h ds4_prompt_prefix.h linenoise.h
-@@ -1434,7 +1434,7 @@ tests/test_dflash_live: tests/test_dflash_live.o $(CORE_OBJS)
+@@ -1444,7 +1444,7 @@ tests/test_dflash_live: tests/test_dflash_live.o $(CORE_OBJS)
  
  ds4.o ds4_cpu.o ds4_cpu_test_hooks.o ds4_cuda_test_hooks.o ds4_metal.o ds4_cuda.o ds4_rocm.o tests/test_qwen4_cuda.o tests/test_qwen4_kernels.o tests/test_qwen4_ngram_state.o tests/test_qwen4_mtp_prefill.o tests/test_qwen4_mtp_policy.o tests/test_qwen4_memory.o: ds4_qwen4_vision.h
  
@@ -96,7 +96,7 @@ index 31fa2dae..3d97f588 100644
  
  # Vendored mmq pieces (see cuda/mmq/VENDOR.md).  ds4_mmq.cu transitively
 diff --git a/ds4.c b/ds4.c
-index 953532c4..07347ecd 100644
+index 293eb01a..a7afc459 100644
 --- a/ds4.c
 +++ b/ds4.c
 @@ -47,6 +47,7 @@
@@ -107,7 +107,7 @@ index 953532c4..07347ecd 100644
  #include "ds4_tool_text.h"
  #include "ds4_distributed.h"
  #include "ds4_image.h"
-@@ -78925,6 +78926,21 @@ static int ds4_engine_open_internal(ds4_engine **out,
+@@ -78911,6 +78912,21 @@ static int ds4_engine_open_internal(ds4_engine **out,
          uint64_t *load_offsets = NULL;
          uint64_t *load_sizes = NULL;
          uint32_t load_span_count = 0;
@@ -242,7 +242,7 @@ index 070e1dde..09baa6bd 100644
  int ds4_gpu_warm_command_queue(void);
  
 diff --git a/ds4_metal.m b/ds4_metal.m
-index 83ec22ce..f4a6d51a 100644
+index a3832192..47be0c22 100644
 --- a/ds4_metal.m
 +++ b/ds4_metal.m
 @@ -2190,6 +2190,13 @@ void ds4_gpu_model_residency_skip(int skip) {

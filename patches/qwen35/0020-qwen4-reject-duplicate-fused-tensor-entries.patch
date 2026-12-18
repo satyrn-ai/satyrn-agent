@@ -11,14 +11,14 @@ Retire-when: duplicate fused source entries are rejected upstream
 
 Carried-commits: none (authored here)
 ---
- ds4.c | 11 +++++++++++
- 1 file changed, 11 insertions(+)
+ ds4.c | 9 +++++++++
+ 1 file changed, 9 insertions(+)
 
 diff --git a/ds4.c b/ds4.c
-index 76ac1626..c4bb9152 100644
+index 9bcc6ad8..3c3e5bd7 100644
 --- a/ds4.c
 +++ b/ds4.c
-@@ -8472,6 +8472,17 @@ static void qwen4_bind_pair(ds4_tensor **left, ds4_tensor **right, ds4_tensor vi
+@@ -8472,6 +8472,15 @@ static void qwen4_bind_pair(ds4_tensor **left, ds4_tensor **right, ds4_tensor vi
      views[1].rel_offset += views[0].bytes;
      *left = &views[0];
      *right = &views[1];
@@ -31,8 +31,6 @@ index 76ac1626..c4bb9152 100644
 +    }
 +    if (fused_entries != 1u)
 +        ds4_die("Qwen GGUF has duplicate fused projection entries");
-+}
-+
+ }
+ 
  /* qwen35 blocks: attn_norm before the mixer, post_attention_norm (bound as
-  * ffn_norm) before the dense SwiGLU FFN.  The MTP block is an attention
-  * block plus the nextn projection and norms. */

@@ -13,10 +13,10 @@ Carried-commits: 2d90d19 d4bd58d
  1 file changed, 138 insertions(+), 8 deletions(-)
 
 diff --git a/ds4.c b/ds4.c
-index 44f5b2bb..09d66a5c 100644
+index bf961eee..1577ad67 100644
 --- a/ds4.c
 +++ b/ds4.c
-@@ -66681,6 +66681,7 @@ static int ds41_load_payload(ds4_session *s, FILE *fp, const uint32_t *h,
+@@ -66682,6 +66682,7 @@ static int ds41_load_payload(ds4_session *s, FILE *fp, const uint32_t *h,
  #endif
  #ifdef DS4_HAS_QWEN4_GPU
  static uint64_t qwen4_payload_tensor_bytes(uint32_t rows, uint32_t mtp_rows, bool tail);
@@ -24,7 +24,7 @@ index 44f5b2bb..09d66a5c 100644
  #endif
  
  bool ds4_session_supports_payload(ds4_session *s) {
-@@ -66692,12 +66693,13 @@ uint64_t ds4_session_payload_bytes(ds4_session *s) {
+@@ -66693,12 +66694,13 @@ uint64_t ds4_session_payload_bytes(ds4_session *s) {
  #ifndef DS4_HAS_QWEN4_GPU
          return 0;
  #else
@@ -39,7 +39,7 @@ index 44f5b2bb..09d66a5c 100644
          const ds4_qwen4_gpu_graph *g = &s->qwen4_graph;
          const bool tail = g->mtp_R && rows && g->mtp_tail_valid &&
              g->mtp_tail_pos == rows - 1u && g->mtp_pos >= rows - 1u;
-@@ -66888,11 +66890,142 @@ static uint64_t qwen4_payload_tensor_bytes(uint32_t rows, uint32_t mtp_rows, boo
+@@ -66889,11 +66891,142 @@ static uint64_t qwen4_payload_tensor_bytes(uint32_t rows, uint32_t mtp_rows, boo
      return bytes;
  }
  
@@ -185,7 +185,7 @@ index 44f5b2bb..09d66a5c 100644
      if (!s->qwen4_graph_ready || s->qwen4_rewound ||
          s->qwen4_graph.pos != (uint32_t)s->checkpoint.len) {
          payload_set_err(err, errlen, "Qwen3.8 snapshot requires sync or eval after rewind");
-@@ -66982,10 +67115,7 @@ static int qwen4_session_save_payload(ds4_session *s, FILE *fp, char *err, size_
+@@ -66983,10 +67116,7 @@ static int qwen4_session_save_payload(ds4_session *s, FILE *fp, char *err, size_
  
  static int qwen4_session_load_payload(ds4_session *s, FILE *fp, const uint32_t *h, uint64_t *remaining,
                                        char *err, size_t errlen) {

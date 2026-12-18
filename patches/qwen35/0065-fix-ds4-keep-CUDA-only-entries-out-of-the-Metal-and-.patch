@@ -36,7 +36,7 @@ families, which preprocessing cannot see.  It runs from 'make test'.
  create mode 100755 tests/test_backend_link_surface.sh
 
 diff --git a/Makefile b/Makefile
-index 9858f09a..996fd5f8 100644
+index c350d786..e60afa12 100644
 --- a/Makefile
 +++ b/Makefile
 @@ -69,7 +69,7 @@ DS4_LINK_LIBS ?= $(CUDA_LDLIBS)
@@ -48,7 +48,7 @@ index 9858f09a..996fd5f8 100644
  
  ifeq ($(UNAME_S),Darwin)
  .PHONY: metal-decode-schedule-bench metal-prefill-variant-bench session-concurrency-bench check-mxfp4-half-lut
-@@ -1711,9 +1711,17 @@ test-web-recovery: tests/test_web_recovery
+@@ -1721,9 +1721,17 @@ test-web-recovery: tests/test_web_recovery
  tests/test_web_recovery: tests/test_web_recovery.c ds4_web.c ds4_web.h
  	$(CC) $(CFLAGS) -Wno-unused-function -o $@ tests/test_web_recovery.c
  
@@ -68,7 +68,7 @@ index 9858f09a..996fd5f8 100644
  	./ds4-eval --self-test-extractors
  	./ds4_agent_test
 diff --git a/ds4.c b/ds4.c
-index 602f443b..88e3daa6 100644
+index 2f303660..0e91a366 100644
 --- a/ds4.c
 +++ b/ds4.c
 @@ -175,6 +175,26 @@ int ds4_gpu_decode_graph_counters(uint64_t *captures, uint64_t *replays) {
@@ -98,7 +98,7 @@ index 602f443b..88e3daa6 100644
  int ds4_gpu_decode_graph_begin(const ds4_decode_graph_key *key) { (void)key; return -1; }
  int ds4_gpu_decode_graph_end(const ds4_decode_graph_key *key) { (void)key; return -1; }
  void ds4_gpu_decode_graph_abort(const ds4_decode_graph_key *key) { (void)key; }
-@@ -63418,6 +63438,7 @@ static bool bonsai25_graph_transform(const ds4_qwen4_gpu_graph *g, const ds4_ten
+@@ -63404,6 +63424,7 @@ static bool bonsai25_graph_transform(const ds4_qwen4_gpu_graph *g, const ds4_ten
  static bool qwen4_graph_gemv(const ds4_qwen4_gpu_graph *g, ds4_gpu_tensor *out, const ds4_model *m,
                               const ds4_tensor *w, const ds4_gpu_tensor *x, uint32_t n_tok) {
      if (g->bonsai_signs && w->bonsai_transform) {
@@ -106,7 +106,7 @@ index 602f443b..88e3daa6 100644
          /* The forward ternary projection can take the fused transform-and-Q8
           * stage: the transform, the Q8_1 production the product consumes, and
           * the product run as two launches with no transformed row in between.
-@@ -63425,7 +63446,9 @@ static bool qwen4_graph_gemv(const ds4_qwen4_gpu_graph *g, ds4_gpu_tensor *out,
+@@ -63411,7 +63432,9 @@ static bool qwen4_graph_gemv(const ds4_qwen4_gpu_graph *g, ds4_gpu_tensor *out,
           * shape, so the inverse direction (which only the standalone transform
           * expresses), an unsupported width or row count, and MMQ switched off
           * keep the standalone transform plus the old product, and the
@@ -117,7 +117,7 @@ index 602f443b..88e3daa6 100644
          const uint64_t in_dim64 = w->dim[0];
          const int64_t sign_off = bonsai25_sign_offset_of(in_dim64);
          if (w->type == DS4_TENSOR_PTQ1_0 && w->ndim >= 2 && in_dim64 <= UINT32_MAX &&
-@@ -63446,15 +63469,19 @@ static bool qwen4_graph_gemv(const ds4_qwen4_gpu_graph *g, ds4_gpu_tensor *out,
+@@ -63432,15 +63455,19 @@ static bool qwen4_graph_gemv(const ds4_qwen4_gpu_graph *g, ds4_gpu_tensor *out,
                      (int)w->name.len, w->name.ptr, n_tok, in_dim);
              return false;
          }
@@ -138,7 +138,7 @@ index 602f443b..88e3daa6 100644
      if (g->bonsai_signs && !w->bonsai_transform && w->type == DS4_TENSOR_Q4_0 &&
          w->ndim >= 2 && w->dim[0] <= UINT32_MAX && w->dim[1] <= UINT32_MAX &&
          ds4_gpu_bonsai25_q4_0_mm_supported(n_tok, (uint32_t)w->dim[0])) {
-@@ -63466,6 +63493,7 @@ static bool qwen4_graph_gemv(const ds4_qwen4_gpu_graph *g, ds4_gpu_tensor *out,
+@@ -63452,6 +63479,7 @@ static bool qwen4_graph_gemv(const ds4_qwen4_gpu_graph *g, ds4_gpu_tensor *out,
                  (int)w->name.len, w->name.ptr, n_tok, w->dim[0]);
          return false;
      }

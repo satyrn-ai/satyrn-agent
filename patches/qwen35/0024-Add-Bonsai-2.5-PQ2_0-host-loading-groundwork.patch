@@ -19,10 +19,10 @@ remain blocked.
  5 files changed, 757 insertions(+), 57 deletions(-)
 
 diff --git a/ds4.c b/ds4.c
-index 3df5871b..509c28b5 100644
+index 09d26ae5..2948e5e1 100644
 --- a/ds4.c
 +++ b/ds4.c
-@@ -2527,6 +2527,7 @@ static const gguf_type_info gguf_types[] = {
+@@ -2513,6 +2513,7 @@ static const gguf_type_info gguf_types[] = {
      [30] = {"bf16",     1,   2},
      [39] = {"mxfp4",   32,  17},
      [42] = {"q2_0",    64,  18},
@@ -30,7 +30,7 @@ index 3df5871b..509c28b5 100644
  };
  
  enum {
-@@ -2546,8 +2547,9 @@ enum {
+@@ -2532,8 +2533,9 @@ enum {
      DS4_TENSOR_BF16     = 30,
      DS4_TENSOR_MXFP4    = 39,
      /* Bonsai 2.5: upstream Q2_0 at group 64 is the correctness scaffold; the
@@ -42,7 +42,7 @@ index 3df5871b..509c28b5 100644
      DS4_TENSOR_Q2_0     = 42,
      DS4_TENSOR_PQ2_0    = 142,
      DS4_TENSOR_PTQ1_0   = 143,
-@@ -6100,18 +6102,32 @@ static void weights_validate_qwen4_layout(
+@@ -6086,18 +6088,32 @@ static void weights_validate_qwen4_layout(
  
  /* qwen35 projections: the qwen4 dense types plus the K-quants of the common
   * Q4_K_M recipes, which the Metal graph multiplies through the Q4_K and Q6_K
@@ -80,7 +80,7 @@ index 3df5871b..509c28b5 100644
          exit(1);
      }
      tensor_expect_layout(t, t->type, 2, d0, d1, 0);
-@@ -7747,6 +7763,9 @@ static void config_validate_qwen4_model(const ds4_model *m) {
+@@ -7733,6 +7749,9 @@ static void config_validate_qwen4_model(const ds4_model *m) {
  enum {
      BONSAI25_Q2_0_BLOCK_ELEMS = 64,
      BONSAI25_Q2_0_BLOCK_BYTES = 18,
@@ -90,7 +90,7 @@ index 3df5871b..509c28b5 100644
      BONSAI25_FWHT_MAX_BLOCK = 4096,
  };
  
-@@ -7813,13 +7832,12 @@ static bool bonsai25_fwht_block_supported(uint64_t n) {
+@@ -7799,13 +7818,12 @@ static bool bonsai25_fwht_block_supported(uint64_t n) {
   * byte size a loader or kernel must allocate. A refusal publishes nothing. */
  static bool bonsai25_q2_0_layout(const ds4_tensor *t, uint32_t block_size,
                                   bonsai25_q2_0_sizes *out, const char **error) {
@@ -109,7 +109,7 @@ index 3df5871b..509c28b5 100644
  
      if (!out || !error) return false;
      memset(out, 0, sizeof(*out));
-@@ -7828,21 +7846,27 @@ static bool bonsai25_q2_0_layout(const ds4_tensor *t, uint32_t block_size,
+@@ -7814,21 +7832,27 @@ static bool bonsai25_q2_0_layout(const ds4_tensor *t, uint32_t block_size,
          *error = bad_shape;
          return false;
      }
@@ -145,7 +145,7 @@ index 3df5871b..509c28b5 100644
          *error = bad_shape;
          return false;
      }
-@@ -7852,12 +7876,12 @@ static bool bonsai25_q2_0_layout(const ds4_tensor *t, uint32_t block_size,
+@@ -7838,12 +7862,12 @@ static bool bonsai25_q2_0_layout(const ds4_tensor *t, uint32_t block_size,
          *error = overflow;
          return false;
      }
@@ -161,7 +161,7 @@ index 3df5871b..509c28b5 100644
      if (rows > UINT64_MAX / row_bytes) {
          *error = overflow;
          return false;
-@@ -8157,14 +8181,44 @@ static const ds4_tensor *bonsai25_find_named(const ds4_model *m, ds4_str name) {
+@@ -8143,14 +8167,44 @@ static const ds4_tensor *bonsai25_find_named(const ds4_model *m, ds4_str name) {
      return NULL;
  }
  
@@ -209,7 +209,7 @@ index 3df5871b..509c28b5 100644
      const ds4_tensor *t = model_find_tensor(m, name);
      if (!t) {
          *error = "a required Bonsai weight is missing from the GGUF";
-@@ -8174,10 +8228,9 @@ static bool bonsai25_require_shaped(const ds4_model *m, const char *name, uint32
+@@ -8160,10 +8214,9 @@ static bool bonsai25_require_shaped(const ds4_model *m, const char *name, uint32
          *error = "a required Bonsai weight has the wrong shape";
          return false;
      }
@@ -221,7 +221,7 @@ index 3df5871b..509c28b5 100644
          } else {
              *error = "a required Bonsai weight has the wrong type";
          }
-@@ -8189,7 +8242,7 @@ static bool bonsai25_require_shaped(const ds4_model *m, const char *name, uint32
+@@ -8175,7 +8228,7 @@ static bool bonsai25_require_shaped(const ds4_model *m, const char *name, uint32
  /* The MTP block is optional: Bonsai ships with and without one, and Qwen3.5
   * MTP GGUFs must still load as Qwen. When `qwen35.nextn_predict_layers` says
   * the block exists, every tensor the drafter binds has to be inventoried. */
@@ -230,7 +230,7 @@ index 3df5871b..509c28b5 100644
      const uint32_t nextn = DS4_N_NEXTN_PREDICT;
      if (nextn == 0) return true;
      const uint32_t il = DS4_N_LAYER - nextn;
-@@ -8241,7 +8294,7 @@ static bool bonsai25_validate_mtp(const ds4_model *m, uint32_t block_size, const
+@@ -8227,7 +8280,7 @@ static bool bonsai25_validate_mtp(const ds4_model *m, uint32_t block_size, const
              return false;
          }
          if (!bonsai25_require_shaped(m, name, required[i].type, required[i].ndim,
@@ -239,7 +239,7 @@ index 3df5871b..509c28b5 100644
              *error = "a required Bonsai MTP weight is missing or has the wrong layout";
              return false;
          }
-@@ -8280,6 +8333,7 @@ static bool bonsai25_validate_fingerprint(const ds4_model *m, const char **error
+@@ -8266,6 +8319,7 @@ static bool bonsai25_validate_fingerprint(const ds4_model *m, const char **error
      ds4_array_ref names;
      if (!bonsai25_string_array(m, "prism.hadamard.weight_names", &names, error)) return false;
      ds4_cursor nc = cursor_at(m, names.data_pos);
@@ -247,7 +247,7 @@ index 3df5871b..509c28b5 100644
      bool token_embd_forward = false;
      bool output_forward = false;
      bool qkv_forward = false;
-@@ -8295,7 +8349,7 @@ static bool bonsai25_validate_fingerprint(const ds4_model *m, const char **error
+@@ -8281,7 +8335,7 @@ static bool bonsai25_validate_fingerprint(const ds4_model *m, const char **error
              *error = "prism.hadamard names a weight that is missing from the GGUF";
              return false;
          }
@@ -256,7 +256,7 @@ index 3df5871b..509c28b5 100644
          ds4_tensor *mutable_t = (ds4_tensor *)t;
          mutable_t->bonsai_transform = bonsai25_gdn_v_grouped(m) &&
              bonsai25_name_has_suffix(name, ".ssm_out.weight") ? 3u : 1u;
-@@ -8331,17 +8385,21 @@ static bool bonsai25_validate_fingerprint(const ds4_model *m, const char **error
+@@ -8317,17 +8371,21 @@ static bool bonsai25_validate_fingerprint(const ds4_model *m, const char **error
  
      const uint64_t lin_qkv = (uint64_t)DS4_N_LIN_K_HEAD * DS4_N_LIN_HEAD_DIM * 2u +
                               (uint64_t)DS4_N_LIN_V_HEAD * DS4_N_LIN_HEAD_DIM;
@@ -287,7 +287,7 @@ index 3df5871b..509c28b5 100644
  }
  
  /* Distinguish the dense qwen35 family members before any weight binding.
-@@ -62367,7 +62425,10 @@ static bool qwen4_graph_ple_conv_ok(const ds4_tensor *t) {
+@@ -62353,7 +62411,10 @@ static bool qwen4_graph_ple_conv_ok(const ds4_tensor *t) {
  
  static bool qwen35_graph_weights_supported(const ds4_weights *w) {
      if (!qwen35_graph_dense_ok(w->token_embd) || !qwen35_graph_dense_ok(w->output) || !w->output_norm) {
@@ -299,7 +299,7 @@ index 3df5871b..509c28b5 100644
          return false;
      }
      if (w->token_embd->type == DS4_TENSOR_Q6_K) {
-@@ -62381,8 +62442,8 @@ static bool qwen35_graph_weights_supported(const ds4_weights *w) {
+@@ -62367,8 +62428,8 @@ static bool qwen35_graph_weights_supported(const ds4_weights *w) {
              l->attn_q, l->attn_k, l->attn_v, l->attn_output, l->ffn_gate, l->ffn_up, l->ffn_down };
          for (int i = 0; i < 12; i++) {
              if (dense[i] && !qwen35_graph_dense_ok(dense[i])) {

@@ -23,10 +23,10 @@ replay forwards are subtracted from the pass count.
  3 files changed, 38 insertions(+), 19 deletions(-)
 
 diff --git a/ds4.c b/ds4.c
-index 44c8431a..4bcfe2ac 100644
+index 352b4128..77d2180f 100644
 --- a/ds4.c
 +++ b/ds4.c
-@@ -64339,8 +64339,7 @@ static bool qwen35_graph_attn_prefix_encode(ds4_qwen4_gpu_graph *g, const ds4_mo
+@@ -64324,8 +64324,7 @@ static bool qwen35_graph_attn_prefix_encode(ds4_qwen4_gpu_graph *g, const ds4_mo
  static bool qwen35_graph_attn_prefix(ds4_qwen4_gpu_graph *g, const ds4_model *m,
                                       const ds4_layer_weights *l, uint32_t il, uint32_t T) {
      const bool capture_ok =
@@ -36,7 +36,7 @@ index 44c8431a..4bcfe2ac 100644
          !metal_graph_decode_stage_profile_enabled(il) &&
          !g_expert_profile.active &&
          metal_graph_debug_get_config()->prefix == NULL &&
-@@ -64350,6 +64349,7 @@ static bool qwen35_graph_attn_prefix(ds4_qwen4_gpu_graph *g, const ds4_model *m,
+@@ -64335,6 +64334,7 @@ static bool qwen35_graph_attn_prefix(ds4_qwen4_gpu_graph *g, const ds4_model *m,
      memset(&key, 0, sizeof(key));
      key.il = il;
      key.island = 3u;
@@ -44,7 +44,7 @@ index 44c8431a..4bcfe2ac 100644
      key.cur_hc = (void *)g->R;
      key.after_attn_hc = (void *)g->mixed;
      key.after_ffn_hc = (void *)g->qg;
-@@ -64890,8 +64890,7 @@ static bool qwen35_graph_mlp_tail_encode(ds4_qwen4_gpu_graph *g, const ds4_model
+@@ -64875,8 +64875,7 @@ static bool qwen35_graph_mlp_tail_encode(ds4_qwen4_gpu_graph *g, const ds4_model
  static bool qwen35_graph_mlp_tail(ds4_qwen4_gpu_graph *g, const ds4_model *m,
                                    const ds4_layer_weights *l, uint32_t il, uint32_t T) {
      const bool capture_ok =
@@ -54,7 +54,7 @@ index 44c8431a..4bcfe2ac 100644
          !metal_graph_decode_stage_profile_enabled(il) &&
          !g_expert_profile.active &&
          metal_graph_debug_get_config()->prefix == NULL &&
-@@ -64901,6 +64900,7 @@ static bool qwen35_graph_mlp_tail(ds4_qwen4_gpu_graph *g, const ds4_model *m,
+@@ -64886,6 +64885,7 @@ static bool qwen35_graph_mlp_tail(ds4_qwen4_gpu_graph *g, const ds4_model *m,
      memset(&key, 0, sizeof(key));
      key.il = il;
      key.island = 2u;

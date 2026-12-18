@@ -44,7 +44,7 @@ Retire-when: upstream supports Bonsai 2.5 folded Q2_0 weights
 Carried-commits: none (authored here)
 ---
  Makefile                   |  17 +-
- ds4.c                      | 577 ++++++++++++++++++++++-
+ ds4.c                      | 591 ++++++++++++++++++++++-
  ds4.h                      |  28 ++
  ds4_image.c                |  13 +-
  ds4_image.h                |  13 +
@@ -54,14 +54,14 @@ Carried-commits: none (authored here)
  tests/test_bonsai25_host.c | 935 +++++++++++++++++++++++++++++++++++++
  tests/test_qwen35_host.c   |  12 +
  tests/test_qwen35_oracle.c | 101 ++++
- 11 files changed, 1972 insertions(+), 13 deletions(-)
+ 11 files changed, 1972 insertions(+), 27 deletions(-)
  create mode 100644 tests/bonsai25_signs.h
  create mode 100644 tests/bonsai25_test.c
  create mode 100644 tests/bonsai25_test.h
  create mode 100644 tests/test_bonsai25_host.c
 
 diff --git a/Makefile b/Makefile
-index 5ae69fc9..8e09604f 100644
+index ce1a706d..fa8c92df 100644
 --- a/Makefile
 +++ b/Makefile
 @@ -930,10 +930,10 @@ endif
@@ -98,10 +98,31 @@ index 5ae69fc9..8e09604f 100644
  	$(CC) $(CFLAGS) -c -o $@ ds4.c
  
 diff --git a/ds4.c b/ds4.c
-index ea1a2248..27c4d074 100644
+index 1c6da324..6a6ffa06 100644
 --- a/ds4.c
 +++ b/ds4.c
-@@ -1080,7 +1080,14 @@ static bool ds4_model_is_qwen4(void) {
+@@ -534,20 +534,6 @@ typedef enum {
+     DS4_MODEL_FAMILY_QWEN4_EXP = 3,
+ } ds4_model_family;
+ 
+-typedef enum {
+-    DS4_VARIANT_FLASH = 0,
+-    DS4_VARIANT_PRO   = 1,
+-    DS4_VARIANT_GLM52 = 2,
+-    DS4_VARIANT_GLM53 = 3,
+-    DS4_VARIANT_FLASH41 = 4,
+-    DS4_VARIANT_QWEN4_EXP = 5,
+-    DS4_VARIANT_QWEN4_MINI = 6,
+-    DS4_VARIANT_QWEN4_35B = 7,
+-    /* Dense `qwen35` GGUFs (GDN + gated attention with a SwiGLU FFN).  They
+-     * stay in the QWEN4_EXP family so the Qwen session path drives them. */
+-    DS4_VARIANT_QWEN35 = 8,
+-} ds4_variant;
+-
+ typedef struct {
+     const char *name;
+     ds4_model_family family;
+@@ -1080,7 +1066,14 @@ static bool ds4_model_is_qwen4(void) {
  /* Dense qwen35: a Qwen-family variant without hyper-connections, PLE,
   * indexer or experts.  ds4_model_is_qwen4() is also true for it. */
  static bool ds4_model_is_qwen35(void) {
@@ -117,7 +138,7 @@ index ea1a2248..27c4d074 100644
  }
  
  /* Trunk layers repeat 3 GDN + 1 full attention; the MTP block is attention. */
-@@ -2519,6 +2526,7 @@ static const gguf_type_info gguf_types[] = {
+@@ -2519,6 +2512,7 @@ static const gguf_type_info gguf_types[] = {
      [29] = {"iq1_m",  256,  56},
      [30] = {"bf16",     1,   2},
      [39] = {"mxfp4",   32,  17},
@@ -125,7 +146,7 @@ index ea1a2248..27c4d074 100644
  };
  
  enum {
-@@ -2537,6 +2545,12 @@ enum {
+@@ -2537,6 +2531,12 @@ enum {
      DS4_TENSOR_I32      = 26,
      DS4_TENSOR_BF16     = 30,
      DS4_TENSOR_MXFP4    = 39,
@@ -138,7 +159,7 @@ index ea1a2248..27c4d074 100644
  };
  
  typedef struct {
-@@ -7707,6 +7721,533 @@ static void config_validate_qwen4_model(const ds4_model *m) {
+@@ -7707,6 +7707,533 @@ static void config_validate_qwen4_model(const ds4_model *m) {
      }
  }
  
@@ -672,7 +693,7 @@ index ea1a2248..27c4d074 100644
  /* qwen35 widths are read from the GGUF instead of fixed profiles, so one
   * validator serves the 9B and 27B checkpoints.  The checks are the limits of
   * the Qwen Metal kernels the graph reuses. */
-@@ -7769,6 +8310,19 @@ static void config_validate_qwen35_model(const ds4_model *m) {
+@@ -7769,6 +8296,19 @@ static void config_validate_qwen35_model(const ds4_model *m) {
          exit(1);
      }
  
@@ -692,7 +713,7 @@ index ea1a2248..27c4d074 100644
      /* Text positions carry one value in every (t, h, w) lane, so any
       * sections that cover all rotary pairs give plain NeoX rope. */
      {
-@@ -7811,6 +8365,9 @@ static void config_validate_qwen35_model(const ds4_model *m) {
+@@ -7811,6 +8351,9 @@ static void config_validate_qwen35_model(const ds4_model *m) {
      ds4_str tmpl = {0};
      g_ds4_qwen_reasoning_effort = model_get_string(m, "tokenizer.chat_template", &tmpl) &&
                                    ds4_str_contains(tmpl, "reasoning_effort");
@@ -702,7 +723,7 @@ index ea1a2248..27c4d074 100644
      qwen4_rope_configure((uint32_t)(n_ctx > UINT32_MAX ? UINT32_MAX : n_ctx));
  }
  
-@@ -78104,6 +78661,16 @@ int ds4_engine_model_id(ds4_engine *e) {
+@@ -78104,6 +78647,16 @@ int ds4_engine_model_id(ds4_engine *e) {
      return (int)DS4_MODEL_VARIANT;
  }
  
@@ -719,7 +740,7 @@ index ea1a2248..27c4d074 100644
  bool ds4_engine_is_glm53(ds4_engine *e) {
      (void)e;
      return ds4_model_is_glm53();
-@@ -78144,6 +78711,14 @@ void ds4_engine_sampling_defaults(ds4_engine *e, float *temperature,
+@@ -78144,6 +78697,14 @@ void ds4_engine_sampling_defaults(ds4_engine *e, float *temperature,
      if (ds4_engine_is_glm_dsa(e)) {
          *top_p = 0.95f;
          *min_p = 0.0f;
@@ -731,11 +752,11 @@ index ea1a2248..27c4d074 100644
 +        *top_k = 20;
 +        *top_p = 0.95f;
 +        *min_p = 0.0f;
-     } else if (ds4_engine_is_qwen4(e)) {
+     } else if (ds4_engine_is_qwen4(e) && !ds4_engine_is_qwen4_35b(e)) {
          *temperature = 0.6f;
          *top_k = 20;
 diff --git a/ds4.h b/ds4.h
-index 8fa01d64..de94503e 100644
+index 21677ea9..56c5e19e 100644
 --- a/ds4.h
 +++ b/ds4.h
 @@ -22,6 +22,27 @@ typedef enum {
@@ -753,10 +774,10 @@ index 8fa01d64..de94503e 100644
 +    DS4_VARIANT_FLASH41 = 4,
 +    DS4_VARIANT_QWEN4_EXP = 5,
 +    DS4_VARIANT_QWEN4_MINI = 6,
++    DS4_VARIANT_QWEN4_35B = 7,
 +    /* Dense `qwen35` GGUFs (GDN + gated attention with a SwiGLU FFN). They
 +     * stay in the QWEN4_EXP family so the Qwen session path drives them. */
-+    DS4_VARIANT_QWEN35 = 7,
-+    DS4_VARIANT_QWEN4_35B = 8,
++    DS4_VARIANT_QWEN35 = 8,
 +    /* Bonsai 2.5 is a dense qwen35 checkpoint with folded Hadamard weights
 +     * and its own packings. The variant is the discriminator for transforms
 +     * and packing; the family stays QWEN4_EXP. */

@@ -22,10 +22,10 @@ Carried-commits: none (authored here)
  5 files changed, 238 insertions(+), 18 deletions(-)
 
 diff --git a/ds4.c b/ds4.c
-index ffd9c400..e3434c82 100644
+index 002b10b7..ddbf342a 100644
 --- a/ds4.c
 +++ b/ds4.c
-@@ -62938,7 +62938,7 @@ static bool qwen35_graph_alloc(ds4_qwen4_gpu_graph *g, uint32_t ctx_cap, uint32_
+@@ -62924,7 +62924,7 @@ static bool qwen35_graph_alloc(ds4_qwen4_gpu_graph *g, uint32_t ctx_cap, uint32_
      QWEN35_ALLOC(q, T * q_dim);
      QWEN35_ALLOC(gate, T * q_dim);
      QWEN35_ALLOC(attn_o, T * q_dim);
@@ -34,7 +34,7 @@ index ffd9c400..e3434c82 100644
      QWEN35_ALLOC(ffn_gate, T * F);
      QWEN35_ALLOC(ffn_up, T * F);
      QWEN35_ALLOC(ffn_mid, T * F);
-@@ -64332,9 +64332,15 @@ static bool qwen35_graph_attention(ds4_qwen4_gpu_graph *g, const ds4_model *m, c
+@@ -64317,9 +64317,15 @@ static bool qwen35_graph_attention(ds4_qwen4_gpu_graph *g, const ds4_model *m, c
      const bool attn = (T > 8u
          ? ds4_gpu_qwen35_attn_fa_tensor(g->attn_o, g->q, g->gate, g->layer_k_cache[il], g->layer_v_cache[il],
                                          T, DS4_N_HEAD, DS4_N_HEAD_KV, DS4_N_HEAD_DIM, pos0, scale)
@@ -50,7 +50,7 @@ index ffd9c400..e3434c82 100644
      return attn && qwen4_graph_gemv(g, g->blk, m, l->attn_output, g->attn_o, T);
  }
  
-@@ -64659,9 +64665,15 @@ static bool builtin_mtp_forward_rows(ds4_qwen4_gpu_graph *g, const ds4_model *m,
+@@ -64644,9 +64650,15 @@ static bool builtin_mtp_forward_rows(ds4_qwen4_gpu_graph *g, const ds4_model *m,
                                               T, H, Hkv, D, DS4_N_ROT, pos0, g->ctx_cap,
                                               layer_rope_freq_base(DS4_N_LAYER - 1u),
                                               DS4_RMS_EPS) != 0 &&

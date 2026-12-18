@@ -24,10 +24,10 @@ Carried-commits: none (authored here)
  2 files changed, 53 insertions(+), 5 deletions(-)
 
 diff --git a/ds4.c b/ds4.c
-index bb7fc11e..8632bfa4 100644
+index fbe5ae8a..e215fc50 100644
 --- a/ds4.c
 +++ b/ds4.c
-@@ -64708,17 +64708,20 @@ static bool qwen35_graph_forward_tokens(ds4_qwen4_gpu_graph *g, const ds4_model
+@@ -64694,17 +64694,20 @@ static bool qwen35_graph_forward_tokens(ds4_qwen4_gpu_graph *g, const ds4_model
       * all of them with all_rows.  With built-in MTP on, the normalized hidden
       * rows are the NextN drafter's input: every row is normalized so the MTP
       * cache can catch up inline, and a verify keeps its rows for the commit. */
@@ -51,7 +51,7 @@ index bb7fc11e..8632bfa4 100644
                  ok = T <= DS4_BUILTIN_MTP_ROWS &&
                       ds4_gpu_tensor_copy(g->bmtp->seed, 0, g->mixed, 0,
                                           (uint64_t)T * E * sizeof(float)) != 0;
-@@ -64726,7 +64729,7 @@ static bool qwen35_graph_forward_tokens(ds4_qwen4_gpu_graph *g, const ds4_model
+@@ -64712,7 +64715,7 @@ static bool qwen35_graph_forward_tokens(ds4_qwen4_gpu_graph *g, const ds4_model
                  ok = builtin_mtp_catch_up_rows(g, m, w, tokens, T, pos0, g->mixed);
              }
          }
@@ -60,7 +60,7 @@ index bb7fc11e..8632bfa4 100644
              ds4_gpu_tensor *head_src = norm_rows == rows ? g->mixed
                  : ds4_gpu_tensor_view(g->mixed, (uint64_t)(norm_rows - rows) * E * sizeof(float),
                                        (uint64_t)rows * E * sizeof(float));
-@@ -64738,7 +64741,7 @@ static bool qwen35_graph_forward_tokens(ds4_qwen4_gpu_graph *g, const ds4_model
+@@ -64724,7 +64727,7 @@ static bool qwen35_graph_forward_tokens(ds4_qwen4_gpu_graph *g, const ds4_model
      qwen35_graph_verify_rows(g, 0u);
      g->qwen35_verify_now = DS4_QWEN35_VERIFY_OFF;
      if (!ds4_gpu_end_commands()) ok = false;

@@ -24,7 +24,7 @@ any GB/s figure is meaningful.
  6 files changed, 50 insertions(+)
 
 diff --git a/ds4.c b/ds4.c
-index 51d0883e..a4f82d79 100644
+index 10d046d2..81cc31af 100644
 --- a/ds4.c
 +++ b/ds4.c
 @@ -430,6 +430,11 @@ static inline int ds4_gpu_decode_graph_counters(uint64_t *captures, uint64_t *re
@@ -39,7 +39,7 @@ index 51d0883e..a4f82d79 100644
  #endif
  #if defined(__ARM_NEON)
  #include <arm_neon.h>
-@@ -94817,6 +94822,13 @@ int ds4_session_decode_graph_counters(ds4_session *s, uint64_t *captures, uint64
+@@ -94802,6 +94807,13 @@ int ds4_session_decode_graph_counters(ds4_session *s, uint64_t *captures, uint64
      return 0;
  }
  
@@ -54,10 +54,10 @@ index 51d0883e..a4f82d79 100644
      if (!s) return 1;
      if (forward_ms) *forward_ms = g_verify_forward_ms;
 diff --git a/ds4.h b/ds4.h
-index 59ac4856..4a3ab747 100644
+index a99ca7f9..29c9cb1b 100644
 --- a/ds4.h
 +++ b/ds4.h
-@@ -774,6 +774,7 @@ int  ds4_session_decode_graph_counters(ds4_session *s, uint64_t *captures, uint6
+@@ -775,6 +775,7 @@ int  ds4_session_decode_graph_counters(ds4_session *s, uint64_t *captures, uint6
   * readback, and the readback itself.  Instrumentation for the decode-overhead
   * work; it never changes decode. */
  int  ds4_session_builtin_mtp_phase_ms(ds4_session *s, double *forward_ms, double *readback_ms);

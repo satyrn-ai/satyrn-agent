@@ -18,10 +18,10 @@ Reference: PrismML-Eng/llama.cpp 41c86f7d6d0ab27c5d0529958d7ee7aa3091309f (prism
  create mode 100644 cuda/mmq/mmvq_ptq1_0.cuh
 
 diff --git a/Makefile b/Makefile
-index 3d97f588..3f740e46 100644
+index 1f0e10c5..8ee60dd6 100644
 --- a/Makefile
 +++ b/Makefile
-@@ -1443,7 +1443,7 @@ ds4_cuda.o: ds4_cuda.cu ds4_gpu.h ds4_residency.h ds4_gpu_copy.h ds4_gpu_tp.h ds
+@@ -1453,7 +1453,7 @@ ds4_cuda.o: ds4_cuda.cu ds4_gpu.h ds4_residency.h ds4_gpu_copy.h ds4_gpu_tp.h ds
  cuda/mmq/ds4_ggml_stubs.o: cuda/mmq/ds4_ggml_stubs.cu cuda/mmq/ds4_ggml_stubs.h cuda/mmq/common.cuh
  	$(NVCC) $(NVCCFLAGS) -std=c++17 $(MMQ_INCLUDES) -c -o $@ $<
  

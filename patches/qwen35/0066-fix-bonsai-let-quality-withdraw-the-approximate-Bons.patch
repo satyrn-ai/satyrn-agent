@@ -29,10 +29,10 @@ prior setting.
  4 files changed, 150 insertions(+), 29 deletions(-)
 
 diff --git a/ds4.c b/ds4.c
-index 88e3daa6..c5472fbc 100644
+index 0e91a366..e2fa841a 100644
 --- a/ds4.c
 +++ b/ds4.c
-@@ -63444,11 +63444,11 @@ static bool qwen4_graph_gemv(const ds4_qwen4_gpu_graph *g, ds4_gpu_tensor *out,
+@@ -63430,11 +63430,11 @@ static bool qwen4_graph_gemv(const ds4_qwen4_gpu_graph *g, ds4_gpu_tensor *out,
           * the product run as two launches with no transformed row in between.
           * It is selected only where every one of those stages accepts the
           * shape, so the inverse direction (which only the standalone transform
@@ -49,7 +49,7 @@ index 88e3daa6..c5472fbc 100644
          const uint64_t in_dim64 = w->dim[0];
          const int64_t sign_off = bonsai25_sign_offset_of(in_dim64);
          if (w->type == DS4_TENSOR_PTQ1_0 && w->ndim >= 2 && in_dim64 <= UINT32_MAX &&
-@@ -63477,11 +63477,11 @@ static bool qwen4_graph_gemv(const ds4_qwen4_gpu_graph *g, ds4_gpu_tensor *out,
+@@ -63463,11 +63463,11 @@ static bool qwen4_graph_gemv(const ds4_qwen4_gpu_graph *g, ds4_gpu_tensor *out,
      /* A Bonsai Q4_0 row carries no folded transform, so the projections that
       * read it can go straight to the ordinary Q4_0/Q8_1 MMVQ product for the
       * narrow rows it serves.  The support query keeps every other shape, every

@@ -36,10 +36,10 @@ index 74fdbd48..7ca20c4e 100644
          vx, vy, dst, ncols_x, nrows_x, stride_row_x, stride_col_y, stride_col_dst,
          rows_per_cta, bpr_fd, rpc_fd);
 diff --git a/ds4.c b/ds4.c
-index 5c70f047..602f443b 100644
+index 413b1798..2f303660 100644
 --- a/ds4.c
 +++ b/ds4.c
-@@ -63284,20 +63284,13 @@ static bool qwen4_gemv_rows(ds4_gpu_tensor *out, const ds4_model *m, const ds4_t
+@@ -63270,20 +63270,13 @@ static bool qwen4_gemv_rows(ds4_gpu_tensor *out, const ds4_model *m, const ds4_t
       * projections can round them to half or quantize them for other models. */
      if (in_dim <= UINT32_MAX && out_dim <= UINT32_MAX) {
          uint64_t wbytes = 0;

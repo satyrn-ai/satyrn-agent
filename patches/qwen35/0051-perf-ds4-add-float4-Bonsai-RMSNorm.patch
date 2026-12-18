@@ -19,7 +19,7 @@ Carried-commits: none (authored here)
  create mode 100644 tests/test_bonsai25_rms_norm_dispatch.c
 
 diff --git a/Makefile b/Makefile
-index c68e46c0..9858f09a 100644
+index 64fb6f13..c350d786 100644
 --- a/Makefile
 +++ b/Makefile
 @@ -921,9 +921,18 @@ tests/test_bonsai25_cuda.o: tests/test_bonsai25_cuda.c tests/bonsai25_test.h tes
@@ -43,10 +43,10 @@ index c68e46c0..9858f09a 100644
  tests/test_bonsai25_mtp_cuda.o: tests/test_bonsai25_mtp.c ds4.h ds4_gpu.h
  	$(CC) $(QUALITY_CFLAGS) -D_GNU_SOURCE -I. -c -o $@ $<
 diff --git a/ds4.c b/ds4.c
-index 09f2c0fe..ffd9c400 100644
+index a11641c9..002b10b7 100644
 --- a/ds4.c
 +++ b/ds4.c
-@@ -64769,6 +64769,20 @@ static bool builtin_mtp_catch_up_rows(ds4_qwen4_gpu_graph *g, const ds4_model *m
+@@ -64754,6 +64754,20 @@ static bool builtin_mtp_catch_up_rows(ds4_qwen4_gpu_graph *g, const ds4_model *m
      return true;
  }
  
@@ -67,7 +67,7 @@ index 09f2c0fe..ffd9c400 100644
  /* Dense qwen35 forward, the layer order of llama.cpp's qwen35 graph:
   *   R += mixer(rmsnorm(R) * attn_norm)
   *   R += down(silu(gate(x)) * up(x)),  x = rmsnorm(R) * post_attention_norm
-@@ -64793,8 +64807,8 @@ static bool qwen35_graph_forward_tokens(ds4_qwen4_gpu_graph *g, const ds4_model
+@@ -64778,8 +64792,8 @@ static bool qwen35_graph_forward_tokens(ds4_qwen4_gpu_graph *g, const ds4_model
      uint32_t attn_slot = 0;
      for (uint32_t il = 0; il < n_trunk && ok; il++) {
          const ds4_layer_weights *l = &w->layer[il];
@@ -78,7 +78,7 @@ index 09f2c0fe..ffd9c400 100644
          if (ok) {
              ok = ds4_qwen4_layer_is_linear(il) ? qwen4_graph_linear(g, m, l, il, T)
                                                 : qwen35_graph_attention(g, m, l, il, pos0, T, attn_slot++);
-@@ -64802,8 +64816,8 @@ static bool qwen35_graph_forward_tokens(ds4_qwen4_gpu_graph *g, const ds4_model
+@@ -64787,8 +64801,8 @@ static bool qwen35_graph_forward_tokens(ds4_qwen4_gpu_graph *g, const ds4_model
          if (ok) ok = qwen4_graph_apply_steering_attn(g, il, T);
          if (ok) ok = ds4_gpu_add_tensor(g->R, g->R, g->blk, T * E) != 0;
          if (ok) {
@@ -89,7 +89,7 @@ index 09f2c0fe..ffd9c400 100644
                   qwen4_graph_gemv(g, g->ffn_gate, m, l->ffn_gate, g->mixed, T) &&
                   qwen4_graph_gemv(g, g->ffn_up, m, l->ffn_up, g->mixed, T) &&
                   ds4_gpu_swiglu_tensor(g->ffn_mid, g->ffn_gate, g->ffn_up, T * F, 0.0f, 1.0f) != 0 &&
-@@ -64828,8 +64842,8 @@ static bool qwen35_graph_forward_tokens(ds4_qwen4_gpu_graph *g, const ds4_model
+@@ -64813,8 +64827,8 @@ static bool qwen35_graph_forward_tokens(ds4_qwen4_gpu_graph *g, const ds4_model
          ds4_gpu_tensor *src = ds4_gpu_tensor_view(g->R, (uint64_t)(T - norm_rows) * E * sizeof(float),
                                                    (uint64_t)norm_rows * E * sizeof(float));
          ok = src != NULL &&
