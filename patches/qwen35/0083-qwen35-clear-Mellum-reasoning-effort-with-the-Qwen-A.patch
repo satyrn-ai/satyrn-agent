@@ -1,0 +1,64 @@
+From Mon Sep 17 00:00:00 2001
+From: pauleveritt <pauleveritt@me.com>
+Date: Fri, 18 Dec 2026 07:16:58 -0500
+Subject: [PATCH 83] qwen35: clear Mellum reasoning effort with the Qwen API
+ present
+
+---
+ ds4.c                      |  1 +
+ tests/test_mellum_config.c | 16 ++++++++++++++++
+ 2 files changed, 17 insertions(+)
+
+diff --git a/ds4.c b/ds4.c
+index 6cd2002c..09f60cb2 100644
+--- a/ds4.c
++++ b/ds4.c
+@@ -8724,6 +8724,7 @@ static void config_validate_model(const ds4_model *m) {
+             return;
+         }
+         if (ds4_streq(arch, "mellum")) {
++            g_ds4_qwen_reasoning_effort = false;
+             config_validate_mellum_model(m);
+             return;
+         }
+diff --git a/tests/test_mellum_config.c b/tests/test_mellum_config.c
+index 01f0533c..98bb186b 100644
+--- a/tests/test_mellum_config.c
++++ b/tests/test_mellum_config.c
+@@ -57,6 +57,7 @@ static void check_variant(void) {
+     static ds4_engine engine;
+     CHECK(ds4_engine_model_id(&engine) == 10);
+     CHECK(ds4_engine_is_mellum(&engine) && ds4_engine_is_qwen4(&engine));
++    CHECK(!ds4_engine_has_reasoning_effort(&engine));
+     CHECK(ds4_engine_routed_quant_bits(&engine) == 0);
+     static ds4_tensor q8 = {.type = DS4_TENSOR_Q8_0};
+     static ds4_tensor mxfp4 = {.type = DS4_TENSOR_MXFP4};
+@@ -82,6 +83,20 @@ static void check_variant(void) {
+     printf("ok   variant: mellum is its own variant in the QWEN4_EXP family\n");
+ }
+ 
++/* A Qwen open leaves the effort capability true; opening Mellum afterwards must clear it,
++ * just as a cold Mellum open does. */
++static void check_reasoning_effort_capability_after_qwen(void) {
++    char path[512];
++    mellum_fixture_write(MF_NONE, path, sizeof(path));
++    g_ds4_qwen_reasoning_effort = true;
++    ds4_model m;
++    model_open(&m, path, false, false);
++    config_validate_model(&m);
++    CHECK(!ds4_engine_has_reasoning_effort(NULL));
++    model_close(&m);
++    unlink(path);
++    printf("ok   reasoning effort: Mellum reports false after a Qwen-style true capability\n");
++}
+ /* What an open does with the file before the forward pass: validate the
+  * keys, then bind and check every tensor of the full model. */
+ static void child_validate(const char *path) {
+@@ -1171,6 +1186,7 @@ static void check_real_model(void) {
+ int main(void) {
+     check_forward_refusals();
+     check_variant();
++    check_reasoning_effort_capability_after_qwen();
+     check_good_set_in_process();
+     check_qwen_predicates_unchanged();
+     expect_accepted(MF_NONE, "the real key set");

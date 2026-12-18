@@ -20,11 +20,11 @@ Carried-commits: none (authored here)
  6 files changed, 242 insertions(+), 41 deletions(-)
 
 diff --git a/Makefile b/Makefile
-index 74ebdfee..da9407c2 100644
+index 66d922fa..822ba6d7 100644
 --- a/Makefile
 +++ b/Makefile
-@@ -1092,8 +1092,12 @@ test-qwen4-ngrams: tests/test_qwen4_ngrams
- tests/test_qwen4_model.o: tests/test_qwen4_model.c ds4.c ds4.h
+@@ -1171,8 +1171,12 @@ test-mellum: tests/test_mellum_config tests/test_mellum_tokenizer test-mellum-mo
+ tests/test_qwen4_model.o: tests/test_qwen4_model.c ds4.c ds4.h $(MELLUM_DS4_INCS)
  	$(CC) $(filter-out -ffast-math,$(CFLAGS)) -Wno-unused-function -I. -c -o $@ $<
  
 -tests/test_qwen4_model: tests/test_qwen4_model.o $(filter-out ds4_cpu.o,$(CPU_CORE_OBJS))
@@ -39,10 +39,10 @@ index 74ebdfee..da9407c2 100644
  .PHONY: test-qwen4-model
  test-qwen4-model: tests/test_qwen4_model
 diff --git a/ds4.c b/ds4.c
-index abf13d84..11b3c619 100644
+index 58b029d7..697e2536 100644
 --- a/ds4.c
 +++ b/ds4.c
-@@ -5808,17 +5808,18 @@ static bool weights_qwen4_layer_has_required(const ds4_layer_weights *l, uint32_
+@@ -5885,17 +5885,18 @@ static bool weights_qwen4_layer_has_required(const ds4_layer_weights *l, uint32_
      return true;
  }
  
@@ -64,7 +64,7 @@ index abf13d84..11b3c619 100644
                  (int)t->name.len, t->name.ptr, t->type);
          exit(1);
      }
-@@ -5933,8 +5934,10 @@ static void weights_validate_qwen4_layout(
+@@ -6010,8 +6011,10 @@ static void weights_validate_qwen4_layout(
              tensor_expect_layout(l->ple_norm_key, DS4_TENSOR_F32, 1, hc_dim, 0, 0);
              tensor_expect_layout(l->ple_norm_query, DS4_TENSOR_F32, 1, hc_dim, 0, 0);
              tensor_expect_layout(l->ple_norm_conv, DS4_TENSOR_F32, 1, hc_dim, 0, 0);
@@ -77,7 +77,7 @@ index abf13d84..11b3c619 100644
          }
          tensor_expect_layout(l->ffn_gate_inp, DS4_TENSOR_F32, 2, DS4_N_EMBD, DS4_N_EXPERT, 0);
          tensor_expect_qwen4_expert_layout(l->ffn_gate_exps, DS4_N_EMBD, DS4_N_FF_EXP, DS4_N_EXPERT);
-@@ -59623,7 +59626,9 @@ typedef struct ds4_qwen4_gpu_graph {
+@@ -59998,7 +60001,9 @@ typedef struct ds4_qwen4_gpu_graph {
  
  static bool qwen4_graph_dense_ok(const ds4_tensor *t) {
      return t && (t->type == DS4_TENSOR_Q8_0 || t->type == DS4_TENSOR_F16 || t->type == DS4_TENSOR_F32 ||
@@ -88,7 +88,7 @@ index abf13d84..11b3c619 100644
  }
  
  /* expert types the tiled prefill GEMM stages (kernel_qwen4_moe_mm_*) */
-@@ -59635,7 +59640,8 @@ static bool qwen4_expert_type_has_mm(uint32_t type) {
+@@ -60010,7 +60015,8 @@ static bool qwen4_expert_type_has_mm(uint32_t type) {
  static bool qwen4_graph_expert_ok(const ds4_tensor *t) {
      return t && (t->type == DS4_TENSOR_Q8_0 || t->type == DS4_TENSOR_MXFP4 || t->type == DS4_TENSOR_Q4_0 ||
                   t->type == DS4_TENSOR_F16 || t->type == DS4_TENSOR_BF16 || t->type == DS4_TENSOR_F32 ||
@@ -98,7 +98,7 @@ index abf13d84..11b3c619 100644
                    (t->dim[0] % 256u) == 0));
  }
  
-@@ -59694,7 +59700,7 @@ static bool qwen4_graph_weights_supported(const ds4_weights *w) {
+@@ -60074,7 +60080,7 @@ static bool qwen4_graph_weights_supported(const ds4_weights *w) {
          const bool head_ok = l->nextn_hc_head_down && l->nextn_hc_head_up &&
              qwen4_graph_dense_ok(l->nextn_hc_head_down) &&
              (l->nextn_hc_head_up->type == DS4_TENSOR_F16 || l->nextn_hc_head_up->type == DS4_TENSOR_F32 ||
@@ -107,7 +107,7 @@ index abf13d84..11b3c619 100644
          if (!qwen4_graph_dense_ok(l->nextn_eh_proj) || !head_ok) {
              fprintf(stderr, "ds4: Qwen3.8 GPU graph: unsupported nextn weight types\n");
              return false;
-@@ -59704,13 +59710,15 @@ static bool qwen4_graph_weights_supported(const ds4_weights *w) {
+@@ -60084,13 +60090,15 @@ static bool qwen4_graph_weights_supported(const ds4_weights *w) {
          const ds4_layer_weights *l = &w->layer[il];
          const ds4_tensor *hc[4] = { l->hc_attn_up, l->hc_attn_inject, l->hc_ffn_up, l->hc_ffn_inject };
          for (int i = 0; i < 4; i++) {
@@ -128,10 +128,10 @@ index abf13d84..11b3c619 100644
          }
          if (!qwen4_graph_dense_ok(l->hc_attn_down) || !qwen4_graph_dense_ok(l->hc_ffn_down)) {
 diff --git a/ds4_metal.m b/ds4_metal.m
-index 39feb0ba..949b5cc4 100644
+index bf97c10c..c5e0288c 100644
 --- a/ds4_metal.m
 +++ b/ds4_metal.m
-@@ -48570,6 +48570,10 @@ enum {
+@@ -48873,6 +48873,10 @@ enum {
      QWEN4_K_QWEN35_ATTN_FA_PAD,
      QWEN4_K_QWEN35_ATTN_VERIFY_G6,
      QWEN4_K_QWEN35_ATTN_VERIFY_MERGE_G6,
@@ -142,7 +142,7 @@ index 39feb0ba..949b5cc4 100644
      QWEN4_K_COUNT,
  };
  
-@@ -48681,6 +48685,10 @@ static const char *const qwen4_kernel_names[QWEN4_K_COUNT] = {
+@@ -49006,6 +49010,10 @@ static const char *const qwen4_kernel_names[QWEN4_K_COUNT] = {
      "kernel_qwen35_attn_fa_pad",
      "kernel_qwen35_attn_verify_g6",
      "kernel_qwen35_attn_verify_merge_g6",
@@ -153,7 +153,7 @@ index 39feb0ba..949b5cc4 100644
  };
  
  typedef struct {
-@@ -48851,13 +48859,14 @@ static int qwen4_dispatch(int kernel, const void *args, size_t args_len,
+@@ -49178,13 +49186,14 @@ static int qwen4_dispatch(int kernel, const void *args, size_t args_len,
      return qwen4_dispatch_resident(kernel, args, args_len, binds, n_binds, grid, tg, tg_mem, NULL, 0u);
  }
  
@@ -172,7 +172,7 @@ index 39feb0ba..949b5cc4 100644
  }
  
  static uint32_t qwen4_expert_row_bytes(uint32_t weight_type, uint32_t in_dim) {
-@@ -48865,6 +48874,7 @@ static uint32_t qwen4_expert_row_bytes(uint32_t weight_type, uint32_t in_dim) {
+@@ -49192,6 +49201,7 @@ static uint32_t qwen4_expert_row_bytes(uint32_t weight_type, uint32_t in_dim) {
      switch (weight_type) {
      case 8u:  return (in_dim / 32u) * 34u;   /* q8_0 */
      case 12u: return (in_dim % 256u) ? 0u : (in_dim / 256u) * 144u;   /* q4_K */
@@ -180,7 +180,7 @@ index 39feb0ba..949b5cc4 100644
      case 10u: return (in_dim % 256u) ? 0u : (in_dim / 256u) * 84u;    /* q2_K */
      case 16u: return (in_dim % 256u) ? 0u : (in_dim / 256u) * 66u;    /* iq2_xxs */
      case 39u: return (in_dim / 32u) * 17u;   /* mxfp4 */
-@@ -48957,8 +48967,10 @@ int ds4_gpu_qwen4_hc_norm_tensor(
+@@ -49284,8 +49294,10 @@ int ds4_gpu_qwen4_hc_norm_tensor(
          }
      }
      const int kernel = reuse
@@ -193,7 +193,7 @@ index 39feb0ba..949b5cc4 100644
      return qwen4_dispatch(kernel, &args, sizeof(args), b, 5,
                            MTLSizeMake(reuse ? n_hc : n_hc * DS4_QWEN4_HC_CHUNKS, n_tokens, 1), MTLSizeMake(128, 1, 1), 0);
  }
-@@ -48986,10 +48998,11 @@ int ds4_gpu_qwen4_hc_gate_mix_tensor(
+@@ -49313,10 +49325,11 @@ int ds4_gpu_qwen4_hc_gate_mix_tensor(
          (prefetch_override >= 0 ? prefetch_override > 0 : ds4_gpu_device_is_m5_apple_silicon());
      const int kernel = pair ? (prefetch ? QWEN4_K_HC_GATE_MIX_PAIR_F16_PF
                                          : qwen4_hc_kernel(weight_type, QWEN4_K_HC_GATE_MIX_PAIR_F16,
@@ -207,7 +207,7 @@ index 39feb0ba..949b5cc4 100644
      /* More independent output rows share the activated inputs in MTP.
       * Keep the per-row lane mapping and reduction order unchanged. */
      const uint32_t default_nsg = n_embd == 2560u && n_rank == 320u &&
-@@ -49424,9 +49437,9 @@ int ds4_gpu_qwen4_ple_conv_tensor(
+@@ -49751,9 +49764,9 @@ int ds4_gpu_qwen4_ple_conv_tensor(
          uint32_t weight_type, uint32_t n_tokens, uint32_t n_channels, uint32_t conv_kernel, uint32_t dilation,
          ds4_gpu_tensor *snap_history, uint32_t snap_tok,
          ds4_gpu_tensor *snap2_history, uint32_t snap2_tok) {
@@ -220,7 +220,7 @@ index 39feb0ba..949b5cc4 100644
      if (wsize == 0) return 0;
      const uint64_t rows = (uint64_t)n_tokens * n_channels * sizeof(float);
 diff --git a/metal/qwen4.metal b/metal/qwen4.metal
-index 7364b64c..db05a1ee 100644
+index 412e326c..93015296 100644
 --- a/metal/qwen4.metal
 +++ b/metal/qwen4.metal
 @@ -53,6 +53,11 @@ struct qwen4_w_f32 {
@@ -284,7 +284,7 @@ index 7364b64c..db05a1ee 100644
  
      for (uint tok = 0; tok < args.n_tokens; tok++) {
          const float cur = normed[tok * C + c];
-@@ -3378,6 +3395,17 @@ static inline float qwen4_row_dot(device const char *row, device const float *x,
+@@ -3392,6 +3409,17 @@ static inline float qwen4_row_dot(device const char *row, device const float *x,
              for (uint i = 0; i < 8; i++) part += (float)grid[i] * ((signs >> i) & 1u ? -y[i] : y[i]);
              acc += dl * part;
          }

@@ -1,0 +1,158 @@
+From Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Roch=C3=A9=20Compaan?= <roche@upfrontsoftware.co.za>
+Date: Mon, 14 Dec 2026 01:07:30 +0200
+Subject: [PATCH 74] perf(ds4): capture the Bonsai decode islands under
+ verify rows
+
+Islands 2 and 3 never read a draft token or the rope position, so refusing
+them under verify was about the row count, not correctness. The key now carries
+the row count in its variant field and the store keeps one slot per captured
+shape, so a four-row verify pass replays the MLP tail and attention prefix
+instead of encoding nine launches per layer.
+
+Island 1 still refuses under verify modes, and its refusal stays where it is:
+that island is the one that would need a draft-dependent key.
+
+The harness gate now derives its expectation from forwards rather than tokens: a
+verify pass is one forward for every trunk layer, so the warm, capture and first
+replay forwards are subtracted from the pass count.
+---
+ ds4.c                      |  8 +++----
+ ds4_cuda.cu                |  2 +-
+ tests/test_bonsai25_live.c | 47 ++++++++++++++++++++++++++------------
+ 3 files changed, 38 insertions(+), 19 deletions(-)
+
+diff --git a/ds4.c b/ds4.c
+index 6b02a417..c995196c 100644
+--- a/ds4.c
++++ b/ds4.c
+@@ -62596,8 +62596,7 @@ static bool qwen35_graph_attn_prefix_encode(ds4_qwen4_gpu_graph *g, const ds4_mo
+ static bool qwen35_graph_attn_prefix(ds4_qwen4_gpu_graph *g, const ds4_model *m,
+                                      const ds4_layer_weights *l, uint32_t il, uint32_t T) {
+     const bool capture_ok =
+-        T == 1u &&
+-        g->bmtp == NULL &&
++        T >= 1u && T <= 4u &&
+         !metal_graph_decode_stage_profile_enabled(il) &&
+         !g_expert_profile.active &&
+         metal_graph_debug_get_config()->prefix == NULL &&
+@@ -62607,6 +62606,7 @@ static bool qwen35_graph_attn_prefix(ds4_qwen4_gpu_graph *g, const ds4_model *m,
+     memset(&key, 0, sizeof(key));
+     key.il = il;
+     key.island = 3u;
++    key.variant = T;   /* one graph per captured row count */
+     key.cur_hc = (void *)g->R;
+     key.after_attn_hc = (void *)g->mixed;
+     key.after_ffn_hc = (void *)g->qg;
+@@ -63147,8 +63147,7 @@ static bool qwen35_graph_mlp_tail_encode(ds4_qwen4_gpu_graph *g, const ds4_model
+ static bool qwen35_graph_mlp_tail(ds4_qwen4_gpu_graph *g, const ds4_model *m,
+                                   const ds4_layer_weights *l, uint32_t il, uint32_t T) {
+     const bool capture_ok =
+-        T == 1u &&
+-        g->bmtp == NULL &&
++        T >= 1u && T <= 4u &&
+         !metal_graph_decode_stage_profile_enabled(il) &&
+         !g_expert_profile.active &&
+         metal_graph_debug_get_config()->prefix == NULL &&
+@@ -63158,6 +63157,7 @@ static bool qwen35_graph_mlp_tail(ds4_qwen4_gpu_graph *g, const ds4_model *m,
+     memset(&key, 0, sizeof(key));
+     key.il = il;
+     key.island = 2u;
++    key.variant = T;   /* one graph per captured row count */
+     key.cur_hc = (void *)g->R;
+     key.after_attn_hc = (void *)g->mixed;
+     key.after_ffn_hc = (void *)g->ffn_gate;
+diff --git a/ds4_cuda.cu b/ds4_cuda.cu
+index 53f28c78..50b65c96 100644
+--- a/ds4_cuda.cu
++++ b/ds4_cuda.cu
+@@ -1000,7 +1000,7 @@ static inline cublasHandle_t cuda_cublas_for_tier(int logical_tier) {
+  * DS4_CUDA_DECODE_GRAPHS=0 (or off/no/false) disables everything. */
+ #define CUDA_DECODE_GRAPH_LAYERS   64u
+ #define CUDA_DECODE_GRAPH_ISLANDS   4u
+-#define CUDA_DECODE_GRAPH_VARIANTS  4u
++#define CUDA_DECODE_GRAPH_VARIANTS  5u   /* one slot per captured row count plus island 1 */
+ 
+ /* Mirrors the public `struct ds4_decode_graph_key` decl in ds4_gpu.h
+  * byte-for-byte (ds4_cuda.cu does not include that header; it carries
+diff --git a/tests/test_bonsai25_live.c b/tests/test_bonsai25_live.c
+index caeff97b..94e7ba6d 100644
+--- a/tests/test_bonsai25_live.c
++++ b/tests/test_bonsai25_live.c
+@@ -989,6 +989,11 @@ int main(int argc, char **argv) {
+             ds4_session_decode_graph_counters(session, NULL, &graph_replays0, &graph_trunk) != 0) {
+             die("decode graph counters failed", name);
+         }
++        uint64_t graph_tail0 = 0;
++        if (getenv("BONSAI25_REQUIRE_MLP_TAIL_GRAPH") != NULL &&
++            ds4_session_decode_graph_island(session, 2u, &graph_tail0, NULL) != 0) {
++            die("decode island counters failed", name);
++        }
+         uint64_t attn_prefix0 = 0;
+         uint32_t attn_layers = 0;
+         if (getenv("BONSAI25_REQUIRE_MLP_TAIL_GRAPH") != NULL &&
+@@ -1054,36 +1059,50 @@ int main(int argc, char **argv) {
+             }
+         }
+         const double decode_ms = now_ms() - t_decode0;
+-        /* Task 1 gate: every trunk layer's MLP tail must replay from a graph.
+-         * Off by default, so the parity path is unchanged. */
++        /* Graph coverage gate, off by default so the parity path is unchanged.
++         * An armed decode warms, captures and replays once before steady state,
++         * so a layer replays once for every remaining forward.  With MTP off a
++         * forward generates one token; a verify pass is one forward for every
++         * trunk layer. */
+         if (getenv("BONSAI25_REQUIRE_MLP_TAIL_GRAPH") != NULL) {
+             uint64_t replays = 0;
+             if (ds4_session_decode_graph_counters(session, NULL, &replays, NULL) != 0) {
+                 die("decode graph counters failed", name);
+             }
+-            /* The first three forwards of an armed decode are the graph warm
+-             * pass, the capture pass and the first replay, so a layer replays
+-             * once for every remaining generated token. */
+-            const int replay_tokens = n_got > 3 ? n_got - 3 : 1;
++            const int forwards = verify_calls > 0 ? (int)verify_calls : n_got;
++            const int replay_forwards = forwards > 3 ? forwards - 3 : 1;
+             const uint64_t replayed = replays - graph_replays0;
+-            const uint64_t want = (uint64_t)replay_tokens * graph_trunk;
++            const uint64_t want = (uint64_t)replay_forwards * graph_trunk;
+             if (replayed < want) {
+                 fprintf(stderr,
+-                        "test_bonsai25_live: %s replayed %llu decode graphs for %d tokens;"
+-                        " every trunk layer's MLP tail needs at least %llu\n",
+-                        name, (unsigned long long)replayed, n_got, (unsigned long long)want);
++                        "test_bonsai25_live: %s replayed %llu decode graphs over %d"
++                        " forwards; %u trunk layers need at least %llu\n",
++                        name, (unsigned long long)replayed, forwards, graph_trunk,
++                        (unsigned long long)want);
++                exit(1);
++            }
++            uint64_t tail = 0;
++            if (ds4_session_decode_graph_island(session, 2u, &tail, NULL) != 0)
++                die("decode island counters failed", name);
++            const uint64_t tail_done = tail - graph_tail0;
++            if (tail_done < want) {
++                fprintf(stderr,
++                        "test_bonsai25_live: %s replayed the MLP tail %llu times over %d"
++                        " forwards; %u trunk layers need at least %llu\n",
++                        name, (unsigned long long)tail_done, forwards, graph_trunk,
++                        (unsigned long long)want);
+                 exit(1);
+             }
+             uint64_t prefix = 0;
+             if (ds4_session_decode_graph_island(session, 3u, &prefix, NULL) != 0)
+                 die("decode island counters failed", name);
+             const uint64_t prefix_done = prefix - attn_prefix0;
+-            const uint64_t prefix_want = (uint64_t)replay_tokens * attn_layers;
++            const uint64_t prefix_want = (uint64_t)replay_forwards * attn_layers;
+             if (prefix_done < prefix_want) {
+                 fprintf(stderr,
+-                        "test_bonsai25_live: %s replayed the attention prefix %llu times for"
+-                        " %d tokens; %u gated-attention layers need at least %llu\n",
+-                        name, (unsigned long long)prefix_done, n_got, attn_layers,
++                        "test_bonsai25_live: %s replayed the attention prefix %llu times over"
++                        " %d forwards; %u gated-attention layers need at least %llu\n",
++                        name, (unsigned long long)prefix_done, forwards, attn_layers,
+                         (unsigned long long)prefix_want);
+                 exit(1);
+             }
