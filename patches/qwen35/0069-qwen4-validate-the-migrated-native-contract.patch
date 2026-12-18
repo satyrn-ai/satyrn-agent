@@ -1,0 +1,74 @@
+From Mon Sep 17 00:00:00 2001
+From: Koudai Aono <koxudaxi@gmail.com>
+Date: Fri, 18 Dec 2026 14:08:20 +0900
+Subject: [PATCH 69] qwen4: validate the migrated native contract
+
+---
+ Makefile |  2 +-
+ ds4.c    | 15 ---------------
+ ds4.h    |  4 ++--
+ 3 files changed, 3 insertions(+), 18 deletions(-)
+
+diff --git a/Makefile b/Makefile
+index 996fd5f8..34e734bc 100644
+--- a/Makefile
++++ b/Makefile
+@@ -1403,7 +1403,7 @@ endif
+ tests/test_qwen4_variant_contract.o: tests/test_qwen4_variant_contract.c ds4.h
+ 	$(CC) $(QUALITY_CFLAGS) -I. -c -o $@ $<
+ 
+-tests/test_qwen4_variant_contract: tests/test_qwen4_variant_contract.o $(CORE_OBJS)
++tests/test_qwen4_variant_contract: tests/test_qwen4_variant_contract.o $(filter-out ds4.o,$(CORE_OBJS))
+ 	$(CC) $(CFLAGS) -o $@ $^ $(METAL_LDLIBS)
+ 
+ .PHONY: test-qwen4-variant-contract
+diff --git a/ds4.c b/ds4.c
+index b5c67392..3d95bfeb 100644
+--- a/ds4.c
++++ b/ds4.c
+@@ -595,20 +595,6 @@ typedef enum {
+     DS4_MODEL_FAMILY_QWEN4_EXP = 3,
+ } ds4_model_family;
+ 
+-typedef enum {
+-    DS4_VARIANT_FLASH = 0,
+-    DS4_VARIANT_PRO   = 1,
+-    DS4_VARIANT_GLM52 = 2,
+-    DS4_VARIANT_GLM53 = 3,
+-    DS4_VARIANT_FLASH41 = 4,
+-    DS4_VARIANT_QWEN4_EXP = 5,
+-    DS4_VARIANT_QWEN4_MINI = 6,
+-    DS4_VARIANT_QWEN4_35B = 7,
+-    /* Dense `qwen35` GGUFs (GDN + gated attention with a SwiGLU FFN).  They
+-     * stay in the QWEN4_EXP family so the Qwen session path drives them. */
+-    DS4_VARIANT_QWEN35 = 8,
+-} ds4_variant;
+-
+ typedef struct {
+     const char *name;
+     ds4_model_family family;
+@@ -63784,7 +63770,6 @@ static bool qwen4_graph_linear(ds4_qwen4_gpu_graph *g, const ds4_model *m,
+         /* A failed capture is retired; retry the layer eagerly. */
+     }
+ }
+-}
+ 
+ /* T tokens at positions pos0.. of one attention layer.  Tokens with no more
+  * complete blocks than the budget attend densely; the rest score the pooled
+diff --git a/ds4.h b/ds4.h
+index c79a4495..70e390b7 100644
+--- a/ds4.h
++++ b/ds4.h
+@@ -33,10 +33,10 @@ typedef enum {
+     DS4_VARIANT_FLASH41 = 4,
+     DS4_VARIANT_QWEN4_EXP = 5,
+     DS4_VARIANT_QWEN4_MINI = 6,
++    DS4_VARIANT_QWEN4_35B = 7,
+     /* Dense `qwen35` GGUFs (GDN + gated attention with a SwiGLU FFN). They
+      * stay in the QWEN4_EXP family so the Qwen session path drives them. */
+-    DS4_VARIANT_QWEN35 = 7,
+-    DS4_VARIANT_QWEN4_35B = 8,
++    DS4_VARIANT_QWEN35 = 8,
+     /* Bonsai 2.5 is a dense qwen35 checkpoint with folded Hadamard weights
+      * and its own packings. The variant is the discriminator for transforms
+      * and packing; the family stays QWEN4_EXP. */

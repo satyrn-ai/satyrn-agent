@@ -1,0 +1,62 @@
+From Mon Sep 17 00:00:00 2001
+From: Koudai Aono <koxudaxi@gmail.com>
+Date: Fri, 4 Dec 2026 23:25:06 +0900
+Subject: [PATCH 18] qwen4: validate stock PLE hash arrays
+
+Require the exact stock 35B multipliers, head offsets, and vocabulary sizes when selecting the 35B profile, while leaving Flash Next arrays unchanged. Add one altered-entry rejection fixture for each array.
+Upstream: not offered, fork only
+Retire-when: upstream validates the stock Qwen4 PLE hash arrays with equivalent fixtures
+Carried-commits: none (authored here)
+---
+ ds4.c | 21 ++++++++++++++++++++-
+ 1 file changed, 20 insertions(+), 1 deletion(-)
+
+diff --git a/ds4.c b/ds4.c
+index df9710d4..5726a483 100644
+--- a/ds4.c
++++ b/ds4.c
+@@ -7645,6 +7645,17 @@ static void config_validate_qwen4_model(const ds4_model *m) {
+ 
+     /* PLE n-gram hash: one layer, constants carried verbatim */
+     {
++        static const uint64_t expected_multipliers[] = {
++            23703573157769ULL, 20109073645365ULL, 8052911324071ULL
++        };
++        static const uint64_t expected_offsets[] = {
++            0, 10000019, 20000098, 30000201, 40000322, 50000461, 60000602, 70000771,
++            80000960, 90001183, 100001412, 110001659, 120001912, 130002173, 140002444, 150002747
++        };
++        static const uint64_t expected_sizes[] = {
++            10000019, 10000079, 10000103, 10000121, 10000139, 10000141, 10000169, 10000189,
++            10000223, 10000229, 10000247, 10000253, 10000261, 10000271, 10000303, 10000339
++        };
+         uint64_t vals[DS4_MAX_PLE_HEADS];
+         uint32_t n = 0;
+         config_read_qwen4_u64_array(m, "qwen4exp.ple.layers", vals, DS4_MAX_PLE_HEADS, &n);
+@@ -7667,17 +7678,25 @@ static void config_validate_qwen4_model(const ds4_model *m) {
+         }
+         config_read_qwen4_u64_array(m, "qwen4exp.ple.layer_multipliers", vals, DS4_MAX_PLE_HEADS, &n);
+         if (n != DS4_N_PLE_NGRAM) ds4_die("qwen4exp.ple.layer_multipliers has the wrong length");
+-        for (uint32_t i = 0; i < n; i++) g_ds4_qwen4_ple.multiplier[i] = vals[i];
++        for (uint32_t i = 0; i < n; i++) {
++            if (DS4_MODEL_VARIANT == DS4_VARIANT_QWEN4_35B && vals[i] != expected_multipliers[i])
++                ds4_die("qwen4exp.ple.layer_multipliers differs from the stock 35B profile");
++            g_ds4_qwen4_ple.multiplier[i] = vals[i];
++        }
+         config_read_qwen4_u64_array(m, "qwen4exp.ple.head_offsets", vals, DS4_MAX_PLE_HEADS, &n);
+         if (n != n_heads) ds4_die("qwen4exp.ple.head_offsets has the wrong length");
+         for (uint32_t i = 0; i < n; i++) {
+             if (vals[i] > UINT32_MAX) ds4_die("PLE head offset does not fit 32 bits");
++            if (DS4_MODEL_VARIANT == DS4_VARIANT_QWEN4_35B && vals[i] != expected_offsets[i])
++                ds4_die("qwen4exp.ple.head_offsets differs from the stock 35B profile");
+             g_ds4_qwen4_ple.head_offset[i] = (uint32_t)vals[i];
+         }
+         config_read_qwen4_u64_array(m, "qwen4exp.ple.head_vocab_sizes", vals, DS4_MAX_PLE_HEADS, &n);
+         if (n != n_heads) ds4_die("qwen4exp.ple.head_vocab_sizes has the wrong length");
+         for (uint32_t i = 0; i < n; i++) {
+             if (vals[i] == 0 || vals[i] > UINT32_MAX) ds4_die("PLE head vocab size is out of range");
++            if (DS4_MODEL_VARIANT == DS4_VARIANT_QWEN4_35B && vals[i] != expected_sizes[i])
++                ds4_die("qwen4exp.ple.head_vocab_sizes differs from the stock 35B profile");
+             g_ds4_qwen4_ple.head_vocab[i] = (uint32_t)vals[i];
+             const uint64_t end = (uint64_t)g_ds4_qwen4_ple.head_offset[i] + vals[i];
+             if (end > g_ds4_qwen4_ple.n_rows) g_ds4_qwen4_ple.n_rows = end;

@@ -1,0 +1,136 @@
+From Mon Sep 17 00:00:00 2001
+From: Koudai Aono <koxudaxi@gmail.com>
+Date: Fri, 18 Dec 2026 13:58:58 +0900
+Subject: [PATCH 21] qwen4: pin migrated variant and fused-entry contract
+
+---
+ .gitignore                          |  1 +
+ Makefile                            | 12 ++++++++-
+ ds4.c                               | 14 +++++-----
+ tests/test_qwen4_variant_contract.c | 42 +++++++++++++++++++++++++++++
+ 4 files changed, 60 insertions(+), 9 deletions(-)
+ create mode 100644 tests/test_qwen4_variant_contract.c
+
+diff --git a/.gitignore b/.gitignore
+index c863a792..0d6b2857 100644
+--- a/.gitignore
++++ b/.gitignore
+@@ -84,6 +84,7 @@
+ /tests/test_linux_memory
+ /tests/test_rocm_memory
+ /tests/test_qwen4_kernels
++/tests/test_qwen4_variant_contract
+ /tests/test_qwen4_cuda
+ /tests/test_qwen4_cuda_production
+ /tests/test_qwen4_rocm
+diff --git a/Makefile b/Makefile
+index aa812729..5ae69fc9 100644
+--- a/Makefile
++++ b/Makefile
+@@ -1318,6 +1318,16 @@ else
+ 	$(DS4_LINK) -o $@ $^ $(DS4_LINK_LIBS)
+ endif
+ 
++tests/test_qwen4_variant_contract.o: tests/test_qwen4_variant_contract.c ds4.h
++	$(CC) $(QUALITY_CFLAGS) -I. -c -o $@ $<
++
++tests/test_qwen4_variant_contract: tests/test_qwen4_variant_contract.o $(CORE_OBJS)
++	$(CC) $(CFLAGS) -o $@ $^ $(METAL_LDLIBS)
++
++.PHONY: test-qwen4-variant-contract
++test-qwen4-variant-contract: tests/test_qwen4_variant_contract
++	./tests/test_qwen4_variant_contract
++
+ tests/test_qwen35_verify_live.o: tests/test_qwen35_verify_live.c ds4.h
+ 	$(CC) $(QUALITY_CFLAGS) -I. -c -o $@ $<
+ 
+@@ -1729,7 +1739,7 @@ clean:
+ 	rm -f tests/test_metal_tp_cancel
+ 	rm -f ds4 ds4-server ds4-bench ds4-eval ds4-agent ds4_cpu ds4_native ds4_server_test ds4_test ds4_agent_test gguf-tools/quality-testing/score_official gguf-tools/quality-testing/score_official.o speed-bench/metal_decode_schedule_bench speed-bench/metal_prefill_variant_bench speed-bench/*.o tests/test_q4k_dot tests/test_mxfp4_dot tests/test_mxfp4_metal tests/test_mxfp4_rocm tests/test_mxfp4_cuda tests/test_metal_session_batch tests/test_metal_moe_prefill tests/test_qwen4_moe_mm_specialize tests/test_qwen4_conv_parallel tests/test_q8_prefill_variants tests/test_metal_dense_mpp tests/test_glm53_kda tests/test_glm53_kda_rocm tests/test_glm53_vision_engine tests/test_glm53_vision_prompt tests/test_deepseek4_vision_image tests/test_prompt_prefix tests/test_gpu_xdev tests/test_gpu_model_cache tests/test_gpu_lookup_cache_strict tests/test_engine_mgpu_refusal tests/test_engine_mgpu_runtime tests/test_engine_correctness tests/test_sampling tests/test_cuda_session_batch tests/test_cuda_mixed_batch tests/*.o *.o tests/cuda_long_context_smoke tests/cuda_long_context_smoke.o
+ 	rm -f tests/test_image_decode
+-	rm -f ds4-kernel-qwen-production tests/test_qwen4_kernels tests/test_qwen4_cuda tests/test_qwen4_cuda_production tests/test_qwen4_rocm tests/test_qwen4_vision tests/test_qwen4_prefill tests/test_qwen35_verify_live tests/test_dflash_open tests/test_dflash_live
++	rm -f ds4-kernel-qwen-production tests/test_qwen4_kernels tests/test_qwen4_cuda tests/test_qwen4_cuda_production tests/test_qwen4_rocm tests/test_qwen4_vision tests/test_qwen4_prefill tests/test_qwen4_variant_contract tests/test_qwen35_verify_live tests/test_dflash_open tests/test_dflash_live
+ 	rm -f speed-bench/session_concurrency_bench
+ 	rm -f tests/test_metal_q8_reduction
+ 	rm -f tests/test_metal_q8_gemv_reference
+diff --git a/ds4.c b/ds4.c
+index c4bb9152..ea1a2248 100644
+--- a/ds4.c
++++ b/ds4.c
+@@ -8517,7 +8517,6 @@ static void weights_bind_qwen35_layer(ds4_layer_weights *l, const ds4_model *m,
+         l->nextn_shared_head_norm = tensor_by_namef(m, "blk.%u.nextn.shared_head_norm.weight", il);
+     }
+ }
+-}
+ 
+ static void weights_bind_qwen4_layer(ds4_layer_weights *l, const ds4_model *m, uint32_t il) {
+     if (ds4_model_is_qwen35()) {
+@@ -76749,14 +76748,13 @@ static int ds4_engine_open_internal(ds4_engine **out,
+     const bool embedded_vision = !external_vision && graph_backend && !opt->inspect_only &&
+         DS4_MODEL_VARIANT == DS4_VARIANT_QWEN4_35B &&
+         model_open_qwen_vision(&e->vision_model, &e->model);
++    if (opt->vision_path && opt->vision_path[0] && ds4_model_is_qwen35()) {
++        fprintf(stderr, "ds4: --vision is not implemented for dense qwen35\n");
++        ds4_engine_close(e);
++        *out = NULL;
++        return 1;
++    }
+     if (external_vision || embedded_vision) {
+-    if (opt->vision_path && opt->vision_path[0]) {
+-        if (ds4_model_is_qwen35()) {
+-            fprintf(stderr, "ds4: --vision is not implemented for dense qwen35\n");
+-            ds4_engine_close(e);
+-            *out = NULL;
+-            return 1;
+-        }
+         if (!ds4_model_is_glm53() && !g_ds4_flash_vision_exp && !ds4_model_is_qwen4() &&
+             DS4_MODEL_FAMILY != DS4_MODEL_FAMILY_DEEPSEEK41) {
+             fprintf(stderr,
+diff --git a/tests/test_qwen4_variant_contract.c b/tests/test_qwen4_variant_contract.c
+new file mode 100644
+index 00000000..208b5a33
+--- /dev/null
++++ b/tests/test_qwen4_variant_contract.c
+@@ -0,0 +1,42 @@
++#define DS4_NO_GPU
++#include "../ds4.c"
++
++#include <assert.h>
++#include <sys/wait.h>
++
++static void duplicate_fused_entry(void) {
++    const char name[] = "blk.0.attn_qkv_gate.weight";
++    ds4_tensor packed = {0};
++    packed.name = (ds4_str){name, sizeof(name) - 1};
++    packed.ndim = 2;
++    packed.dim[0] = 1;
++    packed.dim[1] = 2;
++    packed.type = DS4_TENSOR_F32;
++    packed.bytes = 8;
++    ds4_tensor entries[] = {packed, packed};
++    ds4_model model = {0};
++    model.tensors = entries;
++    model.n_tensors = 2;
++    ds4_tensor *left = NULL, *right = NULL, views[2];
++    qwen4_bind_pair(&left, &right, views, &model, 0,
++                    "blk.%u.attn_qkv_gate.weight",
++                    "blk.%u.attn_qkv.weight", "blk.%u.attn_gate.weight", 1);
++}
++
++int main(void) {
++    assert(DS4_VARIANT_QWEN4_35B == 7);
++    assert(DS4_VARIANT_QWEN35 == 8);
++    assert(DS4_VARIANT_BONSAI25 == 9);
++
++    pid_t pid = fork();
++    assert(pid >= 0);
++    if (pid == 0) {
++        duplicate_fused_entry();
++        _exit(0);
++    }
++    int status = 0;
++    assert(waitpid(pid, &status, 0) == pid);
++    assert(WIFEXITED(status) && WEXITSTATUS(status) == 1);
++    puts("Qwen4/dense/Bonsai variant and fused-entry contract OK");
++    return 0;
++}
