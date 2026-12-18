@@ -96,7 +96,7 @@ index 0e6e838a..9bbb7733 100644
  
  # Vendored mmq pieces (see cuda/mmq/VENDOR.md).  ds4_mmq.cu transitively
 diff --git a/ds4.c b/ds4.c
-index 0c502a94..5f780ded 100644
+index abc8b96d..b0870a7d 100644
 --- a/ds4.c
 +++ b/ds4.c
 @@ -42,6 +42,7 @@
@@ -107,7 +107,7 @@ index 0c502a94..5f780ded 100644
  #include "ds4_mellum_stream.h"
  
  #if defined(__APPLE__)
-@@ -76895,6 +76896,21 @@ static int ds4_engine_open_internal(ds4_engine **out,
+@@ -76894,6 +76895,21 @@ static int ds4_engine_open_internal(ds4_engine **out,
          uint64_t *load_offsets = NULL;
          uint64_t *load_sizes = NULL;
          uint32_t load_span_count = 0;
@@ -225,7 +225,7 @@ index 7c882a28..4a4a04a8 100644
          uint32_t layer, uint32_t rows, const ds4_gpu_tensor *out_t,
          ds4_gpu_tensor *in_t, uint64_t bytes) {
 diff --git a/ds4_gpu.h b/ds4_gpu.h
-index fd570616..4d11b23f 100644
+index 20e8b0a5..48c7c3d9 100644
 --- a/ds4_gpu.h
 +++ b/ds4_gpu.h
 @@ -501,6 +501,12 @@ void ds4_gpu_print_memory_report(const char *label);
@@ -242,10 +242,10 @@ index fd570616..4d11b23f 100644
  int ds4_gpu_warm_command_queue(void);
  
 diff --git a/ds4_metal.m b/ds4_metal.m
-index 47b8db52..2a73e9f3 100644
+index 2bcce8ce..3565641e 100644
 --- a/ds4_metal.m
 +++ b/ds4_metal.m
-@@ -2124,6 +2124,13 @@ void ds4_gpu_model_residency_skip(int skip) {
+@@ -2125,6 +2125,13 @@ void ds4_gpu_model_residency_skip(int skip) {
      g_model_residency_skipped = skip;
  }
  

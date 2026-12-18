@@ -104,7 +104,7 @@ index a582678b..0e6e838a 100644
  # and BONSAI25_REFERENCE the Task 1 reference contract.
  BONSAI25_REFERENCE ?= ../../tests/e2e/bonsai25/reference.json
 diff --git a/ds4.c b/ds4.c
-index 08643c2d..0c502a94 100644
+index 9494d40f..abc8b96d 100644
 --- a/ds4.c
 +++ b/ds4.c
 @@ -8375,6 +8375,16 @@ static bool bonsai25_validate_mtp(const ds4_model *m, const char **error) {
@@ -680,7 +680,7 @@ index 08643c2d..0c502a94 100644
  
  /* Forward T tokens at g->pos..; logits (optional) receive the last token's
   * row, or all T rows with all_rows (T <= n_logit_rows).  T <= cap_tokens;
-@@ -64404,6 +64747,7 @@ struct ds4_session {
+@@ -64403,6 +64746,7 @@ struct ds4_session {
      ds4_dist_session *distributed;
      uint64_t tp_session_id;
      uint64_t glm_reserved_graph_bytes;
@@ -688,7 +688,7 @@ index 08643c2d..0c502a94 100644
  #ifndef DS4_NO_GPU
  #ifdef DS4_HAS_DEEPSEEK41_GPU
      ds41_gpu_graph ds41_graph;
-@@ -64523,6 +64867,14 @@ struct ds4_session {
+@@ -64522,6 +64866,14 @@ struct ds4_session {
   * session has not taken: every call that moves, reads out or replaces the
   * session's state refuses, naming the open verify. */
  static bool ds4_session_verify_refuses(const ds4_session *s, const char *what, char *err, size_t errlen) {
@@ -703,7 +703,7 @@ index 08643c2d..0c502a94 100644
  #ifdef DS4_HAS_QWEN4_GPU
      if (s && s->qwen35_verify_open) {
          if (err && errlen) {
-@@ -66789,6 +67141,7 @@ bool ds4_session_supports_payload(ds4_session *s) {
+@@ -66788,6 +67140,7 @@ bool ds4_session_supports_payload(ds4_session *s) {
  }
  
  uint64_t ds4_session_payload_bytes(ds4_session *s) {
@@ -711,7 +711,7 @@ index 08643c2d..0c502a94 100644
      if (ds4_model_is_mellum()) return 0;
      if (s && !s->distributed && ds4_session_is_qwen4(s)) {
  #ifndef DS4_HAS_QWEN4_GPU
-@@ -67207,6 +67560,22 @@ static int qwen35_session_load_payload(ds4_session *s, FILE *fp, const uint32_t
+@@ -67206,6 +67559,22 @@ static int qwen35_session_load_payload(ds4_session *s, FILE *fp, const uint32_t
      s->checkpoint = new_checkpoint;
      s->checkpoint_valid = true;
      s->qwen4_rewound = false;
@@ -734,7 +734,7 @@ index 08643c2d..0c502a94 100644
      return 0;
  }
  
-@@ -76980,11 +77349,22 @@ int ds4_engine_model_id(ds4_engine *e) {
+@@ -76979,11 +77348,22 @@ int ds4_engine_model_id(ds4_engine *e) {
      return (int)DS4_MODEL_VARIANT;
  }
  
@@ -758,7 +758,7 @@ index 08643c2d..0c502a94 100644
  bool ds4_engine_has_reasoning_effort(ds4_engine *e) {
      (void)e;
      return g_ds4_qwen_reasoning_effort;
-@@ -77009,6 +77389,62 @@ bool ds4_engine_has_dflash(ds4_engine *e) {
+@@ -77008,6 +77388,62 @@ bool ds4_engine_has_dflash(ds4_engine *e) {
      return e && e->dflash_ready;
  }
  
@@ -1389,7 +1389,7 @@ index 8f2df909..7c882a28 100644
  
  extern "C" void ds4_gpu_cleanup(void) {
 diff --git a/ds4_gpu.h b/ds4_gpu.h
-index f804701c..fd570616 100644
+index 1ce168d3..20e8b0a5 100644
 --- a/ds4_gpu.h
 +++ b/ds4_gpu.h
 @@ -56,6 +56,9 @@ void ds4_gpu_cleanup(void);
@@ -1441,10 +1441,10 @@ index f804701c..fd570616 100644
   * out[t][row] = sum_k w[row][k] * x[t][k], where a block stores an fp16
   * magnitude and 64 2-bit codes (-1, 0, +1, +2) times it.  `x` holds the
 diff --git a/ds4_metal.m b/ds4_metal.m
-index d7f4871d..47b8db52 100644
+index fe997523..2bcce8ce 100644
 --- a/ds4_metal.m
 +++ b/ds4_metal.m
-@@ -2795,6 +2795,11 @@ int ds4_gpu_device_is_m4_max(void) {
+@@ -2796,6 +2796,11 @@ int ds4_gpu_device_is_m4_max(void) {
      return ds4_gpu_device_name_contains("M4 Max");
  }
  

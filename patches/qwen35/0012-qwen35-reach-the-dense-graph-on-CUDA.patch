@@ -93,7 +93,7 @@ index 88516f0a..bac1c2e0 100644
  	$(CC) $(CFLAGS) -c -o $@ ds4.c
  
 diff --git a/ds4.c b/ds4.c
-index 27dc950d..8038c2e6 100644
+index aee8cf6a..83bd9582 100644
 --- a/ds4.c
 +++ b/ds4.c
 @@ -59817,11 +59817,6 @@ static bool qwen35_graph_dense_ok(const ds4_tensor *t) {

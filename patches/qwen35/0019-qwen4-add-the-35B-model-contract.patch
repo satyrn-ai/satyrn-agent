@@ -39,7 +39,7 @@ index 27eede1a..66d922fa 100644
  	$(CC) $(filter-out -ffast-math,$(CFLAGS)) -Wno-unused-function -I. -c -o $@ $<
  
 diff --git a/ds4.c b/ds4.c
-index 8038c2e6..d3913784 100644
+index 83bd9582..1b33699a 100644
 --- a/ds4.c
 +++ b/ds4.c
 @@ -561,6 +561,7 @@ typedef enum {

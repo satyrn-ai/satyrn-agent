@@ -17,7 +17,7 @@ Carried-commits: 334a9a3 6d985f6 dccb545
  5 files changed, 690 insertions(+), 6 deletions(-)
 
 diff --git a/ds4.c b/ds4.c
-index c210d587..7e441ac2 100644
+index 87abe083..93e46c82 100644
 --- a/ds4.c
 +++ b/ds4.c
 @@ -61157,7 +61157,11 @@ static bool qwen4_graph_stage_inputs(ds4_qwen4_gpu_graph *g, const ds4_model *m,
@@ -44,7 +44,7 @@ index c210d587..7e441ac2 100644
                                             NULL, NULL, T <= 2u ? g->attn_part : NULL, T,
                                             DS4_N_HEAD, DS4_N_HEAD_KV, DS4_N_HEAD_DIM, pos0, false, 0u, scale) != 0;
 diff --git a/ds4_gpu.h b/ds4_gpu.h
-index bd7d34a0..6c85c200 100644
+index 23943698..a76c7374 100644
 --- a/ds4_gpu.h
 +++ b/ds4_gpu.h
 @@ -315,6 +315,7 @@ enum {
@@ -84,10 +84,10 @@ index bd7d34a0..6c85c200 100644
          ds4_gpu_tensor *gated, ds4_gpu_tensor *normed, const ds4_gpu_tensor *R,
          const ds4_gpu_tensor *key, const ds4_gpu_tensor *value,
 diff --git a/ds4_metal.m b/ds4_metal.m
-index c5252356..9b5b4c1a 100644
+index 2943f6c8..87d96d66 100644
 --- a/ds4_metal.m
 +++ b/ds4_metal.m
-@@ -20690,7 +20690,10 @@ int ds4_gpu_matmul_q6_K_mm_tensor(
+@@ -20693,7 +20693,10 @@ int ds4_gpu_matmul_q6_K_mm_tensor(
                                                         &inner_offset);
          const bool bc_out = (out_dim % 64u) != 0 || (n_tok % 32u) != 0;
          id<MTLComputePipelineState> pipeline =
@@ -99,7 +99,7 @@ index c5252356..9b5b4c1a 100644
          if (!xbuf || !outbuf || !wbuf || !pipeline) return 0;
  
          ds4_gpu_mul_mm_args args = ds4_gpu_make_mm_args(in_dim, out_dim, n_tok, row_bytes);
-@@ -48856,6 +48859,8 @@ enum {
+@@ -48859,6 +48862,8 @@ enum {
      QWEN4_K_MOE_MM_DOWN_NAXC64_ADDR,
      QWEN4_K_QWEN35_GDN_OUT,
      QWEN4_K_QWEN35_GDN_HIST_COMMIT,
@@ -108,7 +108,7 @@ index c5252356..9b5b4c1a 100644
      QWEN4_K_COUNT,
  };
  
-@@ -48985,6 +48990,8 @@ static const char *const qwen4_kernel_names[QWEN4_K_COUNT] = {
+@@ -48988,6 +48993,8 @@ static const char *const qwen4_kernel_names[QWEN4_K_COUNT] = {
      "kernel_qwen4_moe_mm_down_naxc64_addr",
      "kernel_qwen35_gdn_out",
      "kernel_qwen35_gdn_hist_commit",
@@ -117,7 +117,7 @@ index c5252356..9b5b4c1a 100644
  };
  
  typedef struct {
-@@ -49007,6 +49014,9 @@ static MTLSize qwen4_moe_mm_grid(uint32_t row_blocks, uint32_t n_expert, uint32_
+@@ -49010,6 +49017,9 @@ static MTLSize qwen4_moe_mm_grid(uint32_t row_blocks, uint32_t n_expert, uint32_
  }
  
  static id<MTLComputePipelineState> g_qwen4_pipelines[QWEN4_K_COUNT];
@@ -127,7 +127,7 @@ index c5252356..9b5b4c1a 100644
  #define QWEN4_ATTN_NSG 4
  #define QWEN4_ATTN_MAX_SPLITS 64
  #define QWEN4_ATTN_ROWS_MAX 64     /* decode batch rows the attention rows kernels take */
-@@ -49904,6 +49914,46 @@ int ds4_gpu_qwen35_attn_prep_tensor(
+@@ -49907,6 +49917,46 @@ int ds4_gpu_qwen35_attn_prep_tensor(
                            MTLSizeMake(n_head + n_head_kv, n_tokens, 1), MTLSizeMake(32, 1, 1), 0);
  }
  
@@ -174,7 +174,7 @@ index c5252356..9b5b4c1a 100644
  int ds4_gpu_qwen4_idx_block_key_tensor(
          ds4_gpu_tensor *block_key, const ds4_gpu_tensor *ik_cache, const ds4_gpu_tensor *pos3,
          const void *model_map, uint64_t model_size, uint64_t g_ik_offset,
-@@ -51339,6 +51389,8 @@ static void qwen4_batch_release_scratch(void) {
+@@ -51342,6 +51392,8 @@ static void qwen4_batch_release_scratch(void) {
      ds4_gpu_tensor_free(g_qwen4_gdn_slots);
      g_qwen4_dense_mm_partials = g_qwen4_gdn_slots = NULL;
      g_qwen4_dense_mm_partials_bytes = 0;

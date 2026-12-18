@@ -104,7 +104,7 @@ index 992c123b..c8933ca4 100644
  
  # The active tokenizer includes generated Unicode classes.
 diff --git a/ds4.c b/ds4.c
-index eca9cf8e..c727fce9 100644
+index 9079d8ce..5a432b02 100644
 --- a/ds4.c
 +++ b/ds4.c
 @@ -59194,6 +59194,11 @@ static const ds4_vision_span *qwen4_fake_spans(size_t *count) {
@@ -597,7 +597,7 @@ index eca9cf8e..c727fce9 100644
      }
      g->R = R_save;
      if (ok) ok = ds4_gpu_qwen4_argmax_tensor(g->mtp_argmax, g->mtp_argmax_tmp, g->logits, chain_head_rows) != 0;
-@@ -62165,6 +62427,12 @@ struct ds4_session {
+@@ -62164,6 +62426,12 @@ struct ds4_session {
      float *qwen4_verify_logits;
      uint64_t qwen4_spec_cycles;
      uint64_t qwen4_spec_accepted;
@@ -610,7 +610,7 @@ index eca9cf8e..c727fce9 100644
  #endif
      uint32_t glm_dense_cache_len;
      /* GLM MTP speculative state.  parent is the token that conditioned the
-@@ -62258,6 +62526,24 @@ struct ds4_session {
+@@ -62257,6 +62525,24 @@ struct ds4_session {
      bool greedy_splitkv_anchor_valid;
  };
  
@@ -635,7 +635,7 @@ index eca9cf8e..c727fce9 100644
  static bool ds4_session_tp_leader(const ds4_session *s);
  
  #ifndef DS4_NO_GPU
-@@ -64614,6 +64900,7 @@ int ds4_session_stage_payload(ds4_session *s, ds4_session_payload_file *out,
+@@ -64613,6 +64899,7 @@ int ds4_session_stage_payload(ds4_session *s, ds4_session_payload_file *out,
      }
      memset(out, 0, sizeof(*out));
      if (ds4_model_is_mellum()) return mellum_payload_refused(err, errlen);
@@ -643,7 +643,7 @@ index eca9cf8e..c727fce9 100644
      if (!s || !s->checkpoint_valid) {
          payload_set_err(err, errlen, "session has no valid checkpoint to stage");
          return 1;
-@@ -65034,6 +65321,7 @@ static int qwen4_session_load_payload(ds4_session *s, FILE *fp, const uint32_t *
+@@ -65033,6 +65320,7 @@ static int qwen4_session_load_payload(ds4_session *s, FILE *fp, const uint32_t *
  
  int ds4_session_save_payload(ds4_session *s, FILE *fp, char *err, size_t errlen) {
      if (ds4_model_is_mellum()) return mellum_payload_refused(err, errlen);
@@ -651,7 +651,7 @@ index eca9cf8e..c727fce9 100644
      if (!s || !fp || !s->checkpoint_valid) {
          payload_set_err(err, errlen, "session has no valid checkpoint to save");
          return 1;
-@@ -65386,6 +65674,7 @@ int ds4_session_save_payload(ds4_session *s, FILE *fp, char *err, size_t errlen)
+@@ -65385,6 +65673,7 @@ int ds4_session_save_payload(ds4_session *s, FILE *fp, char *err, size_t errlen)
  
  int ds4_session_load_payload(ds4_session *s, FILE *fp, uint64_t payload_bytes, char *err, size_t errlen) {
      if (ds4_model_is_mellum()) return mellum_payload_refused(err, errlen);
@@ -659,7 +659,7 @@ index eca9cf8e..c727fce9 100644
      if (!s || !fp) {
          payload_set_err(err, errlen, "invalid session payload load");
          return 1;
-@@ -66020,6 +66309,7 @@ int ds4_session_save_snapshot(ds4_session *s, ds4_session_snapshot *snap, char *
+@@ -66019,6 +66308,7 @@ int ds4_session_save_snapshot(ds4_session *s, ds4_session_snapshot *snap, char *
          return 1;
      }
      if (ds4_model_is_mellum()) return mellum_payload_refused(err, errlen);
@@ -667,7 +667,7 @@ index eca9cf8e..c727fce9 100644
      if (s->distributed) {
          payload_set_err(err, errlen, "distributed session snapshots are not supported yet");
          return 1;
-@@ -66067,6 +66357,7 @@ int ds4_session_load_snapshot(ds4_session *s, const ds4_session_snapshot *snap,
+@@ -66066,6 +66356,7 @@ int ds4_session_load_snapshot(ds4_session *s, const ds4_session_snapshot *snap,
          return 1;
      }
      if (ds4_model_is_mellum()) return mellum_payload_refused(err, errlen);
@@ -970,7 +970,7 @@ index 17c5667b..335cdaab 100644
   * batch verify for KV side effects, then obey the leader's commit frame
   * (keep, or roll back and replay). flags are the VERIFY frame's
 diff --git a/ds4_gpu.h b/ds4_gpu.h
-index cc26211a..98b001d6 100644
+index 4c892882..357aa6b7 100644
 --- a/ds4_gpu.h
 +++ b/ds4_gpu.h
 @@ -796,6 +796,20 @@ int ds4_gpu_matmul_quant_tensor(
@@ -1077,10 +1077,10 @@ index cc26211a..98b001d6 100644
   * resampled position embedding [n_patches][n_embd]; out receives
   * [n_patches/4][n_out].  Weights are read from the mapped mmproj GGUF. */
 diff --git a/ds4_metal.m b/ds4_metal.m
-index fd5abdf9..e83aa38a 100644
+index 50cc08a7..eba99b2f 100644
 --- a/ds4_metal.m
 +++ b/ds4_metal.m
-@@ -4869,6 +4869,7 @@ static NSString *ds4_gpu_full_source(void) {
+@@ -4870,6 +4870,7 @@ static NSString *ds4_gpu_full_source(void) {
          @[@"DS4_METAL_QWEN4_SOURCE",      @"metal/qwen4.metal"],
          @[@"DS4_METAL_QWEN4_VISION_SOURCE", @"metal/qwen4_vision.metal"],
          @[@"DS4_METAL_MELLUM_SOURCE",     @"metal/mellum.metal"],
@@ -1088,7 +1088,7 @@ index fd5abdf9..e83aa38a 100644
      ];
  
      NSMutableString *source = [NSMutableString stringWithString:base];
-@@ -20354,6 +20355,93 @@ int ds4_gpu_matmul_quant_decode_mpp_model_view_tensor(
+@@ -20357,6 +20358,93 @@ int ds4_gpu_matmul_quant_decode_mpp_model_view_tensor(
                                              false);
  }
  
@@ -1182,7 +1182,7 @@ index fd5abdf9..e83aa38a 100644
  /* Dense Q6_K projection: the matvec of the Q4_K_M recipes' Q6_K tensors
   * (down projections, output head) for dense qwen35. */
  typedef struct {
-@@ -20435,6 +20523,111 @@ int ds4_gpu_matmul_q6_K_tensor(
+@@ -20438,6 +20526,111 @@ int ds4_gpu_matmul_q6_K_tensor(
      return 1;
  }
  
@@ -1294,7 +1294,7 @@ index fd5abdf9..e83aa38a 100644
  int ds4_gpu_matmul_quant_rows_scalar_tensor(
          ds4_gpu_tensor       *out,
          const void             *model_map,
-@@ -48658,6 +48851,7 @@ enum {
+@@ -48661,6 +48854,7 @@ enum {
      QWEN4_K_MOE_MM_DOWN_NAXC_ADDR,
      QWEN4_K_MOE_MM_DOWN_NAXC64_ADDR,
      QWEN4_K_QWEN35_GDN_OUT,
@@ -1302,7 +1302,7 @@ index fd5abdf9..e83aa38a 100644
      QWEN4_K_COUNT,
  };
  
-@@ -48786,6 +48980,7 @@ static const char *const qwen4_kernel_names[QWEN4_K_COUNT] = {
+@@ -48789,6 +48983,7 @@ static const char *const qwen4_kernel_names[QWEN4_K_COUNT] = {
      "kernel_qwen4_moe_mm_down_naxc_addr",
      "kernel_qwen4_moe_mm_down_naxc64_addr",
      "kernel_qwen35_gdn_out",
@@ -1310,7 +1310,7 @@ index fd5abdf9..e83aa38a 100644
  };
  
  typedef struct {
-@@ -49193,16 +49388,26 @@ int ds4_gpu_qwen4_gdn_prep_tensor(
+@@ -49196,16 +49391,26 @@ int ds4_gpu_qwen4_gdn_prep_tensor(
                            MTLSizeMake(n_k_head, n_tokens, 1), MTLSizeMake(32, 1, 1), 0);
  }
  
@@ -1341,7 +1341,7 @@ index fd5abdf9..e83aa38a 100644
      const uint64_t state_bytes = (uint64_t)n_v_head * head_dim * head_dim * sizeof(float);
      qwen4_bind bd[7];
      if (n_tokens == 0 || head_dim < 32 || head_dim > 128 || (head_dim % 32) != 0 || n_k_head == 0 ||
-@@ -49223,7 +49428,8 @@ int ds4_gpu_qwen4_gdn_scan_tensor(
+@@ -49226,7 +49431,8 @@ int ds4_gpu_qwen4_gdn_scan_tensor(
      } else {
          bd[6] = bd[3];
      }
@@ -1351,7 +1351,7 @@ index fd5abdf9..e83aa38a 100644
          getenv("DS4_QWEN4_NO_GDN_R4") == NULL;
      if (head_dim == 128u && (n_tokens > 8u || decode_r4)) {
          /* SIMD groups own independent value rows, so changing their grouping
-@@ -49244,6 +49450,40 @@ int ds4_gpu_qwen4_gdn_scan_tensor(
+@@ -49247,6 +49453,40 @@ int ds4_gpu_qwen4_gdn_scan_tensor(
                            MTLSizeMake(head_dim, n_v_head, 1), MTLSizeMake(32, 1, 1), 0);
  }
  
@@ -1392,7 +1392,7 @@ index fd5abdf9..e83aa38a 100644
  static ds4_gpu_tensor *g_qwen4_gdn_slots;
  
  /* One decode step for every row of a batch against its own slot of the state
-@@ -50159,6 +50399,32 @@ int ds4_gpu_mellum_attn_full_rows_tensor(
+@@ -50162,6 +50402,32 @@ int ds4_gpu_mellum_attn_full_rows_tensor(
      return 1;
  }
  
@@ -1425,7 +1425,7 @@ index fd5abdf9..e83aa38a 100644
  int ds4_gpu_qwen4_moe_mid_tensor(
          ds4_gpu_tensor *mid, const ds4_gpu_tensor *x, const ds4_gpu_tensor *selected,
          const void *model_map, uint64_t model_size, uint64_t gate_offset, uint64_t up_offset,
-@@ -50937,24 +51203,26 @@ int ds4_gpu_qwen4_mtp_combine_tensor(
+@@ -50940,24 +51206,26 @@ int ds4_gpu_qwen4_mtp_combine_tensor(
                            MTLSizeMake((n + 255u) / 256u, 1, 1), MTLSizeMake(256, 1, 1), 0);
  }
  
@@ -1457,7 +1457,7 @@ index fd5abdf9..e83aa38a 100644
      if (n_tokens == 0 || n_k_head == 0 || head_dim % 32 != 0 || n_v_head % n_k_head != 0 ||
          conv_kernel < 2 || conv_kernel > 4 || row_bytes == 0 ||
          !qwen4_bind_tensor(&b[0], qkv, (uint64_t)n_tokens * conv_dim * sizeof(float), "gdn front qkv") ||
-@@ -50980,15 +51248,48 @@ int ds4_gpu_qwen4_gdn_front_tensor(
+@@ -50983,15 +51251,48 @@ int ds4_gpu_qwen4_gdn_front_tensor(
      } else {
          b[11] = b[1];
      }

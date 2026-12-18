@@ -20,7 +20,7 @@ Carried-commits: da9367fc e1e5f3e4 c3611975
  10 files changed, 1666 insertions(+), 57 deletions(-)
 
 diff --git a/ds4.c b/ds4.c
-index 07041073..08643c2d 100644
+index a4a59e32..9494d40f 100644
 --- a/ds4.c
 +++ b/ds4.c
 @@ -2475,6 +2475,7 @@ static const gguf_type_info gguf_types[] = {
@@ -153,7 +153,7 @@ index 07041073..08643c2d 100644
          ok = false;
  #else
          uint64_t widest = 0;
-@@ -71669,6 +71679,35 @@ static void qwen4_ref_row(const ds4_model *m, const ds4_tensor *t, uint64_t row,
+@@ -71668,6 +71678,35 @@ static void qwen4_ref_row(const ds4_model *m, const ds4_tensor *t, uint64_t row,
          }
          break;
      }
@@ -376,7 +376,7 @@ index 91a86317..8f2df909 100644
          return cuda_model_range_ptr(model_map, offset, bytes, label);
      }
 diff --git a/ds4_gpu.h b/ds4_gpu.h
-index 16c13386..f804701c 100644
+index dde370c0..1ce168d3 100644
 --- a/ds4_gpu.h
 +++ b/ds4_gpu.h
 @@ -3905,6 +3905,16 @@ int ds4_gpu_bonsai25_q2_0_mm_tensor(

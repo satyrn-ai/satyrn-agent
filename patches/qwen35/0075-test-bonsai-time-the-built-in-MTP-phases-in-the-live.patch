@@ -23,7 +23,7 @@ that selection (0.15 ms/token) is not the on-mode stall.
  3 files changed, 64 insertions(+)
 
 diff --git a/ds4.c b/ds4.c
-index 84e41d9c..d0d9d128 100644
+index c995196c..872f8828 100644
 --- a/ds4.c
 +++ b/ds4.c
 @@ -419,6 +419,13 @@ int         g_n_gpus = 0;

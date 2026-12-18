@@ -68,7 +68,7 @@ index 958cc382..a582678b 100644
  	$(CC) $(CFLAGS) -c -o $@ ds4.c
  
 diff --git a/ds4.c b/ds4.c
-index 8e8c03ef..22884820 100644
+index 5362a610..238a189f 100644
 --- a/ds4.c
 +++ b/ds4.c
 @@ -2516,6 +2516,11 @@ typedef struct {
@@ -389,7 +389,7 @@ index 8e8c03ef..22884820 100644
  }
  
  #if defined(__APPLE__)
-@@ -71388,6 +71594,20 @@ static void qwen4_ref_row(const ds4_model *m, const ds4_tensor *t, uint64_t row,
+@@ -71387,6 +71593,20 @@ static void qwen4_ref_row(const ds4_model *m, const ds4_tensor *t, uint64_t row,
          }
          break;
      }
@@ -751,7 +751,7 @@ index 5a9e847c..91a86317 100644
  
  /* Side region: work encoded between ds4_gpu_side_begin() and
 diff --git a/ds4_gpu.h b/ds4_gpu.h
-index 6fe72078..16c13386 100644
+index 2b2f6869..dde370c0 100644
 --- a/ds4_gpu.h
 +++ b/ds4_gpu.h
 @@ -50,6 +50,12 @@ typedef struct {

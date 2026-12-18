@@ -22,7 +22,7 @@ Carried-commits: none (authored here)
  5 files changed, 238 insertions(+), 18 deletions(-)
 
 diff --git a/ds4.c b/ds4.c
-index c59a8209..1c7db889 100644
+index 3be01a60..0aadf643 100644
 --- a/ds4.c
 +++ b/ds4.c
 @@ -61407,7 +61407,7 @@ static bool qwen35_graph_alloc(ds4_qwen4_gpu_graph *g, uint32_t ctx_cap, uint32_
@@ -67,7 +67,7 @@ index c59a8209..1c7db889 100644
               ds4_gpu_add_tensor(mtp->proj, mtp->proj, mtp->blk, T * E) != 0;
      }
 diff --git a/ds4_gpu.h b/ds4_gpu.h
-index fa55c274..e1ea2d0c 100644
+index f3e723ac..83e6a329 100644
 --- a/ds4_gpu.h
 +++ b/ds4_gpu.h
 @@ -3671,6 +3671,16 @@ int ds4_gpu_qwen35_attn_verify_shared_tensor(

@@ -71,7 +71,7 @@ index 64b7cf09..581dcb00 100644
  
  # Vendored mmq pieces (see cuda/mmq/VENDOR.md).  ds4_mmq.cu transitively
 diff --git a/ds4_gpu.h b/ds4_gpu.h
-index 4d11b23f..38a4c360 100644
+index 48c7c3d9..3ac24ac2 100644
 --- a/ds4_gpu.h
 +++ b/ds4_gpu.h
 @@ -3853,6 +3853,14 @@ int ds4_gpu_qwen4_gdn_front_tensor(

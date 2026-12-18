@@ -17,7 +17,7 @@ Carried-commits: 480df32 14212a9
  4 files changed, 43 insertions(+), 18 deletions(-)
 
 diff --git a/ds4.c b/ds4.c
-index a232292e..87f74846 100644
+index 11e51159..5a5218f2 100644
 --- a/ds4.c
 +++ b/ds4.c
 @@ -45292,12 +45292,10 @@ static void bpe_tokenize_tool_response_text(ds4_vocab *vocab, const char *conten
@@ -116,10 +116,10 @@ index c28401b6..10f6a21d 100644
      /* The engine's table (Mellum: 1.0, 1.0, min_p 0).  This front end has no
       * top_k option, so top_k stays unset. */
 diff --git a/tests/test_mellum_config.c b/tests/test_mellum_config.c
-index 9893b5bf..4eb8048e 100644
+index 73ca2064..fd4cca8d 100644
 --- a/tests/test_mellum_config.c
 +++ b/tests/test_mellum_config.c
-@@ -889,14 +889,15 @@ static void check_mellum_chat_tiny(void) {
+@@ -892,14 +892,15 @@ static void check_mellum_chat_tiny(void) {
      ds4_tokens_push(&want, 27); push_bytes(&want, "assistant\n"); ds4_tokens_push(&want, 23); push_bytes(&want, "\n");
      ds4_chat_append_assistant_prefix(&e, &got, DS4_THINK_HIGH);
      expect_ids("tiny: Flash Next think-on prefix", &got, want.v, want.len);
@@ -139,7 +139,7 @@ index 9893b5bf..4eb8048e 100644
      {   /* and two results are two tool messages, as its template renders them */
          const char *two[] = {"42 files", "7 dirs"};
          ds4_tokens each = {0};
-@@ -921,7 +922,7 @@ static void check_mellum_chat_tiny(void) {
+@@ -924,7 +925,7 @@ static void check_mellum_chat_tiny(void) {
      model_close(&m);
      unlink(path);
      printf("ok   chat (tiny vocabulary): prefix arms, no effort turn, tool turn, imported history; Flash Next keeps "

@@ -36,7 +36,7 @@ index 74fdbd48..7ca20c4e 100644
          vx, vy, dst, ncols_x, nrows_x, stride_row_x, stride_col_y, stride_col_dst,
          rows_per_cta, bpr_fd, rpc_fd);
 diff --git a/ds4.c b/ds4.c
-index 82314b99..7d31315a 100644
+index 0a73d244..a3090020 100644
 --- a/ds4.c
 +++ b/ds4.c
 @@ -61800,20 +61800,13 @@ static bool qwen4_gemv_rows(ds4_gpu_tensor *out, const ds4_model *m, const ds4_t

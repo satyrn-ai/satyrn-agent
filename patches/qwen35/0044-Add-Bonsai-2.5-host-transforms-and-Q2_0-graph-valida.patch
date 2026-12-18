@@ -97,7 +97,7 @@ index 822ba6d7..958cc382 100644
  ds4.o: ds4.c ds4.h ds4_ssd.h ds4_distributed.h ds4_gpu.h ds4_gpu_copy.h ds4_gpu_tp.h ds4_deepseek41_gpu.h ds4_deepseek41_dspark.h ds4_linux_memory.h ds4_engram.h
  	$(CC) $(CFLAGS) -c -o $@ ds4.c
 diff --git a/ds4.c b/ds4.c
-index cf7e7856..8e8c03ef 100644
+index 62b36405..5362a610 100644
 --- a/ds4.c
 +++ b/ds4.c
 @@ -543,27 +543,6 @@ typedef enum {
@@ -729,7 +729,7 @@ index cf7e7856..8e8c03ef 100644
      qwen4_rope_configure((uint32_t)(n_ctx > UINT32_MAX ? UINT32_MAX : n_ctx));
  }
  static void config_validate_model(const ds4_model *m) {
-@@ -76124,6 +76660,16 @@ int ds4_engine_model_id(ds4_engine *e) {
+@@ -76123,6 +76659,16 @@ int ds4_engine_model_id(ds4_engine *e) {
      return (int)DS4_MODEL_VARIANT;
  }
  
@@ -746,7 +746,7 @@ index cf7e7856..8e8c03ef 100644
  bool ds4_engine_is_glm53(ds4_engine *e) {
      (void)e;
      return ds4_model_is_glm53();
-@@ -76157,6 +76703,14 @@ void ds4_engine_sampling_defaults(ds4_engine *e, float *temperature,
+@@ -76156,6 +76702,14 @@ void ds4_engine_sampling_defaults(ds4_engine *e, float *temperature,
      } else if (ds4_engine_is_glm_dsa(e)) {
          *top_p = 0.95f;
          *min_p = 0.0f;

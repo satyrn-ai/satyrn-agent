@@ -68,7 +68,7 @@ index 9523f99d..651cbb75 100644
  	./ds4-eval --self-test-extractors
  	./ds4_agent_test
 diff --git a/ds4.c b/ds4.c
-index 7d31315a..63c969b5 100644
+index a3090020..e499e014 100644
 --- a/ds4.c
 +++ b/ds4.c
 @@ -184,6 +184,26 @@ int ds4_gpu_decode_graph_counters(uint64_t *captures, uint64_t *replays) {

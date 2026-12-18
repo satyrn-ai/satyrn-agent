@@ -32,7 +32,7 @@ index 10f5e0d1..68d860e3 100644
  /tests/test_qwen4_moe_mm_specialize
  /tests/test_qwen4_vision
 diff --git a/ds4.c b/ds4.c
-index a6234e83..08784b90 100644
+index 8e8643b8..b354522d 100644
 --- a/ds4.c
 +++ b/ds4.c
 @@ -3421,7 +3421,7 @@ static ds4_tensor *model_find_tensor(const ds4_model *m, const char *name) {
@@ -245,7 +245,7 @@ index a6234e83..08784b90 100644
              return false;
          }
      }
-@@ -74379,6 +74434,34 @@ static bool engine_dflash_load(ds4_engine *e, const ds4_engine_options *opt) {
+@@ -74378,6 +74433,34 @@ static bool engine_dflash_load(ds4_engine *e, const ds4_engine_options *opt) {
      return true;
  }
  
@@ -280,7 +280,7 @@ index a6234e83..08784b90 100644
  static int ds4_engine_open_internal(ds4_engine **out,
                                       const ds4_engine_options *opt,
                                       const ds4_gpu_config *gpu_cfg) {
-@@ -74831,8 +74914,7 @@ static int ds4_engine_open_internal(ds4_engine **out,
+@@ -74830,8 +74913,7 @@ static int ds4_engine_open_internal(ds4_engine **out,
              }
  #ifndef DS4_NO_GPU
              if (ds4_backend_uses_graph(e->backend)) {
@@ -290,7 +290,7 @@ index a6234e83..08784b90 100644
                  if (ready && getenv("DS4_QWEN4_GPU")) {
                      /* Use the normal file-backed CUDA cache, not per-tensor
                       * copies from pageable mmap during the first forward. */
-@@ -75711,13 +75793,20 @@ static int ds4_engine_open_internal(ds4_engine **out,
+@@ -75710,13 +75792,20 @@ static int ds4_engine_open_internal(ds4_engine **out,
                                                          spans.max_tensor_bytes);
              free(spans.v);
          } else {
@@ -319,10 +319,10 @@ index a6234e83..08784b90 100644
          if (!model_map_ok) {
              fprintf(stderr,
 diff --git a/ds4_metal.m b/ds4_metal.m
-index 1e370171..8241f9e5 100644
+index c5e0288c..86cc65de 100644
 --- a/ds4_metal.m
 +++ b/ds4_metal.m
-@@ -49762,7 +49762,7 @@ int ds4_gpu_qwen4_ple_conv_tensor(
+@@ -49765,7 +49765,7 @@ int ds4_gpu_qwen4_ple_conv_tensor(
          ds4_gpu_tensor *snap_history, uint32_t snap_tok,
          ds4_gpu_tensor *snap2_history, uint32_t snap2_tok) {
      const uint32_t wsize = weight_type == 1u || weight_type == 30u ? 2u : weight_type == 0u ? 4u : 0u;

@@ -43,7 +43,7 @@ index 6d1e4f65..9523f99d 100644
  tests/test_bonsai25_mtp_cuda.o: tests/test_bonsai25_mtp.c ds4.h ds4_gpu.h
  	$(CC) $(QUALITY_CFLAGS) -D_GNU_SOURCE -I. -c -o $@ $<
 diff --git a/ds4.c b/ds4.c
-index b8bb30f5..c59a8209 100644
+index 03b5cd06..3be01a60 100644
 --- a/ds4.c
 +++ b/ds4.c
 @@ -63026,6 +63026,20 @@ static bool builtin_mtp_catch_up_rows(ds4_qwen4_gpu_graph *g, const ds4_model *m
@@ -195,7 +195,7 @@ index c1050027..4c5f23b0 100644
          const ds4_gpu_tensor *signs, uint32_t sign_offset, uint32_t rows, uint32_t width,
          uint32_t block, uint32_t perm_hd, uint32_t perm_nk, uint32_t perm_rep, int inverse) {
 diff --git a/ds4_gpu.h b/ds4_gpu.h
-index e19272f0..fa55c274 100644
+index acef5fdd..f3e723ac 100644
 --- a/ds4_gpu.h
 +++ b/ds4_gpu.h
 @@ -3912,6 +3912,14 @@ int ds4_gpu_qwen4_dense_mm_tensor(

@@ -17,10 +17,10 @@ Carried-commits: none (authored here)
  3 files changed, 7 insertions(+), 1 deletion(-)
 
 diff --git a/ds4_metal.m b/ds4_metal.m
-index 3e93ec33..de05dc67 100644
+index b44e0bdb..03f59d00 100644
 --- a/ds4_metal.m
 +++ b/ds4_metal.m
-@@ -49015,6 +49015,9 @@ static const char *const qwen4_kernel_names[QWEN4_K_COUNT] = {
+@@ -49018,6 +49018,9 @@ static const char *const qwen4_kernel_names[QWEN4_K_COUNT] = {
      "kernel_qwen4_hc_combine_norm_bf16",
  };
  

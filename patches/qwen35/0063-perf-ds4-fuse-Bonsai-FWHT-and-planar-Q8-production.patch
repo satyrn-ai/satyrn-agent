@@ -609,7 +609,7 @@ index e5a620d7..8e3b0dbe 100644
      const void  * W0_q4_K,
      const void  * W1_q4_K,
 diff --git a/ds4.c b/ds4.c
-index 9edec99f..030cabe1 100644
+index 0adfcee8..bebf0e5a 100644
 --- a/ds4.c
 +++ b/ds4.c
 @@ -61879,6 +61879,34 @@ static bool bonsai25_graph_transform(const ds4_qwen4_gpu_graph *g, const ds4_ten
@@ -814,7 +814,7 @@ index 14ed1b90..0ff15ca4 100644
   * and the count of shapes they refused before launching. */
  extern "C" int ds4_gpu_bonsai25_test_grid_fits(int kind, uint32_t rows, uint32_t width,
 diff --git a/ds4_gpu.h b/ds4_gpu.h
-index 38a4c360..691bd19e 100644
+index 3ac24ac2..e6b4788c 100644
 --- a/ds4_gpu.h
 +++ b/ds4_gpu.h
 @@ -3945,6 +3945,32 @@ int ds4_gpu_bonsai25_ptq1_0_mm_tensor(

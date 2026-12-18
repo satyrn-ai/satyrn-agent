@@ -19,7 +19,7 @@ Carried-commits: none (authored here)
  2 files changed, 63 insertions(+), 10 deletions(-)
 
 diff --git a/ds4.c b/ds4.c
-index 5a562df0..6c8258e1 100644
+index 501bd56a..feef2b1f 100644
 --- a/ds4.c
 +++ b/ds4.c
 @@ -7728,6 +7728,17 @@ static void config_validate_qwen4_model(const ds4_model *m) {

@@ -19,7 +19,7 @@ remain blocked.
  5 files changed, 757 insertions(+), 57 deletions(-)
 
 diff --git a/ds4.c b/ds4.c
-index 22884820..07041073 100644
+index 238a189f..a4a59e32 100644
 --- a/ds4.c
 +++ b/ds4.c
 @@ -2474,6 +2474,7 @@ static const gguf_type_info gguf_types[] = {

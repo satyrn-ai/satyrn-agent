@@ -27,7 +27,7 @@ Carried-commits: none (authored here)
  5 files changed, 47 insertions(+), 12 deletions(-)
 
 diff --git a/ds4.c b/ds4.c
-index 08784b90..070a6054 100644
+index b354522d..8295e927 100644
 --- a/ds4.c
 +++ b/ds4.c
 @@ -60077,16 +60077,27 @@ static bool qwen4_graph_dense_ok(const ds4_tensor *t) {
@@ -62,10 +62,10 @@ index 08784b90..070a6054 100644
  
  static void qwen4_graph_free(ds4_qwen4_gpu_graph *g);
 diff --git a/ds4_metal.m b/ds4_metal.m
-index 8241f9e5..9c5a86d4 100644
+index 86cc65de..3e908f83 100644
 --- a/ds4_metal.m
 +++ b/ds4_metal.m
-@@ -51082,7 +51082,7 @@ int ds4_gpu_qwen4_moe_mm_mid_tensor(
+@@ -51085,7 +51085,7 @@ int ds4_gpu_qwen4_moe_mm_mid_tensor(
      if (tails) args.tail_base = nt * 8u;
      qwen4_bind b[8];
      if (n_tokens == 0 || n_slots == 0 || n_out < n_slots || row_bytes == 0 ||
@@ -74,7 +74,7 @@ index 8241f9e5..9c5a86d4 100644
          (in_dim % 64) != 0 || ff_dim == 0 || n_expert == 0 || n_expert > 512 ||
          !qwen4_mm_bind_experts(&b[0], 0, model_map, model_size, gate_offset, expert_bytes * n_expert, n_expert, "moe gate experts") ||
          !qwen4_mm_bind_experts(&b[1], 1, model_map, model_size, up_offset, expert_bytes * n_expert, n_expert, "moe up experts") ||
-@@ -51165,7 +51165,7 @@ int ds4_gpu_qwen4_moe_mm_down_tensor(
+@@ -51168,7 +51168,7 @@ int ds4_gpu_qwen4_moe_mm_down_tensor(
      if (tails) args.tail_base = nt * 8u;
      qwen4_bind b[6];
      if (n_tokens == 0 || n_slots == 0 || n_out < n_slots || row_bytes == 0 ||

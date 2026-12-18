@@ -19,7 +19,7 @@ Carried-commits: b00831d 17a9818 2fefe5f
  7 files changed, 903 insertions(+), 22 deletions(-)
 
 diff --git a/ds4.c b/ds4.c
-index 7e441ac2..27dc950d 100644
+index 93e46c82..aee8cf6a 100644
 --- a/ds4.c
 +++ b/ds4.c
 @@ -61156,8 +61156,13 @@ static bool qwen4_graph_stage_inputs(ds4_qwen4_gpu_graph *g, const ds4_model *m,
@@ -54,7 +54,7 @@ index 7e441ac2..27dc950d 100644
                                              g->pos3, g->qwen35_verify_table, (uint64_t)attn_slot * 8u,
                                              g->qwen35_verify_part, T, DS4_N_HEAD, DS4_N_HEAD_KV, DS4_N_HEAD_DIM,
 diff --git a/ds4_gpu.h b/ds4_gpu.h
-index 6c85c200..4d264cdb 100644
+index a76c7374..2bc2eefd 100644
 --- a/ds4_gpu.h
 +++ b/ds4_gpu.h
 @@ -316,6 +316,8 @@ enum {
@@ -103,7 +103,7 @@ index 6c85c200..4d264cdb 100644
  /* Dense qwen35 prefill attention with llama.cpp's flash-attention tiling
   * (kernel_flash_attn_ext: 8 queries of one head per threadgroup, 64 keys per
   * step): causal over the f16 caches' rows 0..pos0+n_tokens-1, out =
-@@ -4099,7 +4122,9 @@ int ds4_gpu_dflash_conv_tensor(
+@@ -4101,7 +4124,9 @@ int ds4_gpu_dflash_conv_tensor(
  /* Non-causal windowed attention of a block's rows (row t at pos0 + t) over
   * the ring slots holding a committed position tp (0 <= tp < pos0, within
   * window of the row) and over every block row; f16 ring K/V, f32 block K/V,
@@ -115,10 +115,10 @@ index 6c85c200..4d264cdb 100644
          ds4_gpu_tensor *out, const ds4_gpu_tensor *q,
          const ds4_gpu_tensor *k_blk, const ds4_gpu_tensor *v_blk,
 diff --git a/ds4_metal.m b/ds4_metal.m
-index 9b5b4c1a..2d1c5a4c 100644
+index 87d96d66..bf97c10c 100644
 --- a/ds4_metal.m
 +++ b/ds4_metal.m
-@@ -20587,7 +20587,14 @@ int ds4_gpu_matmul_mma_rows_tensor(
+@@ -20590,7 +20590,14 @@ int ds4_gpu_matmul_mma_rows_tensor(
      while (nt > 1 && (uint64_t)nt > nt_limit) nt /= 2;
  
      char fn_name[64];
@@ -134,7 +134,7 @@ index 9b5b4c1a..2d1c5a4c 100644
  
      @autoreleasepool {
          id<MTLBuffer> xbuf = ds4_gpu_tensor_buffer(x);
-@@ -48861,6 +48868,8 @@ enum {
+@@ -48864,6 +48871,8 @@ enum {
      QWEN4_K_QWEN35_GDN_HIST_COMMIT,
      QWEN4_K_QWEN35_ATTN_FA,
      QWEN4_K_QWEN35_ATTN_FA_PAD,
@@ -143,7 +143,7 @@ index 9b5b4c1a..2d1c5a4c 100644
      QWEN4_K_COUNT,
  };
  
-@@ -48992,6 +49001,8 @@ static const char *const qwen4_kernel_names[QWEN4_K_COUNT] = {
+@@ -48995,6 +49004,8 @@ static const char *const qwen4_kernel_names[QWEN4_K_COUNT] = {
      "kernel_qwen35_gdn_hist_commit",
      "kernel_qwen35_attn_fa",
      "kernel_qwen35_attn_fa_pad",
@@ -152,7 +152,7 @@ index 9b5b4c1a..2d1c5a4c 100644
  };
  
  typedef struct {
-@@ -50479,6 +50490,72 @@ int ds4_gpu_qwen35_attn_verify_tensor(
+@@ -50482,6 +50493,72 @@ int ds4_gpu_qwen35_attn_verify_tensor(
                                                   n_head, n_head_kv, head_dim, 0u, scale);
  }
  
@@ -225,7 +225,7 @@ index 9b5b4c1a..2d1c5a4c 100644
  int ds4_gpu_qwen4_moe_mid_tensor(
          ds4_gpu_tensor *mid, const ds4_gpu_tensor *x, const ds4_gpu_tensor *selected,
          const void *model_map, uint64_t model_size, uint64_t gate_offset, uint64_t up_offset,
-@@ -52488,7 +52565,9 @@ int ds4_gpu_dflash_attn_tensor(
+@@ -52501,7 +52578,9 @@ int ds4_gpu_dflash_attn_tensor(
          !qwen4_bind_tensor(&b[6], out, q_bytes, "dflash attention output")) {
          return 0;
      }

@@ -16,10 +16,10 @@ Carried-commits: none (authored here)
  2 files changed, 17 insertions(+), 4 deletions(-)
 
 diff --git a/ds4_metal.m b/ds4_metal.m
-index b6865d53..30b05905 100644
+index 64000361..038a9d2b 100644
 --- a/ds4_metal.m
 +++ b/ds4_metal.m
-@@ -49236,7 +49236,7 @@ int ds4_gpu_qwen4_hc_combine_norm_allowed(uint32_t type) {
+@@ -49239,7 +49239,7 @@ int ds4_gpu_qwen4_hc_combine_norm_allowed(uint32_t type) {
      /* Preserve the historical F16 default on M3 Ultra/CUDA. BF16 remains
       * opt-in everywhere, including M4 Max. */
      return (type == 1u && ds4_gpu_qwen4_decode_fusions_enabled()) ||

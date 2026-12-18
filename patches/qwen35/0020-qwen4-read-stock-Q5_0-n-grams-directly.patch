@@ -16,7 +16,7 @@ Carried-commits: none (authored here)
  2 files changed, 260 insertions(+), 34 deletions(-)
 
 diff --git a/ds4.c b/ds4.c
-index d3913784..07e9e683 100644
+index 1b33699a..58b029d7 100644
 --- a/ds4.c
 +++ b/ds4.c
 @@ -2494,6 +2494,7 @@ enum {
@@ -214,7 +214,7 @@ index d3913784..07e9e683 100644
          return false;
      }
      if (DS4_N_NEXTN_PREDICT != 0) {
-@@ -74622,7 +74684,8 @@ static int ds4_engine_open_internal(ds4_engine **out,
+@@ -74621,7 +74683,8 @@ static int ds4_engine_open_internal(ds4_engine **out,
                   load_output,
                   load_output_optional);
      if (e->model.ngram_tensor) {
@@ -224,7 +224,7 @@ index d3913784..07e9e683 100644
                  (double)e->model.ngram_tensor->bytes / (1024.0 * 1024.0 * 1024.0));
      }
      if (e->vision_ready && DS4_MODEL_FAMILY == DS4_MODEL_FAMILY_DEEPSEEK41) {
-@@ -75994,7 +76057,12 @@ int ds4_engine_embd_dim(ds4_engine *e) {
+@@ -75993,7 +76056,12 @@ int ds4_engine_embd_dim(ds4_engine *e) {
  }
  
  uint64_t ds4_engine_model_bytes(ds4_engine *e) {

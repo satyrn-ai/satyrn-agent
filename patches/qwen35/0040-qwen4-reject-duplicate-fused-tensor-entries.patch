@@ -16,7 +16,7 @@ Carried-commits: none (authored here)
  2 files changed, 13 insertions(+), 1 deletion(-)
 
 diff --git a/ds4.c b/ds4.c
-index 328ae32b..cf7e7856 100644
+index e8a0041e..62b36405 100644
 --- a/ds4.c
 +++ b/ds4.c
 @@ -3471,6 +3471,15 @@ static void model_qwen4_split(ds4_model *m, uint32_t layer,

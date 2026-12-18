@@ -85,7 +85,7 @@ index 10fa7e86..74fdbd48 100644
          vx, vy, dst, ncols_x, nrows_x, stride_row_x, stride_col_y, stride_col_dst,
          rows_per_cta, bpr_fd, rpc_fd);
 diff --git a/ds4.c b/ds4.c
-index d0d9d128..82314b99 100644
+index 872f8828..0a73d244 100644
 --- a/ds4.c
 +++ b/ds4.c
 @@ -424,6 +424,9 @@ int         g_gpu_peer_ok[DS4_MAX_GPUS][DS4_MAX_GPUS];
@@ -304,7 +304,7 @@ index 50b65c96..f3508098 100644
      if (captures) *captures = g_decode_graph_captures;
      if (replays) *replays = g_decode_graph_replays;
 diff --git a/ds4_gpu.h b/ds4_gpu.h
-index 377c1748..501879bd 100644
+index b4d6bcb7..3442a996 100644
 --- a/ds4_gpu.h
 +++ b/ds4_gpu.h
 @@ -4022,6 +4022,12 @@ int ds4_gpu_bonsai25_test_fwht_q8_tensor(

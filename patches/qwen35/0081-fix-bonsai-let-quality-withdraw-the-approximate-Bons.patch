@@ -29,7 +29,7 @@ prior setting.
  4 files changed, 150 insertions(+), 29 deletions(-)
 
 diff --git a/ds4.c b/ds4.c
-index 63c969b5..f825b021 100644
+index e499e014..51b76618 100644
 --- a/ds4.c
 +++ b/ds4.c
 @@ -61963,11 +61963,11 @@ static bool qwen4_graph_gemv(const ds4_qwen4_gpu_graph *g, ds4_gpu_tensor *out,
@@ -145,7 +145,7 @@ index b7994376..e2956d01 100644
      using namespace bonsai25_cuda;
      if (!n_tokens || n_tokens > (uint32_t)MATVEC_TOKENS) return 0;
 diff --git a/ds4_gpu.h b/ds4_gpu.h
-index 501879bd..704e0835 100644
+index 3442a996..2de82ee6 100644
 --- a/ds4_gpu.h
 +++ b/ds4_gpu.h
 @@ -3978,10 +3978,11 @@ int ds4_gpu_bonsai25_ptq1_0_mm_tensor(

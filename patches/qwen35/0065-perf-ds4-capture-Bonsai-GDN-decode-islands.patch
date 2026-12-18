@@ -39,7 +39,7 @@ Carried-commits: none (authored here)
  2 files changed, 442 insertions(+), 5 deletions(-)
 
 diff --git a/ds4.c b/ds4.c
-index 030cabe1..b1680dc4 100644
+index bebf0e5a..c2cce48e 100644
 --- a/ds4.c
 +++ b/ds4.c
 @@ -61168,6 +61168,9 @@ static void builtin_mtp_free(ds4_builtin_mtp_state *m) {

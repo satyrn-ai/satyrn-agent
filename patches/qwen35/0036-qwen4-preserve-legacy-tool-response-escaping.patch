@@ -16,7 +16,7 @@ Carried-commits: none (authored here)
  2 files changed, 13 insertions(+), 2 deletions(-)
 
 diff --git a/ds4.c b/ds4.c
-index ed78b1ec..328ae32b 100644
+index bae89d17..e8a0041e 100644
 --- a/ds4.c
 +++ b/ds4.c
 @@ -46002,8 +46002,8 @@ void ds4_chat_append_message(ds4_engine *e, ds4_tokens *tokens, const char *role

@@ -33,7 +33,7 @@ Carried-commits: none (authored here)
  4 files changed, 435 insertions(+)
 
 diff --git a/ds4_gpu.h b/ds4_gpu.h
-index 9ac77b45..cd48ac9d 100644
+index 4cccb3fc..60980670 100644
 --- a/ds4_gpu.h
 +++ b/ds4_gpu.h
 @@ -3748,10 +3748,30 @@ int ds4_gpu_qwen4_moe_mid_tensor(
@@ -68,10 +68,10 @@ index 9ac77b45..cd48ac9d 100644
          ds4_gpu_tensor *part, const ds4_gpu_tensor *mid, const ds4_gpu_tensor *selected,
          const void *model_map, uint64_t model_size, uint64_t down_offset,
 diff --git a/ds4_metal.m b/ds4_metal.m
-index ad059f89..a29f01cf 100644
+index 05107346..5b3bccd2 100644
 --- a/ds4_metal.m
 +++ b/ds4_metal.m
-@@ -48883,6 +48883,8 @@ enum {
+@@ -48886,6 +48886,8 @@ enum {
      QWEN4_K_MULTI_GEMV_BF16,
      QWEN4_K_MULTI_GEMV_BF16_PF4,
      QWEN4_K_HC_GATE_MIX_BF16_PF,
@@ -80,7 +80,7 @@ index ad059f89..a29f01cf 100644
      QWEN4_K_COUNT,
  };
  
-@@ -49025,6 +49027,8 @@ static const char *const qwen4_kernel_names[QWEN4_K_COUNT] = {
+@@ -49028,6 +49030,8 @@ static const char *const qwen4_kernel_names[QWEN4_K_COUNT] = {
      "kernel_qwen4_multi_gemv_bf16",
      "kernel_qwen4_multi_gemv_bf16_pf4",
      "kernel_qwen4_hc_gate_mix_bf16_pf",
@@ -89,7 +89,7 @@ index ad059f89..a29f01cf 100644
  };
  
  _Static_assert(sizeof(qwen4_kernel_names) / sizeof(qwen4_kernel_names[0]) == QWEN4_K_COUNT,
-@@ -50615,6 +50619,13 @@ int ds4_gpu_qwen35_attn_verify_shared_tensor(
+@@ -50618,6 +50622,13 @@ int ds4_gpu_qwen35_attn_verify_shared_tensor(
                            MTLSizeMake(n_head, n_tokens, 1), MTLSizeMake(head_dim, 1, 1), 0);
  }
  
@@ -103,7 +103,7 @@ index ad059f89..a29f01cf 100644
  int ds4_gpu_qwen4_moe_mid_tensor(
          ds4_gpu_tensor *mid, const ds4_gpu_tensor *x, const ds4_gpu_tensor *selected,
          const void *model_map, uint64_t model_size, uint64_t gate_offset, uint64_t up_offset,
-@@ -50668,6 +50679,13 @@ int ds4_gpu_qwen4_moe_mid_tensor(
+@@ -50671,6 +50682,13 @@ int ds4_gpu_qwen4_moe_mid_tensor(
          (uint32_t)ds4_gpu_env_u64("DS4_QWEN4_Q4K_MID_NSG", default_nsg, 1u, 8u) :
          (specialize ? qwen4_moe_mv_groups(weight_type) : 4u);
      const uint32_t rows_per_tg = nr * nsg;
@@ -117,7 +117,7 @@ index ad059f89..a29f01cf 100644
      const int kernel = !q4k ? QWEN4_K_MOE_MID : nr == 1u ? QWEN4_K_MOE_MID_Q4K_NR1 : QWEN4_K_MOE_MID_Q4K;
      return qwen4_dispatch(kernel, &args, sizeof(args), b, 7,
                            MTLSizeMake((ff_dim + rows_per_tg - 1) / rows_per_tg, n_out, n_tokens),
-@@ -50763,6 +50781,13 @@ int ds4_gpu_qwen4_moe_down_q6k_enabled(void) {
+@@ -50766,6 +50784,13 @@ int ds4_gpu_qwen4_moe_down_q6k_enabled(void) {
      return override >= 0 ? override != 0 : ds4_gpu_device_is_m4_max();
  }
  
@@ -131,7 +131,7 @@ index ad059f89..a29f01cf 100644
  int ds4_gpu_qwen4_moe_down_tensor(
          ds4_gpu_tensor *part, const ds4_gpu_tensor *mid, const ds4_gpu_tensor *selected,
          const void *model_map, uint64_t model_size, uint64_t down_offset,
-@@ -50793,6 +50818,11 @@ int ds4_gpu_qwen4_moe_down_tensor(
+@@ -50796,6 +50821,11 @@ int ds4_gpu_qwen4_moe_down_tensor(
      } else {
          b[4] = b[0];
      }

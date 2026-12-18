@@ -39,7 +39,7 @@ index 66d922fa..822ba6d7 100644
  .PHONY: test-qwen4-model
  test-qwen4-model: tests/test_qwen4_model
 diff --git a/ds4.c b/ds4.c
-index 07e9e683..f43770c3 100644
+index 58b029d7..697e2536 100644
 --- a/ds4.c
 +++ b/ds4.c
 @@ -5885,17 +5885,18 @@ static bool weights_qwen4_layer_has_required(const ds4_layer_weights *l, uint32_
@@ -128,10 +128,10 @@ index 07e9e683..f43770c3 100644
          }
          if (!qwen4_graph_dense_ok(l->hc_attn_down) || !qwen4_graph_dense_ok(l->hc_ffn_down)) {
 diff --git a/ds4_metal.m b/ds4_metal.m
-index 2d1c5a4c..1e370171 100644
+index bf97c10c..c5e0288c 100644
 --- a/ds4_metal.m
 +++ b/ds4_metal.m
-@@ -48870,6 +48870,10 @@ enum {
+@@ -48873,6 +48873,10 @@ enum {
      QWEN4_K_QWEN35_ATTN_FA_PAD,
      QWEN4_K_QWEN35_ATTN_VERIFY_G6,
      QWEN4_K_QWEN35_ATTN_VERIFY_MERGE_G6,
@@ -142,7 +142,7 @@ index 2d1c5a4c..1e370171 100644
      QWEN4_K_COUNT,
  };
  
-@@ -49003,6 +49007,10 @@ static const char *const qwen4_kernel_names[QWEN4_K_COUNT] = {
+@@ -49006,6 +49010,10 @@ static const char *const qwen4_kernel_names[QWEN4_K_COUNT] = {
      "kernel_qwen35_attn_fa_pad",
      "kernel_qwen35_attn_verify_g6",
      "kernel_qwen35_attn_verify_merge_g6",
@@ -153,7 +153,7 @@ index 2d1c5a4c..1e370171 100644
  };
  
  typedef struct {
-@@ -49175,13 +49183,14 @@ static int qwen4_dispatch(int kernel, const void *args, size_t args_len,
+@@ -49178,13 +49186,14 @@ static int qwen4_dispatch(int kernel, const void *args, size_t args_len,
      return qwen4_dispatch_resident(kernel, args, args_len, binds, n_binds, grid, tg, tg_mem, NULL, 0u);
  }
  
@@ -172,7 +172,7 @@ index 2d1c5a4c..1e370171 100644
  }
  
  static uint32_t qwen4_expert_row_bytes(uint32_t weight_type, uint32_t in_dim) {
-@@ -49189,6 +49198,7 @@ static uint32_t qwen4_expert_row_bytes(uint32_t weight_type, uint32_t in_dim) {
+@@ -49192,6 +49201,7 @@ static uint32_t qwen4_expert_row_bytes(uint32_t weight_type, uint32_t in_dim) {
      switch (weight_type) {
      case 8u:  return (in_dim / 32u) * 34u;   /* q8_0 */
      case 12u: return (in_dim % 256u) ? 0u : (in_dim / 256u) * 144u;   /* q4_K */
@@ -180,7 +180,7 @@ index 2d1c5a4c..1e370171 100644
      case 10u: return (in_dim % 256u) ? 0u : (in_dim / 256u) * 84u;    /* q2_K */
      case 16u: return (in_dim % 256u) ? 0u : (in_dim / 256u) * 66u;    /* iq2_xxs */
      case 39u: return (in_dim / 32u) * 17u;   /* mxfp4 */
-@@ -49281,8 +49291,10 @@ int ds4_gpu_qwen4_hc_norm_tensor(
+@@ -49284,8 +49294,10 @@ int ds4_gpu_qwen4_hc_norm_tensor(
          }
      }
      const int kernel = reuse
@@ -193,7 +193,7 @@ index 2d1c5a4c..1e370171 100644
      return qwen4_dispatch(kernel, &args, sizeof(args), b, 5,
                            MTLSizeMake(reuse ? n_hc : n_hc * DS4_QWEN4_HC_CHUNKS, n_tokens, 1), MTLSizeMake(128, 1, 1), 0);
  }
-@@ -49310,10 +49322,11 @@ int ds4_gpu_qwen4_hc_gate_mix_tensor(
+@@ -49313,10 +49325,11 @@ int ds4_gpu_qwen4_hc_gate_mix_tensor(
          (prefetch_override >= 0 ? prefetch_override > 0 : ds4_gpu_device_is_m5_apple_silicon());
      const int kernel = pair ? (prefetch ? QWEN4_K_HC_GATE_MIX_PAIR_F16_PF
                                          : qwen4_hc_kernel(weight_type, QWEN4_K_HC_GATE_MIX_PAIR_F16,
@@ -207,7 +207,7 @@ index 2d1c5a4c..1e370171 100644
      /* More independent output rows share the activated inputs in MTP.
       * Keep the per-row lane mapping and reduction order unchanged. */
      const uint32_t default_nsg = n_embd == 2560u && n_rank == 320u &&
-@@ -49748,9 +49761,9 @@ int ds4_gpu_qwen4_ple_conv_tensor(
+@@ -49751,9 +49764,9 @@ int ds4_gpu_qwen4_ple_conv_tensor(
          uint32_t weight_type, uint32_t n_tokens, uint32_t n_channels, uint32_t conv_kernel, uint32_t dilation,
          ds4_gpu_tensor *snap_history, uint32_t snap_tok,
          ds4_gpu_tensor *snap2_history, uint32_t snap2_tok) {

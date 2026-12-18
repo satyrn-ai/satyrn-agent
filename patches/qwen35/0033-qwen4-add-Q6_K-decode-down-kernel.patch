@@ -26,7 +26,7 @@ Carried-commits: none (authored here)
  4 files changed, 196 insertions(+), 3 deletions(-)
 
 diff --git a/ds4_gpu.h b/ds4_gpu.h
-index f1e59c27..e2438fef 100644
+index 1b4e8c7b..77d72186 100644
 --- a/ds4_gpu.h
 +++ b/ds4_gpu.h
 @@ -299,6 +299,7 @@ void ds4_gpu_set_glm_streaming_prefill_full_layer(bool enabled);
@@ -58,10 +58,10 @@ index f1e59c27..e2438fef 100644
          ds4_gpu_tensor *part, const ds4_gpu_tensor *mid, const ds4_gpu_tensor *selected,
          const void *model_map, uint64_t model_size, uint64_t down_offset,
 diff --git a/ds4_metal.m b/ds4_metal.m
-index 92036d47..b6865d53 100644
+index 57945692..64000361 100644
 --- a/ds4_metal.m
 +++ b/ds4_metal.m
-@@ -2791,6 +2791,10 @@ static int ds4_gpu_device_name_contains(const char *needle) {
+@@ -2792,6 +2792,10 @@ static int ds4_gpu_device_name_contains(const char *needle) {
      return g_metal_device_name[0] != '\0' && strstr(g_metal_device_name, needle) != NULL;
  }
  
@@ -72,7 +72,7 @@ index 92036d47..b6865d53 100644
  int ds4_gpu_device_is_pre_m5_apple_silicon(void) {
      return strncmp(g_metal_device_name, "Apple M", 7) == 0 &&
             g_metal_device_name[7] >= '1' &&
-@@ -48875,6 +48879,7 @@ enum {
+@@ -48878,6 +48882,7 @@ enum {
      QWEN4_K_HC_GATE_MIX_BF16,
      QWEN4_K_HC_GATE_MIX_PAIR_BF16,
      QWEN4_K_HC_COMBINE_NORM_BF16,
@@ -80,7 +80,7 @@ index 92036d47..b6865d53 100644
      QWEN4_K_COUNT,
  };
  
-@@ -49013,6 +49018,7 @@ static const char *const qwen4_kernel_names[QWEN4_K_COUNT] = {
+@@ -49016,6 +49021,7 @@ static const char *const qwen4_kernel_names[QWEN4_K_COUNT] = {
      "kernel_qwen4_hc_gate_mix_bf16",
      "kernel_qwen4_hc_gate_mix_pair_bf16",
      "kernel_qwen4_hc_combine_norm_bf16",
@@ -88,7 +88,7 @@ index 92036d47..b6865d53 100644
  };
  
  _Static_assert(sizeof(qwen4_kernel_names) / sizeof(qwen4_kernel_names[0]) == QWEN4_K_COUNT,
-@@ -50731,6 +50737,11 @@ int ds4_gpu_qwen4_moe_down_addr_tensor(
+@@ -50734,6 +50740,11 @@ int ds4_gpu_qwen4_moe_down_addr_tensor(
                                     MTLSizeMake(32u * nsg, 1, 1), 0, res, (uint32_t)n_res);
  }
  
@@ -100,7 +100,7 @@ index 92036d47..b6865d53 100644
  int ds4_gpu_qwen4_moe_down_tensor(
          ds4_gpu_tensor *part, const ds4_gpu_tensor *mid, const ds4_gpu_tensor *selected,
          const void *model_map, uint64_t model_size, uint64_t down_offset,
-@@ -50761,15 +50772,20 @@ int ds4_gpu_qwen4_moe_down_tensor(
+@@ -50764,15 +50775,20 @@ int ds4_gpu_qwen4_moe_down_tensor(
      } else {
          b[4] = b[0];
      }

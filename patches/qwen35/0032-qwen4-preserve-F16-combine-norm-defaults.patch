@@ -20,7 +20,7 @@ Carried-commits: none (authored here)
  6 files changed, 42 insertions(+), 30 deletions(-)
 
 diff --git a/ds4.c b/ds4.c
-index 2c144ef5..ed78b1ec 100644
+index 6cddb6f0..bae89d17 100644
 --- a/ds4.c
 +++ b/ds4.c
 @@ -45977,10 +45977,21 @@ static void bpe_tokenize_tool_response_text(ds4_vocab *vocab, const char *conten
@@ -96,7 +96,7 @@ index 2c144ef5..ed78b1ec 100644
              if (ok) ok = ds4_gpu_qwen4_hc_combine_norm_tensor(g->hc_u, g->blk, g->inj,
                  g->xn, g->inj_alt, g->R, m->map, m->size, l->hc_ffn_norm->abs_offset,
                  l->hc_ffn_inject->abs_offset, l->hc_ffn_inject->type, T, DS4_N_EMBD, DS4_N_HC, DS4_N_HC, DS4_RMS_EPS);
-@@ -76463,11 +76465,8 @@ int ds4_chat_append_multimodal_message(
+@@ -76462,11 +76464,8 @@ int ds4_chat_append_multimodal_message(
          const int old_len = tokens->len;
          ds4_vocab *vocab = &e->vocab;
          const bool compact = vocab->compact_think;
@@ -110,7 +110,7 @@ index 2c144ef5..ed78b1ec 100644
          size_t moved = 0;
          for (size_t i = 0; i <= image_count; i++) {
              const char *text = text_parts[i] ? text_parts[i] : "";
-@@ -76484,9 +76483,7 @@ int ds4_chat_append_multimodal_message(
+@@ -76483,9 +76482,7 @@ int ds4_chat_append_multimodal_message(
              }
              moved++;
          }
@@ -122,7 +122,7 @@ index 2c144ef5..ed78b1ec 100644
          return 1;
      }
 diff --git a/ds4_gpu.h b/ds4_gpu.h
-index 8b3b1752..f1e59c27 100644
+index 52fad0fd..1b4e8c7b 100644
 --- a/ds4_gpu.h
 +++ b/ds4_gpu.h
 @@ -3547,8 +3547,9 @@ int ds4_gpu_qwen4_argmax_tensor(ds4_gpu_tensor *out_idx, ds4_gpu_tensor *scratch
@@ -137,10 +137,10 @@ index 8b3b1752..f1e59c27 100644
  int ds4_gpu_qwen4_hc_combine_norm_tensor(
          ds4_gpu_tensor *next_R, const ds4_gpu_tensor *blk, const ds4_gpu_tensor *old_inj,
 diff --git a/ds4_metal.m b/ds4_metal.m
-index de05dc67..92036d47 100644
+index 03f59d00..57945692 100644
 --- a/ds4_metal.m
 +++ b/ds4_metal.m
-@@ -49226,6 +49226,13 @@ int ds4_gpu_qwen4_hc_combine_norm_enabled(void) {
+@@ -49229,6 +49229,13 @@ int ds4_gpu_qwen4_hc_combine_norm_enabled(void) {
      return override >= 0 ? override : 0;
  }
  

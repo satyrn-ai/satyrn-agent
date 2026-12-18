@@ -16,7 +16,7 @@ Carried-commits: none (authored here)
  2 files changed, 157 insertions(+), 11 deletions(-)
 
 diff --git a/ds4.c b/ds4.c
-index f43770c3..a6234e83 100644
+index 697e2536..8e8643b8 100644
 --- a/ds4.c
 +++ b/ds4.c
 @@ -44247,6 +44247,8 @@ struct ds4_vocab {
@@ -109,7 +109,7 @@ index f43770c3..a6234e83 100644
          } else {
              const char *name = (!strcmp(role, "system") || !strcmp(role, "developer")) ? "system" :
                                 !strcmp(role, "assistant") ? "assistant" : "user";
-@@ -76000,6 +76028,15 @@ void ds4_engine_sampling_defaults(ds4_engine *e, float *temperature,
+@@ -75999,6 +76027,15 @@ void ds4_engine_sampling_defaults(ds4_engine *e, float *temperature,
   * Templates without a reasoning effort (Qwen3.5/3.6) never add one. */
  const char *ds4_qwen4_reasoning_effort_text(ds4_think_mode mode) {
      if (!g_ds4_qwen_reasoning_effort) return NULL;

@@ -94,7 +94,7 @@ index c8933ca4..1fa2609e 100644
  
  # The active tokenizer includes generated Unicode classes.
 diff --git a/ds4.c b/ds4.c
-index c727fce9..c210d587 100644
+index 5a432b02..87abe083 100644
 --- a/ds4.c
 +++ b/ds4.c
 @@ -3047,6 +3047,7 @@ typedef enum {
@@ -981,7 +981,7 @@ index c727fce9..c210d587 100644
  #endif
  
  /* Forward T tokens at g->pos..; logits (optional) receive the last token's
-@@ -64786,6 +65526,7 @@ static int ds41_load_payload(ds4_session *s, FILE *fp, const uint32_t *h,
+@@ -64785,6 +65525,7 @@ static int ds41_load_payload(ds4_session *s, FILE *fp, const uint32_t *h,
  #ifdef DS4_HAS_QWEN4_GPU
  static uint64_t qwen4_payload_tensor_bytes(uint32_t rows, uint32_t mtp_rows);
  static uint64_t qwen35_payload_tensor_bytes(uint32_t rows);
@@ -989,7 +989,7 @@ index c727fce9..c210d587 100644
  #endif
  
  bool ds4_session_supports_payload(ds4_session *s) {
-@@ -64806,7 +65547,9 @@ uint64_t ds4_session_payload_bytes(ds4_session *s) {
+@@ -64805,7 +65546,9 @@ uint64_t ds4_session_payload_bytes(ds4_session *s) {
          bytes += (uint64_t)s->checkpoint.len * sizeof(uint32_t);
          bytes += (uint64_t)DS4_N_VOCAB * sizeof(float);
          const uint32_t rows = (uint32_t)s->checkpoint.len;
@@ -1000,7 +1000,7 @@ index c727fce9..c210d587 100644
          const uint32_t mtp_rows = s->qwen4_graph.mtp_pos < rows ? s->qwen4_graph.mtp_pos : rows;
          bytes += qwen4_payload_tensor_bytes(rows, mtp_rows);
          return bytes;
-@@ -65008,6 +65751,84 @@ static uint64_t qwen35_payload_tensor_bytes(uint32_t rows) {
+@@ -65007,6 +65750,84 @@ static uint64_t qwen35_payload_tensor_bytes(uint32_t rows) {
      return bytes;
  }
  
@@ -1085,7 +1085,7 @@ index c727fce9..c210d587 100644
  static int qwen35_session_save_payload(ds4_session *s, FILE *fp, char *err, size_t errlen) {
      ds4_qwen4_gpu_graph *g = &s->qwen4_graph;
      const uint32_t rows = (uint32_t)s->checkpoint.len;
-@@ -65015,6 +65836,11 @@ static int qwen35_session_save_payload(ds4_session *s, FILE *fp, char *err, size
+@@ -65014,6 +65835,11 @@ static int qwen35_session_save_payload(ds4_session *s, FILE *fp, char *err, size
          payload_set_err(err, errlen, "qwen35 snapshot requires sync or eval after rewind");
          return 1;
      }
@@ -1097,7 +1097,7 @@ index c727fce9..c210d587 100644
      if (ds4_gpu_synchronize() == 0) {
          payload_set_err(err, errlen, "failed to synchronize accelerator before qwen35 snapshot");
          return 1;
-@@ -65049,6 +65875,7 @@ static int qwen35_session_save_payload(ds4_session *s, FILE *fp, char *err, size
+@@ -65048,6 +65874,7 @@ static int qwen35_session_save_payload(ds4_session *s, FILE *fp, char *err, size
      if (rc == 0) rc = payload_write_u32(fp, (uint32_t)g->mrope_delta, err, errlen);
      if (rc == 0) rc = payload_write_tensor_span(fp, g->pos3, 0, (uint64_t)rows * 16u,
                                                  buf, DS4_SESSION_IO_CHUNK, err, errlen);
@@ -1105,7 +1105,7 @@ index c727fce9..c210d587 100644
      free(buf);
      return rc;
  }
-@@ -65110,6 +65937,8 @@ static int qwen35_session_load_payload(ds4_session *s, FILE *fp, const uint32_t
+@@ -65109,6 +65936,8 @@ static int qwen35_session_load_payload(ds4_session *s, FILE *fp, const uint32_t
      }
      if (rc == 0) rc = payload_read_tensor_span(fp, g->pos3, 0, (uint64_t)rows * 16u,
                                                 buf, DS4_SESSION_IO_CHUNK, remaining, err, errlen);
@@ -1114,7 +1114,7 @@ index c727fce9..c210d587 100644
      free(buf);
      if (rc != 0) {
          token_vec_free(&new_checkpoint);
-@@ -65119,6 +65948,8 @@ static int qwen35_session_load_payload(ds4_session *s, FILE *fp, const uint32_t
+@@ -65118,6 +65947,8 @@ static int qwen35_session_load_payload(ds4_session *s, FILE *fp, const uint32_t
      }
      g->pos = rows;
      g->mtp_pos = 0;
@@ -1123,7 +1123,7 @@ index c727fce9..c210d587 100644
      token_vec_free(&s->checkpoint);
      s->checkpoint = new_checkpoint;
      s->checkpoint_valid = true;
-@@ -73165,6 +73996,56 @@ int ds4_engine_create_with_gpu_config(ds4_engine **out,
+@@ -73164,6 +73995,56 @@ int ds4_engine_create_with_gpu_config(ds4_engine **out,
      return ds4_engine_open_internal(out, opt, gpu_cfg);
  }
  
@@ -1180,7 +1180,7 @@ index c727fce9..c210d587 100644
  static int ds4_engine_open_internal(ds4_engine **out,
                                       const ds4_engine_options *opt,
                                       const ds4_gpu_config *gpu_cfg) {
-@@ -73352,7 +74233,7 @@ static int ds4_engine_open_internal(ds4_engine **out,
+@@ -73351,7 +74232,7 @@ static int ds4_engine_open_internal(ds4_engine **out,
              opt->distributed.role != DS4_DISTRIBUTED_NONE || load_slice ||
              (e->ssd_streaming && !(ds4_model_is_mellum() && e->backend == DS4_BACKEND_METAL)) ||
              opt->dspark || e->power_percent != 100 ||
@@ -1189,7 +1189,7 @@ index c727fce9..c210d587 100644
              fprintf(stderr, "ds4: %s; "
                              "tensor parallelism, pipeline execution, SSD streaming, DSpark, "
                              "external MTP models and power throttling are not supported\n",
-@@ -73906,7 +74787,13 @@ static int ds4_engine_open_internal(ds4_engine **out,
+@@ -73905,7 +74786,13 @@ static int ds4_engine_open_internal(ds4_engine **out,
              *out = NULL;
              return 1;
          }
@@ -1204,7 +1204,7 @@ index c727fce9..c210d587 100644
              if (opt->tp.role != DS4_TP_NONE) {
                  fprintf(stderr,
                          "ds4: legacy MTP support is ignored under tensor parallelism; "
-@@ -74514,7 +75401,7 @@ static int ds4_engine_open_internal(ds4_engine **out,
+@@ -74513,7 +75400,7 @@ static int ds4_engine_open_internal(ds4_engine **out,
                                         tp_shard_rank);
          }
          const bool support_model_runtime_ready =
@@ -1213,7 +1213,7 @@ index c727fce9..c210d587 100644
              (e->support_kind == DS4_SUPPORT_DSPARK && e->dspark);
          bool support_uses_secondary_rocm_cache = false;
  #ifdef DS4_ROCM_BUILD
-@@ -74777,6 +75664,10 @@ bool ds4_engine_is_mellum(ds4_engine *e) {
+@@ -74776,6 +75663,10 @@ bool ds4_engine_is_mellum(ds4_engine *e) {
      return ds4_model_is_mellum();
  }
  
@@ -1224,7 +1224,7 @@ index c727fce9..c210d587 100644
  void ds4_engine_sampling_defaults(ds4_engine *e, float *temperature,
                                    int *top_k, float *top_p, float *min_p) {
      if (!temperature || !top_k || !top_p || !min_p) return;
-@@ -75660,6 +76551,7 @@ void ds4_engine_close(ds4_engine *e) {
+@@ -75651,6 +76542,7 @@ void ds4_engine_close(ds4_engine *e) {
      weights_free(&e->weights);
      vocab_free(&e->vocab);
      ds4_threads_shutdown();
@@ -1485,7 +1485,7 @@ index 335cdaab..28511ce0 100644
   * batch verify for KV side effects, then obey the leader's commit frame
   * (keep, or roll back and replay). flags are the VERIFY frame's
 diff --git a/ds4_gpu.h b/ds4_gpu.h
-index 98b001d6..bd7d34a0 100644
+index 357aa6b7..23943698 100644
 --- a/ds4_gpu.h
 +++ b/ds4_gpu.h
 @@ -822,9 +822,10 @@ int ds4_gpu_matmul_q6_K_tensor(
@@ -1502,7 +1502,7 @@ index 98b001d6..bd7d34a0 100644
   * tiling depends only on the weight shape, so row t of the output is bitwise
   * the same for every n_tok and whatever the other rows hold. */
  int ds4_gpu_matmul_mma_rows_tensor(
-@@ -4048,6 +4049,59 @@ int ds4_gpu_mellum_moe_add_tensor(
+@@ -4050,6 +4051,59 @@ int ds4_gpu_mellum_moe_add_tensor(
          ds4_gpu_tensor *out, const ds4_gpu_tensor *res, const ds4_gpu_tensor *x, ds4_gpu_tensor *logits,
          ds4_gpu_tensor *selected, ds4_gpu_tensor *weights, ds4_gpu_tensor *mid, ds4_gpu_tensor *part,
          const void *model_map, uint64_t model_size, const ds4_gpu_mellum_moe *p, uint32_t n_tokens);
@@ -1563,10 +1563,10 @@ index 98b001d6..bd7d34a0 100644
  #ifdef __cplusplus
  }
 diff --git a/ds4_metal.m b/ds4_metal.m
-index e83aa38a..c5252356 100644
+index eba99b2f..2943f6c8 100644
 --- a/ds4_metal.m
 +++ b/ds4_metal.m
-@@ -4870,6 +4870,7 @@ static NSString *ds4_gpu_full_source(void) {
+@@ -4871,6 +4871,7 @@ static NSString *ds4_gpu_full_source(void) {
          @[@"DS4_METAL_QWEN4_VISION_SOURCE", @"metal/qwen4_vision.metal"],
          @[@"DS4_METAL_MELLUM_SOURCE",     @"metal/mellum.metal"],
          @[@"DS4_METAL_QWEN35_MMA_SOURCE", @"metal/qwen35_mma.metal"],
@@ -1574,7 +1574,7 @@ index e83aa38a..c5252356 100644
      ];
  
      NSMutableString *source = [NSMutableString stringWithString:base];
-@@ -20543,15 +20544,18 @@ int ds4_gpu_matmul_mma_rows_tensor(
+@@ -20546,15 +20547,18 @@ int ds4_gpu_matmul_mma_rows_tensor(
          const ds4_gpu_tensor *x,
          uint64_t              n_tok) {
      if (!g_initialized && !ds4_gpu_init()) return 0;
@@ -1597,7 +1597,7 @@ index e83aa38a..c5252356 100644
      if (out_dim > UINT64_MAX / row_bytes) return 0;
      const uint64_t weight_bytes = out_dim * row_bytes;
      const uint64_t x_bytes = n_tok * in_dim * sizeof(float);
-@@ -20568,14 +20572,14 @@ int ds4_gpu_matmul_mma_rows_tensor(
+@@ -20571,14 +20575,14 @@ int ds4_gpu_matmul_mma_rows_tensor(
       * llama.cpp's few-row tiling at one 8-row src1 tile
       * (ggml_metal_op_mul_mat_mma_tiling, ggml-metal-device.cpp, a46709b):
       * NSG simdgroups split K, from 32 for at most 64 weight rows down to 8
@@ -1614,7 +1614,7 @@ index e83aa38a..c5252356 100644
      const uint64_t nt_smem = 16384u / ((uint64_t)nsg * 256u);
      const uint64_t nt_rows = out_dim / (128u * 8u);
      const uint64_t nt_limit = nt_smem < nt_rows ? nt_smem : nt_rows;
-@@ -20583,7 +20587,7 @@ int ds4_gpu_matmul_mma_rows_tensor(
+@@ -20586,7 +20590,7 @@ int ds4_gpu_matmul_mma_rows_tensor(
      while (nt > 1 && (uint64_t)nt > nt_limit) nt /= 2;
  
      char fn_name[64];
@@ -1623,7 +1623,7 @@ index e83aa38a..c5252356 100644
  
      @autoreleasepool {
          id<MTLBuffer> xbuf = ds4_gpu_tensor_buffer(x);
-@@ -52290,3 +52294,176 @@ int ds4_gpu_mellum_stream_restore_tensor(const ds4_gpu_tensor *save, ds4_gpu_ten
+@@ -52303,3 +52307,176 @@ int ds4_gpu_mellum_stream_restore_tensor(const ds4_gpu_tensor *save, ds4_gpu_ten
      }
      return 1;
  }

@@ -26,7 +26,7 @@ Carried-commits: none (authored here)
  4 files changed, 197 insertions(+)
 
 diff --git a/ds4_gpu.h b/ds4_gpu.h
-index e2438fef..07d0583a 100644
+index 77d72186..d5626c07 100644
 --- a/ds4_gpu.h
 +++ b/ds4_gpu.h
 @@ -3674,6 +3674,16 @@ int ds4_gpu_qwen4_multi_gemv_tensor(
@@ -47,10 +47,10 @@ index e2438fef..07d0583a 100644
   * (one row of gate_type at gate_offset dotted with x) into shared_gate [T] */
  int ds4_gpu_qwen4_router_topk_tensor(
 diff --git a/ds4_metal.m b/ds4_metal.m
-index 30b05905..3b34c64f 100644
+index 038a9d2b..3ac47268 100644
 --- a/ds4_metal.m
 +++ b/ds4_metal.m
-@@ -48880,6 +48880,8 @@ enum {
+@@ -48883,6 +48883,8 @@ enum {
      QWEN4_K_HC_GATE_MIX_PAIR_BF16,
      QWEN4_K_HC_COMBINE_NORM_BF16,
      QWEN4_K_MOE_DOWN_Q6K,
@@ -59,7 +59,7 @@ index 30b05905..3b34c64f 100644
      QWEN4_K_COUNT,
  };
  
-@@ -49019,6 +49021,8 @@ static const char *const qwen4_kernel_names[QWEN4_K_COUNT] = {
+@@ -49022,6 +49024,8 @@ static const char *const qwen4_kernel_names[QWEN4_K_COUNT] = {
      "kernel_qwen4_hc_gate_mix_pair_bf16",
      "kernel_qwen4_hc_combine_norm_bf16",
      "kernel_qwen4_moe_down_q6k",
@@ -68,7 +68,7 @@ index 30b05905..3b34c64f 100644
  };
  
  _Static_assert(sizeof(qwen4_kernel_names) / sizeof(qwen4_kernel_names[0]) == QWEN4_K_COUNT,
-@@ -51469,6 +51473,13 @@ int ds4_gpu_qwen35_gdn_front_verify_tensor(
+@@ -51472,6 +51476,13 @@ int ds4_gpu_qwen35_gdn_front_verify_tensor(
                                  n_v_head, head_dim, conv_kernel, in_dim, NULL, 0u, NULL, 0u, saved_rows);
  }
  
@@ -82,7 +82,7 @@ index 30b05905..3b34c64f 100644
  int ds4_gpu_qwen4_multi_gemv_tensor(
          const ds4_gpu_tensor *x, uint32_t n_tokens, uint32_t in_dim, uint32_t n_out,
          ds4_gpu_tensor *const *outs, const void *model_map, uint64_t model_size,
-@@ -51502,6 +51513,15 @@ int ds4_gpu_qwen4_multi_gemv_tensor(
+@@ -51505,6 +51516,15 @@ int ds4_gpu_qwen4_multi_gemv_tensor(
              b[5 + i] = b[5];
          }
      }

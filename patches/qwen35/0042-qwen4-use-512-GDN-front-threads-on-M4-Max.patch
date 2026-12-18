@@ -17,7 +17,7 @@ Carried-commits: none (authored here)
  3 files changed, 23 insertions(+), 2 deletions(-)
 
 diff --git a/ds4_gpu.h b/ds4_gpu.h
-index cd48ac9d..6fe72078 100644
+index 60980670..2b2f6869 100644
 --- a/ds4_gpu.h
 +++ b/ds4_gpu.h
 @@ -3820,6 +3820,11 @@ int ds4_gpu_qwen4_moe_mm_down_tensor(
@@ -33,10 +33,10 @@ index cd48ac9d..6fe72078 100644
  int ds4_gpu_qwen4_gdn_front_tensor(
          ds4_gpu_tensor *qkv, ds4_gpu_tensor *state, const ds4_gpu_tensor *mixed,
 diff --git a/ds4_metal.m b/ds4_metal.m
-index a29f01cf..d7f4871d 100644
+index 5b3bccd2..fe997523 100644
 --- a/ds4_metal.m
 +++ b/ds4_metal.m
-@@ -51487,12 +51487,17 @@ static int qwen4_gdn_front_impl(
+@@ -51490,12 +51490,17 @@ static int qwen4_gdn_front_impl(
      /* One threadgroup per key head: simdgroups 0/1 normalize, the rest take
       * the alpha/beta rows, and every channel's conv stays on one thread, so
       * the thread count only spreads the conv wider.  M5 measured 1024. */

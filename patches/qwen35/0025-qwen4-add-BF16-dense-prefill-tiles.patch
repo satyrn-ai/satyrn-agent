@@ -16,7 +16,7 @@ Carried-commits: none (authored here)
  5 files changed, 50 insertions(+), 7 deletions(-)
 
 diff --git a/ds4.c b/ds4.c
-index 070a6054..5a562df0 100644
+index 8295e927..501bd56a 100644
 --- a/ds4.c
 +++ b/ds4.c
 @@ -60801,6 +60801,10 @@ static int qwen35_verify_gemv(ds4_gpu_tensor *out, const ds4_model *m, const ds4
@@ -43,10 +43,10 @@ index 070a6054..5a562df0 100644
          rc = ds4_gpu_qwen4_dense_mm_tensor(out, x, m->map, m->size, w->abs_offset, w->type, n_tok,
                                             (uint32_t)in_dim, (uint32_t)out_dim);
 diff --git a/ds4_metal.m b/ds4_metal.m
-index 9c5a86d4..9233a389 100644
+index 3e908f83..666774ad 100644
 --- a/ds4_metal.m
 +++ b/ds4_metal.m
-@@ -51511,7 +51511,7 @@ int ds4_gpu_qwen4_dense_mm_tensor(
+@@ -51514,7 +51514,7 @@ int ds4_gpu_qwen4_dense_mm_tensor(
      struct { uint32_t n_tokens, in_dim, out_rows, weight_type, row_bytes, n_split, pad1, pad2; } args =
          { n_tokens, in_dim, out_rows, weight_type, row_bytes, 1, 0, 0 };
      qwen4_bind b[3];

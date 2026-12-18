@@ -23,7 +23,7 @@ replays against another session's allocations.
  5 files changed, 138 insertions(+), 8 deletions(-)
 
 diff --git a/ds4.c b/ds4.c
-index 1c7db889..90701fc2 100644
+index 0aadf643..0f2bddba 100644
 --- a/ds4.c
 +++ b/ds4.c
 @@ -178,6 +178,9 @@ static uint32_t metal_graph_cuda_tp_output_tiers_for_head(
@@ -195,7 +195,7 @@ index 99df7937..e86890e0 100644
      static int init = 0;
      static int enabled = 0;
 diff --git a/ds4_gpu.h b/ds4_gpu.h
-index e1ea2d0c..57c5b8e2 100644
+index 83e6a329..d998e801 100644
 --- a/ds4_gpu.h
 +++ b/ds4_gpu.h
 @@ -3544,6 +3544,11 @@ int  ds4_gpu_decode_graph_begin(const ds4_decode_graph_key *key);

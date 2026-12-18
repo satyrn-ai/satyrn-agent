@@ -16,7 +16,7 @@ Carried-commits: none (authored here)
  2 files changed, 19 insertions(+), 4 deletions(-)
 
 diff --git a/ds4.c b/ds4.c
-index a144d390..2c144ef5 100644
+index 991c9913..6cddb6f0 100644
 --- a/ds4.c
 +++ b/ds4.c
 @@ -44311,6 +44311,7 @@ struct ds4_vocab {
@@ -27,7 +27,7 @@ index a144d390..2c144ef5 100644
      bool compact_think;
  };
  
-@@ -76461,12 +76462,16 @@ int ds4_chat_append_multimodal_message(
+@@ -76460,12 +76461,16 @@ int ds4_chat_append_multimodal_message(
          }
          const int old_len = tokens->len;
          ds4_vocab *vocab = &e->vocab;
@@ -47,7 +47,7 @@ index a144d390..2c144ef5 100644
              else bpe_tokenize_text(vocab, text, tokens);
              if (i == image_count) break;
              if (!ds4_prompt_append_vision(e, tokens, &spans[i], &embeddings[i], error, error_cap)) {
-@@ -76479,7 +76484,9 @@ int ds4_chat_append_multimodal_message(
+@@ -76478,7 +76483,9 @@ int ds4_chat_append_multimodal_message(
              }
              moved++;
          }

@@ -95,7 +95,7 @@ index 8e3b0dbe..688fb931 100644
  // counts near INT_MAX cannot overflow the ceiling division.
  uint32_t ds4_mmq_ptq1_0_grid_rows(int nrows_x, int rows_per_cta);
 diff --git a/ds4.c b/ds4.c
-index 4e890b5e..b8bb30f5 100644
+index a22c749a..03b5cd06 100644
 --- a/ds4.c
 +++ b/ds4.c
 @@ -61913,6 +61913,23 @@ static bool qwen4_graph_gemv(const ds4_qwen4_gpu_graph *g, ds4_gpu_tensor *out,
@@ -170,7 +170,7 @@ index a20f6361..c1050027 100644
      if (!T || !K || T > (uint32_t)INT_MAX || K > (uint32_t)INT_MAX) return 0;
      if (!bonsai25_mmq_enabled()) return 0;
 diff --git a/ds4_gpu.h b/ds4_gpu.h
-index 691bd19e..e19272f0 100644
+index e6b4788c..acef5fdd 100644
 --- a/ds4_gpu.h
 +++ b/ds4_gpu.h
 @@ -3945,6 +3945,22 @@ int ds4_gpu_bonsai25_ptq1_0_mm_tensor(

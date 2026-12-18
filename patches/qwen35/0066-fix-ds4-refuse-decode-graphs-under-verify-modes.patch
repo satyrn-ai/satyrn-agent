@@ -67,7 +67,7 @@ index 07bc86f4..6d1e4f65 100644
  # DS4_QWEN35_MODEL=<gguf> DS4_QWEN35_PROMPTS=<jsonl> DS4_QWEN35_FILLER=<text>,
  # DS4_QWEN35_VERIFY_LIVE_ARGS for --first, --prompts, --depths, --ctx
 diff --git a/ds4.c b/ds4.c
-index b1680dc4..4e890b5e 100644
+index c2cce48e..a22c749a 100644
 --- a/ds4.c
 +++ b/ds4.c
 @@ -62146,13 +62146,14 @@ static bool qwen4_graph_linear_encode(ds4_qwen4_gpu_graph *g, const ds4_model *m
