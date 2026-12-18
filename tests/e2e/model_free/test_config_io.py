@@ -4,6 +4,7 @@ from types import MappingProxyType
 from typing import cast
 
 import pytest
+from ds4py import ThinkMode
 from jsonschema import Draft202012Validator
 
 import satyrn_agent
@@ -19,7 +20,7 @@ from satyrn_agent.config import (
     ThinkCloseMode,
 )
 from satyrn_agent.errors import ConfigurationError
-from satyrn_agent.mtp import ResolvedMTPPolicy, resolve_mtp_policy
+from satyrn_agent.mtp import ResolvedMTPPolicy, resolve_mtp_policy, resolve_think_mode
 from tests.e2e.model_free._runner import run_scenario
 from tests.e2e.model_free._schema import CONFIG_SCHEMA_PATH
 from tests.e2e.scenarios._generated.scenario_types import Scenario
@@ -229,10 +230,36 @@ def test_domain_config_rejects_raw_reasoning_effort(value: object) -> None:
 
 
 def test_model_family_maps_known_native_variants_only() -> None:
-    assert ModelFamily.from_variant(7) is ModelFamily.QWEN35
-    assert ModelFamily.from_variant(8) is ModelFamily.BONSAI25
+    assert ModelFamily.from_variant(7) is ModelFamily.QWEN4_35B
+    assert ModelFamily.from_variant(8) is ModelFamily.QWEN35
+    assert ModelFamily.from_variant(9) is ModelFamily.BONSAI25
     with pytest.raises(ConfigurationError, match="unknown native model variant 99"):
         ModelFamily.from_variant(99)
+
+
+def test_qwen4_reasoning_effort_uses_upstream_max_for_xhigh() -> None:
+    config = SatyrnConfig(reasoning_effort=ReasoningEffort.XHIGH)
+    assert (
+        resolve_think_mode(
+            config,
+            think=ThinkMode.HIGH,
+            supports_effort=True,
+            model_family=ModelFamily.QWEN4_35B,
+        )
+        == ThinkMode.MAX
+    )
+    config = SatyrnConfig(reasoning_effort=ReasoningEffort.MEDIUM)
+    assert (
+        resolve_think_mode(
+            config,
+            think=ThinkMode.HIGH,
+            supports_effort=True,
+            model_family=ModelFamily.QWEN4_35B,
+        )
+        == ThinkMode.MEDIUM
+    )
+    config = SatyrnConfig(reasoning_effort=ReasoningEffort.XHIGH)
+    assert resolve_think_mode(config, think=ThinkMode.HIGH, supports_effort=True) == ThinkMode.HIGH
 
 
 def _policy(
@@ -315,6 +342,13 @@ def test_qwen_mtp_never_engages(mode: MTPMode) -> None:
     config = SatyrnConfig(mtp=mode)
 
     assert _policy(config, family=ModelFamily.QWEN35) == ResolvedMTPPolicy(MTPMode.OFF, 0, None)
+
+
+def test_qwen4_mtp_policy_is_explicitly_off_or_rejected() -> None:
+    for mode in (MTPMode.AUTO, MTPMode.OFF):
+        assert _policy(SatyrnConfig(mtp=mode), family=ModelFamily.QWEN4_35B) == ResolvedMTPPolicy(MTPMode.OFF, 0, None)
+    with pytest.raises(ConfigurationError, match="not supported for Qwen"):
+        _policy(SatyrnConfig(mtp=MTPMode.ON), family=ModelFamily.QWEN4_35B)
 
 
 def test_both_explicit_draft_systems_are_invalid_at_construction() -> None:

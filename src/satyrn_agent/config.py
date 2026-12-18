@@ -32,21 +32,23 @@ class ReasoningEffort(StrEnum):
 class ModelFamily(StrEnum):
     """Satyrn's model family, derived from the native variant identity."""
 
+    QWEN4_35B = "qwen4_35b"
     QWEN35 = "qwen35"
     BONSAI25 = "bonsai25"
 
     @classmethod
     def from_variant(cls, variant: int) -> ModelFamily:
-        """Map ``DS4_VARIANT_QWEN35`` (7) and ``DS4_VARIANT_BONSAI25`` (8).
+        """Map the rebased Qwen4=7, dense qwen35=8, and Bonsai=9 identities.
 
-        The native header deliberately retains its family-plus-variant
-        dispatch. Satyrn only needs to know which public controls apply, so any
-        other variant is an explicit configuration error rather than a guess.
+        The rebased native header owns these values. Any other variant is an
+        explicit configuration error rather than a model-family guess.
         """
         match variant:
             case 7:
-                return cls.QWEN35
+                return cls.QWEN4_35B
             case 8:
+                return cls.QWEN35
+            case 9:
                 return cls.BONSAI25
             case _:
                 raise ConfigurationError(f"unknown native model variant {variant}")

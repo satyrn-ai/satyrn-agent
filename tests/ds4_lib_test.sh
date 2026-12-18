@@ -14,7 +14,7 @@ source "$TEST_DIR/ds4_test_helpers.sh"
 test_load_pin_requires_exact_url_and_commit() {
     ds4_load_pin
     assert_eq "https://github.com/antirez/ds4.git" "$UPSTREAM_URL" "UPSTREAM_URL"
-    assert_eq "5379c1c9ac315f1540371b06a3db88491d4059ff" "$UPSTREAM_COMMIT" \
+    assert_eq "f9d70f7b2b962523c4d93624d1ff1651153031df" "$UPSTREAM_COMMIT" \
         "UPSTREAM_COMMIT"
 
     # The pin is parsed, not sourced: a command-substitution marker must be
