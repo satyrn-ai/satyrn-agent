@@ -140,7 +140,8 @@
           "type": "string",
           "enum": [
             "qwen35",
-            "bonsai25"
+            "bonsai25",
+            "mellum"
           ],
           "default": "qwen35"
         },
@@ -239,7 +240,8 @@
           "type": "string",
           "enum": [
             "qwen35",
-            "bonsai25"
+            "bonsai25",
+            "mellum"
           ]
         },
         "mode": {
@@ -516,7 +518,8 @@
           "type": "string",
           "enum": [
             "qwen35",
-            "bonsai25"
+            "bonsai25",
+            "mellum"
           ]
         },
         "value": {

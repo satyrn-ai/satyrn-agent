@@ -59,15 +59,19 @@ class SatyrnEngine:
         self._session = session
         try:
             native = self._native
+            model_family = self._model_family(session, native)
             defaults = session.on_worker(lambda handles: native.sampling_defaults(handles.engine)).result()
             self._engine.sampling_defaults = merge_sampling(
                 self._engine.sampling_defaults,
                 defaults,
                 self._config.sampling,
                 self._seed,
+                family=model_family,
             )
-            model_family = self._model_family(session, native)
             supports_effort = session.on_worker(lambda handles: native.has_reasoning_effort(handles.engine)).result()
+            if model_family is ModelFamily.MELLUM:
+                # Mellum's template has no reasoning_effort instruction.
+                supports_effort = False
             think = resolve_think_mode(self._config, think=self._think, supports_effort=supports_effort)
             validate_bonsai_sampling(
                 model_family=model_family,
@@ -100,10 +104,14 @@ class SatyrnEngine:
 
     @staticmethod
     def _model_family(session: Session, native: CtypesDFlashNative) -> ModelFamily:
+        if session.engine.info.is_mellum:
+            # The positive predicate wins over an older variant table; Bonsai
+            # still requires the variant fingerprint from its library.
+            return ModelFamily.MELLUM
         variant = session.on_worker(lambda handles: native.model_variant(handles.engine)).result()
         if variant is None:
-            # An older library predates the variant identity and can only be the
-            # Qwen series; Bonsai requires the Stage 0 fingerprint.
+            # Libraries without the variant API use Qwen controls unless the
+            # Mellum predicate identified the model above.
             return ModelFamily.QWEN35
         return ModelFamily.from_variant(variant)
 
@@ -179,6 +187,8 @@ def open(  # noqa: PLR0913 - Mirror ds4-py's native-open options without hiding 
     native: Native | None = None,
     cancel: threading.Event | None = None,
     interactive: bool = False,
+    ssd_streaming: bool = False,
+    ssd_streaming_cache_bytes: int | None = None,
 ) -> SatyrnEngine:
     """Open ds4-py with Satyrn's explicit drafter and decode configuration."""
     resolved = SatyrnConfig() if config is None else config
@@ -194,5 +204,7 @@ def open(  # noqa: PLR0913 - Mirror ds4-py's native-open options without hiding 
         lib=lib,
         native=native,
         cancel=cancel,
+        ssd_streaming=ssd_streaming,
+        ssd_streaming_cache_bytes=ssd_streaming_cache_bytes,
     )
     return SatyrnEngine(engine, resolved, seed, think=think, interactive=interactive)

@@ -37,6 +37,8 @@ class OpenEngine(Protocol):
         threads: int = 0,
         lib: str | Path | None = None,
         interactive: bool = False,
+        ssd_streaming: bool = False,
+        ssd_streaming_cache_bytes: int | None = None,
     ) -> SatyrnEngine: ...
 
 
@@ -72,6 +74,8 @@ class SatyrnAgentExtension:
             threads=options.threads,
             lib=options.lib,
             interactive=options.interactive,
+            ssd_streaming=options.ssd_streaming,
+            ssd_streaming_cache_bytes=options.ssd_streaming_cache_bytes,
         )
         self._wrapper = wrapper
         session = wrapper.session()

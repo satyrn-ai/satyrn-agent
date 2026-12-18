@@ -5,6 +5,8 @@ from __future__ import annotations
 from dataclasses import replace
 from typing import TYPE_CHECKING
 
+from satyrn_agent.config import ModelFamily
+
 if TYPE_CHECKING:
     from ds4py.engine.sampling import SamplingPolicy
 
@@ -17,6 +19,8 @@ def merge_sampling(
     native: NativeSampling | None,
     overrides: SamplingOverrides,
     seed: int | None,
+    *,
+    family: ModelFamily,
 ) -> SamplingPolicy:
     """Return defaults without treating an explicit zero as missing."""
     merged = base
@@ -28,6 +32,8 @@ def merge_sampling(
             top_p=native.top_p,
             min_p=native.min_p,
         )
+    if family is ModelFamily.MELLUM:
+        merged = replace(merged, temperature=0.6, top_k=20, top_p=0.95, min_p=0.0)
     return replace(
         merged,
         temperature=merged.temperature if overrides.temperature is None else overrides.temperature,

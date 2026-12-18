@@ -13,7 +13,6 @@ from pydantic_ai.messages import (
     FunctionToolCallEvent,
     FunctionToolResultEvent,
     PartStartEvent,
-    RetryPromptPart,
     ThinkingPart,
     ToolCallPart,
     ToolReturnPart,
@@ -642,7 +641,7 @@ def test_failed_write_does_not_suppress_thinking(
         result_index = _tool_result_index(events, "write_file")
         result = events[result_index].payload["event"]
         assert isinstance(result, FunctionToolResultEvent)
-        assert isinstance(result.part, RetryPromptPart)
+        assert result.part.outcome == "retried"
         assert _thinking_starts(events[result_index:])
         assert (tmp_path / ".").is_dir()
 

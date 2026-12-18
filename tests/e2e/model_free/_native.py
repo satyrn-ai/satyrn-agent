@@ -37,7 +37,7 @@ _OPERATIONS = (
     "mtp_commit",
     "mtp_metrics",
 )
-_MODEL_VARIANTS = {"qwen35": 7, "bonsai25": 9}
+_MODEL_VARIANTS = {"qwen35": 7, "bonsai25": 9, "mellum": 10}
 
 
 class ScenarioFakeNative(FakeNative):
@@ -64,12 +64,25 @@ class ScenarioFakeNative(FakeNative):
         self.verify_mode = 0
         self.mtp_configures: list[tuple[int, int, float]] = []
         self.payload_load_error: Exception | None = None
+        mellum = self.config.get("model_family") == "mellum"
         super().__init__(
             script=self._next_token,
             absent=self.config.get("missing", set()),
-            info=EngineInfo("scenario", 0, "qwen", False, False, True, False, 0, 7, VOCAB_SIZE),
+            info=EngineInfo(
+                "scenario",
+                10 if mellum else 0,
+                "hermes" if mellum else "qwen",
+                False,
+                False,
+                True,
+                False,
+                8 if mellum else 0,
+                0 if mellum else 7,
+                VOCAB_SIZE,
+                is_mellum=mellum,
+            ),
         )
-        self.payload_support = self.config.get("payload_support")
+        self.payload_support = self.config.get("payload_support", False if mellum else None)
         self.bindings.update(
             {
                 "ds4_engine_has_dflash": self._has_dflash,
