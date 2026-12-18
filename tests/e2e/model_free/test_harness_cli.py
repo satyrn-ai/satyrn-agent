@@ -600,8 +600,7 @@ def test_qwen4_cli_presence_survives_think_re_resolution(tmp_path: Path, monkeyp
     ) as harness:
         wrapper = harness.wrappers[0]
         assert wrapper.sampling_defaults.presence_penalty == 0.25
-        session = wrapper._session
-        assert session is not None
+        session = harness.runtime.model.session
         session.set_think(ThinkMode.HIGH)
         assert wrapper.sampling_defaults.presence_penalty == 0.25
 
@@ -617,8 +616,7 @@ def test_qwen4_cli_explicit_overrides_survive_think_re_resolution(
         monkeypatch,
     ) as harness:
         wrapper = harness.wrappers[0]
-        session = wrapper._session
-        assert session is not None
+        session = harness.runtime.model.session
         session.set_think(ThinkMode.HIGH)
         policy = wrapper.sampling_defaults
         assert (policy.temperature, policy.top_k, policy.top_p, policy.min_p) == (0.0, 0, 0.0, 0.0)
