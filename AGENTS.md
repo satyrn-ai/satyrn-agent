@@ -140,9 +140,9 @@ reviews the PR.
   into their agent's user-level skill directory, not into this repository.
   They run it before requesting human review and again after they push code
   changes, including changes made in answer to a human reviewer.
-- Before each run, confirm the two reviewer models from the developer's
-  current setup. Alternate fresh reviewers between those models without
-  assuming specific providers or model IDs.
+- Before each run, confirm the reviewer models to use from the developer's
+  current setup. Use a fresh reviewer for each round. Alternating between two
+  models is recommended when the setup supports it, but is not required.
 - We strongly recommend that human reviewers do not run agents for
   correctness reviews or post agent-written reviews. The author's loop
   already covers correctness, and agent reviews on the PR bring back the
