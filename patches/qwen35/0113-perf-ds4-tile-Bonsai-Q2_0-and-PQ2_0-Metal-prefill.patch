@@ -1,7 +1,7 @@
 From Mon Sep 17 00:00:00 2001
 From: Koudai Aono <koxudaxi@gmail.com>
 Date: Sat, 5 Dec 2026 20:48:35 +0900
-Subject: [PATCH 75] perf(ds4): tile Bonsai Q2_0 and PQ2_0 Metal prefill
+Subject: [PATCH 113] perf(ds4): tile Bonsai Q2_0 and PQ2_0 Metal prefill
 
 Instantiate the existing tiled matrix kernel with Bonsai block dequantizers and route prompt batches larger than eight tokens through it while decode and short verification keep the scalar product path.
 
@@ -17,10 +17,10 @@ Carried-commits: none (authored here)
  5 files changed, 280 insertions(+)
 
 diff --git a/ds4.c b/ds4.c
-index 469896c6..3bd3d354 100644
+index b10e582d..102f4d2d 100644
 --- a/ds4.c
 +++ b/ds4.c
-@@ -61422,12 +61422,22 @@ static bool qwen4_gemv_rows(ds4_gpu_tensor *out, const ds4_model *m, const ds4_t
+@@ -61489,12 +61489,22 @@ static bool qwen4_gemv_rows(ds4_gpu_tensor *out, const ds4_model *m, const ds4_t
      }
      switch (w->type) {
      case DS4_TENSOR_Q2_0:
@@ -44,10 +44,10 @@ index 469896c6..3bd3d354 100644
               ds4_gpu_bonsai25_pq2_0_mm_tensor(out, x, m->map, m->size, w->abs_offset,
                                               n_tok, (uint32_t)in_dim, (uint32_t)out_dim);
 diff --git a/ds4_gpu.h b/ds4_gpu.h
-index 77ec18ba..a5986dfe 100644
+index c4538fc6..4c9f65d1 100644
 --- a/ds4_gpu.h
 +++ b/ds4_gpu.h
-@@ -3919,6 +3919,21 @@ int ds4_gpu_bonsai25_pq2_0_mm_tensor(
+@@ -3954,6 +3954,21 @@ int ds4_gpu_bonsai25_pq2_0_mm_tensor(
          const void *model_map, uint64_t model_size, uint64_t weight_offset,
          uint32_t n_tokens, uint32_t in_dim, uint32_t out_rows);
  

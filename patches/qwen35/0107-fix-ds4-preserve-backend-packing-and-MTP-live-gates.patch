@@ -1,7 +1,7 @@
 From Mon Sep 17 00:00:00 2001
 From: Koudai Aono <koxudaxi@gmail.com>
 Date: Thu, 17 Dec 2026 12:02:48 +0900
-Subject: [PATCH 70] fix(ds4): preserve backend packing and MTP live gates
+Subject: [PATCH 107] fix(ds4): preserve backend packing and MTP live gates
 
 Keep PQ2_0 admission Apple-only so CUDA refuses the Metal packing before graph construction, and preserve each backend's resolved multi-row verification requirement in the shared live harness.
 
@@ -15,10 +15,10 @@ Carried-commits: none (authored here)
  3 files changed, 21 insertions(+), 6 deletions(-)
 
 diff --git a/ds4.c b/ds4.c
-index b809452a..f72a31a7 100644
+index 227eff38..2ccc6c3f 100644
 --- a/ds4.c
 +++ b/ds4.c
-@@ -60570,10 +60570,11 @@ static bool qwen4_graph_expert_ok(const ds4_tensor *t) {
+@@ -60630,10 +60630,11 @@ static bool qwen4_graph_expert_ok(const ds4_tensor *t) {
  static bool qwen35_graph_dense_ok(const ds4_tensor *t) {
      return qwen4_graph_dense_ok(t) ||
             (t && t->type == DS4_TENSOR_Q2_0 && ds4_model_is_bonsai25() &&
@@ -35,10 +35,10 @@ index b809452a..f72a31a7 100644
              * it here with the packing/backend hint instead of a bare type. */
             || (t && t->type == DS4_TENSOR_PTQ1_0 && ds4_model_is_bonsai25() &&
 diff --git a/tests/test_bonsai25_live.c b/tests/test_bonsai25_live.c
-index 490ae935..8fb81974 100644
+index 69cdcbbd..4e044449 100644
 --- a/tests/test_bonsai25_live.c
 +++ b/tests/test_bonsai25_live.c
-@@ -1080,7 +1080,8 @@ int main(int argc, char **argv) {
+@@ -1388,7 +1388,8 @@ int main(int argc, char **argv) {
             (unsigned long long)total_serial_calls, worst_abs,
             worst_rel, worst_mismatch, any_truncated ? "true" : "false",
             checked > 0 && passed == checked &&
@@ -48,7 +48,7 @@ index 490ae935..8fb81974 100644
                 ? "true" : "false");
  
      free(logprobs);
-@@ -1089,5 +1090,6 @@ int main(int argc, char **argv) {
+@@ -1397,5 +1398,6 @@ int main(int argc, char **argv) {
      ds4_engine_close(engine);
      js_free(ref);
      return checked > 0 && passed == checked &&

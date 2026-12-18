@@ -1,7 +1,7 @@
 From Mon Sep 17 00:00:00 2001
 From: Koudai Aono <koxudaxi@gmail.com>
 Date: Thu, 17 Dec 2026 19:45:03 +0900
-Subject: [PATCH 73] fix(ds4): keep Metal PQ2_0 dispatch out of CUDA
+Subject: [PATCH 110] fix(ds4): keep Metal PQ2_0 dispatch out of CUDA
 
 Guard the Metal-only PQ2_0 product call so CUDA objects do not retain an undefined Metal symbol; the existing graph gate continues to refuse this packing before launch.
 
@@ -13,10 +13,10 @@ Carried-commits: none (authored here)
  1 file changed, 2 insertions(+)
 
 diff --git a/ds4.c b/ds4.c
-index f72a31a7..fd32596b 100644
+index 2ccc6c3f..368b8026 100644
 --- a/ds4.c
 +++ b/ds4.c
-@@ -61420,11 +61420,13 @@ static bool qwen4_gemv_rows(ds4_gpu_tensor *out, const ds4_model *m, const ds4_t
+@@ -61498,11 +61498,13 @@ static bool qwen4_gemv_rows(ds4_gpu_tensor *out, const ds4_model *m, const ds4_t
               ds4_gpu_bonsai25_q2_0_mm_tensor(out, x, m->map, m->size, w->abs_offset,
                                              n_tok, (uint32_t)in_dim, (uint32_t)out_dim);
          break;

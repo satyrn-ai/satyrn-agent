@@ -1,7 +1,7 @@
 From Mon Sep 17 00:00:00 2001
 From: Koudai Aono <koxudaxi@gmail.com>
 Date: Sat, 5 Dec 2026 06:34:11 +0900
-Subject: [PATCH 67] Add Bonsai 2.5 PQ2_0 Metal weight products
+Subject: [PATCH 104] Add Bonsai 2.5 PQ2_0 Metal weight products
 
 Implement group-128 PQ2_0 decoding for latent rows and all Metal prompt/decode product widths through the shared two-bit kernel. Preserve the existing Q2_0 dispatch and independent host oracle coverage. Recorded PQ2_0 bytes, zero/sign levels, K=5120/17408, rows through 33 and pre-launch refusal cases are covered.
 
@@ -22,10 +22,10 @@ Carried-commits: none (authored here)
  6 files changed, 164 insertions(+), 26 deletions(-)
 
 diff --git a/ds4.c b/ds4.c
-index d40a6e9c..d9b98923 100644
+index 68549b34..2f3a1184 100644
 --- a/ds4.c
 +++ b/ds4.c
-@@ -60570,7 +60570,9 @@ static bool qwen4_graph_expert_ok(const ds4_tensor *t) {
+@@ -60630,7 +60630,9 @@ static bool qwen4_graph_expert_ok(const ds4_tensor *t) {
  static bool qwen35_graph_dense_ok(const ds4_tensor *t) {
      return qwen4_graph_dense_ok(t) ||
             (t && t->type == DS4_TENSOR_Q2_0 && ds4_model_is_bonsai25() &&
@@ -36,7 +36,7 @@ index d40a6e9c..d9b98923 100644
  #if !defined(__APPLE__)
             /* The ternary product packing is CUDA-only; a Metal build refuses
              * it here with the packing/backend hint instead of a bare type. */
-@@ -61417,6 +61419,11 @@ static bool qwen4_gemv_rows(ds4_gpu_tensor *out, const ds4_model *m, const ds4_t
+@@ -61495,6 +61497,11 @@ static bool qwen4_gemv_rows(ds4_gpu_tensor *out, const ds4_model *m, const ds4_t
               ds4_gpu_bonsai25_q2_0_mm_tensor(out, x, m->map, m->size, w->abs_offset,
                                              n_tok, (uint32_t)in_dim, (uint32_t)out_dim);
          break;
@@ -48,7 +48,7 @@ index d40a6e9c..d9b98923 100644
      case DS4_TENSOR_Q8_0: rc = ds4_gpu_qwen4_matmul_q8_0_tensor(out, m->map, m->size, w->abs_offset, in_dim, out_dim, x, n_tok); break;
      case DS4_TENSOR_F16:  rc = ds4_gpu_matmul_f16_tensor(out, m->map, m->size, w->abs_offset, in_dim, out_dim, x, n_tok); break;
      case DS4_TENSOR_F32:  rc = ds4_gpu_matmul_f32_tensor(out, m->map, m->size, w->abs_offset, in_dim, out_dim, x, n_tok); break;
-@@ -71586,6 +71593,20 @@ static void qwen4_ref_row(const ds4_model *m, const ds4_tensor *t, uint64_t row,
+@@ -71914,6 +71921,20 @@ static void qwen4_ref_row(const ds4_model *m, const ds4_tensor *t, uint64_t row,
          }
          break;
      }
@@ -70,10 +70,10 @@ index d40a6e9c..d9b98923 100644
          /* 24 bytes of five base-3 trits, 2 bytes of four, then the fp16
           * scale.  X = floor(byte*243/256) recovers the packed base-3 word
 diff --git a/ds4_gpu.h b/ds4_gpu.h
-index d903ffb0..e8238620 100644
+index 404a4b7b..8bd4aebc 100644
 --- a/ds4_gpu.h
 +++ b/ds4_gpu.h
-@@ -3912,6 +3912,13 @@ int ds4_gpu_bonsai25_q2_0_mm_tensor(
+@@ -3947,6 +3947,13 @@ int ds4_gpu_bonsai25_q2_0_mm_tensor(
          const void *model_map, uint64_t model_size, uint64_t weight_offset,
          uint32_t n_tokens, uint32_t in_dim, uint32_t out_rows);
  
@@ -172,10 +172,10 @@ index 02b4a5cd..b7b5efbf 100644
                  acc[t] += value * x[(ulong)(token0 + t) * args.cols + k];
              }
 diff --git a/tests/test_bonsai25_live.c b/tests/test_bonsai25_live.c
-index 9785b97a..5567fa81 100644
+index 7bd6a89e..1a1b108b 100644
 --- a/tests/test_bonsai25_live.c
 +++ b/tests/test_bonsai25_live.c
-@@ -439,10 +439,9 @@ static const live_packing *packing_for_sha(const js_value *models, const char *s
+@@ -586,10 +586,9 @@ static const live_packing *packing_for_sha(const js_value *models, const char *s
      static const live_packing packings[] = {
          {"q2_0", "q2_0", "stock_vs_prism_q2_0", -1},
          {"PTQ1_0", "cuda", "q2_0_vs_default_packing", 0},
@@ -189,7 +189,7 @@ index 9785b97a..5567fa81 100644
      };
      static const char *const keys[] = {"q2_0", "cuda", "metal"};
      const live_packing *found = NULL;
-@@ -501,11 +500,12 @@ static bool tolerance_for(const js_value *ref, const live_packing *packing,
+@@ -648,11 +647,12 @@ static bool tolerance_for(const js_value *ref, const live_packing *packing,
      }
      const js_value *tv = js_get(tols, "max_token_mismatches");
      if (packing->max_token_mismatches >= 0) {
@@ -207,7 +207,7 @@ index 9785b97a..5567fa81 100644
              return false;
          }
          out->max_tokens = packing->max_token_mismatches;
-@@ -534,7 +534,7 @@ static const char contract_json[] =
+@@ -681,7 +681,7 @@ static const char contract_json[] =
      "\"stock_vs_prism_q2_0\":{\"max_abs_logprob_delta\":0.097,"
      "\"max_rel_logprob_delta\":0.053,\"max_token_mismatches\":1},"
      "\"q2_0_vs_default_packing\":{\"max_abs_logprob_delta\":0.12,"
@@ -216,7 +216,7 @@ index 9785b97a..5567fa81 100644
  
  static js_value *contract_doc(void) {
      js_value *root = js_parse_buf(contract_json, sizeof(contract_json) - 1u);
-@@ -645,7 +645,7 @@ static int contract_self_test(void) {
+@@ -792,7 +792,7 @@ static int contract_self_test(void) {
      js_value *root = contract_doc();
      failures += expect_tolerance(root, "aaa", "q2_0", 0.097, 0.053, 1);
      failures += expect_tolerance(root, "bbb", "PTQ1_0", 0.12, 0.066, 0);
@@ -225,7 +225,7 @@ index 9785b97a..5567fa81 100644
      js_free(root);
  
      root = contract_doc();
-@@ -705,9 +705,8 @@ static int contract_self_test(void) {
+@@ -852,9 +852,8 @@ static int contract_self_test(void) {
      failures += expect_contract_failure(root, "aaa");
      js_free(root);
  

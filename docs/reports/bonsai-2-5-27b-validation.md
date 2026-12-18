@@ -341,7 +341,7 @@ tree.
 | Reconstruction after export | `tools/ds4-check.sh --model qwen35`, exit 0 |
 | Outer commit | `feat(ds4): add the Bonsai host graph oracle` (committed with this section) |
 
-The export also refreshed the `From` hash and `[PATCH n/19]` header of the
+The export also refreshed the `From` hash and `[PATCH n/56]` header of the
 earlier 18 patches; their diffs are unchanged apart from those generated lines.
 
 ### Implemented surface
@@ -390,7 +390,7 @@ DS4_QWEN35_ORACLE_HOST_ONLY=1 ./tests/test_qwen35_oracle   # pass, host rows
 DS4_BONSAI25_Q2_0_GGUF=.../Ternary-Bonsai-2.5-27B-Q2_0-mtp.gguf \
   ./tests/test_bonsai25_host     # pass, real-Q2_0 metadata/fingerprint/template
 CUDA_ARCH=sm_86 tools/ds4-check.sh --model qwen35 --build --backend cuda
-                                                           # pass, 24 patches
+                                                           # pass, 61 patches
 make -C .ds4/check/qwen35 test-bonsai25-host               # pass
 make -C .ds4/check/qwen35 test-qwen35-host                 # pass (host gate)
 DS4_QWEN35_ORACLE_HOST_ONLY=1 .ds4/check/qwen35/tests/test_qwen35_oracle
@@ -637,8 +637,10 @@ RTX 3060 with the PTQ1_0 artifact
 - Five-prompt PTQ1_0 live harness at `ctx=4096`, temperature 0: OFF 5/5,
   AUTO `3/0.1` 5/5, consumer ON `3/0` 5/5, all with 0 token mismatches,
   worst abs delta `0.048434` and rel delta `0.034661`. AUTO and consumer ON
-  each offered `320` drafts, made `114` verify calls over `434` rows with
-  `max_rows=4` and `serial_calls=0`.
+  each offered `104` per-prompt drafts, made `37` per-prompt verify calls over
+  `141` per-prompt rows with `max_rows=4` and `serial_calls=0`; the original
+  `320`/`114`/`434` summary totals were cumulative endpoints summed across
+  prompts (corrected in the Task 1 section below).
 - Supplemental same-build Python off/on driver: 24/24 token equality on all
   five prompts with `MTPStep`.
 
@@ -705,8 +707,9 @@ tolerance change. Native payload/snapshot RF3 round-trips and open-verify
 refusals belong to `test_bonsai25_mtp_cuda`, not the Python six-test file; the
 Python matrix does not call payload/snapshot APIs while a verify is open.
 
-The consumer native live harness passed `5/5` with explicit `3/0`, `320`
-drafts offered, `114` verify calls over `434` rows, `max_rows=4`,
+The consumer native live harness passed `5/5` with explicit `3/0`, `104`
+per-prompt drafts offered, `37` per-prompt verify calls over `141` rows (the
+raw summary's `320`/`114`/`434` were cumulative endpoints), `max_rows=4`,
 `serial_calls=0`, worst absolute log-probability delta `0.048434` and relative
 delta `0.034661`, and zero token mismatches. Compute Sanitizer `2025.2.1.0
 (build 35969825)` memcheck with `--leak-check=no` reported `ERROR SUMMARY: 0
@@ -935,6 +938,912 @@ the retained HIGH-thinking serial tool diagnostic and residency limitations are
 recorded rather than hidden. Task 7 was not marked complete at this historical
 checkpoint.
 
+## Issue 56 PTQ1_0 CUDA performance
+
+Status: **performance gate passed on the pinned RTX 3090 corpus.** This is a
+separate optimization result; it does not complete the blocked reference matrix
+or any Metal gate above.
+
+### Implementation and identity
+
+The initial acceptance range starts at `873b10f49cb0d7950eb4e9cdc78263025b1b8ed4`
+and ends at `7ba89b04687f7b0645f70ac8359ecbcb0d510f7c`; its reconstructed native head is
+`39c211ae83f56548f5fc35b2acc2d3264d7c3d30`. It adds Q8_1/DP4A MMVQ and tiled
+MMQ PTQ1_0 products, then replaces generic narrow decode with a dedicated
+planar-transposed activation layout and kernel. The final block dot uses an
+explicit non-FFMA multiply/add because contraction changed the pinned
+`native-tool` near-tie even though the integer products were equal. The scalar
+implementation remains available through `DS4_CUDA_MMQ=0`.
+
+| Field | Value |
+| --- | --- |
+| GPU | NVIDIA GeForce RTX 3090, `sm_86` |
+| Compiler | CUDA 12.9.86, GCC 16.2.0, `nvcc --use_fast_math -arch=sm_86` |
+| Model SHA-256 | `e0fc5f3d47b9c926d52677d303b19df356a2376614b3e1cb9973865fc04ca431` |
+| Model input | `/tmp/PTQ-copy.gguf` |
+| Reference | `tests/e2e/bonsai25/reference.json` |
+| Generation | context 4096, `temperature=0`, `seed=1`, 24 tokens per prompt |
+| MTP configuration | off, and on with three drafts and `p_min=0` |
+
+### Correctness and portable gates
+
+Both final live configurations passed all five prompts with zero token
+mismatches and no truncated generations. The three-draft run exercised 114
+verification calls, 434 verification rows and at most four rows per call. Its
+worst deltas were `0.079053` absolute and `0.057912` relative, within the pinned
+`PTQ1_0` tolerances. The native Bonsai CUDA suite passed in both the optimized
+configuration and with `DS4_CUDA_MMQ=0`, using the appropriate independent Q8
+and original FP32 oracles.
+
+The complete static gate, `bash tests/ds4_tools_test.sh` (`50 passed`), and the
+model-free suite (`493 passed`, 100% branch coverage) also passed. Raw native,
+live and portable logs are under
+`.superpowers/sdd/2026-12-05-bonsai-25-cuda-performance/` in the implementation
+worktree; these local artifacts are not committed build output.
+
+### Final benchmark
+
+Each configuration ran one warmup followed by five fresh full-model measured
+executions. Rates are total prompt tokens divided by total prefill time and
+total generated tokens divided by total decode time for each execution. The
+table reports median and inclusive range over the five measured executions;
+there were no prompt-cache hits or failed prompts.
+
+| MTP | Prefill tok/s, median (range) | Decode tok/s, median (range) |
+| --- | ---: | ---: |
+| off | 865.70 (841.11-867.82) | 61.08 (61.02-61.19) |
+| on, three drafts | 633.06 (625.84-634.59) | 98.70 (98.55-99.38) |
+
+For the three-draft configuration, mean ± sample standard deviation was
+`631.17 ± 3.69` prefill tok/s and `98.92 ± 0.40` decode tok/s. Issue 56's
+proposed minima are `244.54` and `88.36` tok/s respectively. **Every measured
+three-draft pass exceeded both minima**, not just the median. The earlier
+single-pass baseline was `31.46` prefill and `16.63` decode tok/s, so the final
+medians are about `20.13×` and `5.93×` that baseline. The baseline is retained
+only as a comparison point, not presented as a repeated measurement.
+
+The benchmark loop was:
+
+```bash
+tools/ds4-cuda.sh make -C .ds4/tree CUDA_ARCH=sm_86 tests/test_bonsai25_live
+for mode in off on; do
+  for pass in 0 1 2 3 4 5; do  # pass 0 is warmup
+    tools/ds4-cuda.sh env \
+      BONSAI25_BACKEND=cuda \
+      BONSAI25_DEVICE_NAME='NVIDIA GeForce RTX 3090' \
+      BONSAI25_MTP_MODE=$mode BONSAI25_MTP_DRAFT_TOKENS=3 BONSAI25_MTP_P_MIN=0 \
+      BONSAI25_MODEL=/tmp/PTQ-copy.gguf \
+      BONSAI25_REFERENCE="$PWD/tests/e2e/bonsai25/reference.json" \
+      .ds4/tree/tests/test_bonsai25_live \
+      > ".superpowers/sdd/2026-12-05-bonsai-25-cuda-performance/bench-final-$mode-$pass.jsonl" \
+      2> ".superpowers/sdd/2026-12-05-bonsai-25-cuda-performance/bench-final-$mode-$pass.log"
+  done
+done
+```
+
+The scope is one GPU architecture, one pinned model and five 24-token prompts.
+It proves the issue's acceptance gate on that corpus, not parity or throughput
+on other CUDA architectures, ROCm, Metal, longer generations, or arbitrary
+prompts. No Qwen DFlash or server-level performance claim is added.
+
+### Adversarial-review hardening
+
+A fresh-context review of the complete implementation returned **With fixes**.
+The review-hardened native head is
+`69a7e7acbb2fc4301360469ebb8bd467a72d1dac`, exported as patches 0066-0073.
+The outer commit containing this section carries the regenerated series.
+
+- Planar row-tile ceiling division now uses unsigned arithmetic. Allocation-free
+  tests cover a partial tile and `INT_MAX`; the test calls the same production
+  geometry helper as the launcher.
+- Every performance patch has `Upstream:`, `Retire-when:` and
+  `Carried-commits:` trailers. Production patches record the exact ported
+  reference, `PrismML-Eng/llama.cpp`
+  `41c86f7d6d0ab27c5d0529958d7ee7aa3091309f` (`prism-b12220-41c86f7`).
+- Exact activation fixtures remain, with added non-dyadic randomized coverage
+  and two pinned half-way cases. Mutation checks proved that exact-division
+  reversions fail the narrow and wide golden tests. The graph oracle now reads
+  and quantizes the actual device-transformed `gxf` rows.
+- CUDA and ROCm object prerequisites include the modified Bonsai and planar
+  headers, preventing stale incremental binaries.
+
+Canonical `ds4-export --force` and clean CPU/CUDA `sm_86` reconstruction builds
+passed. The final optimized and `DS4_CUDA_MMQ=0` native suites both passed.
+Fresh MTP-off and three-draft live runs each passed all five prompts with zero
+token mismatches and no truncation. The benchmark was not repeated because the
+only production change after the measured head is extreme-shape launch
+geometry; quantization and dot-product arithmetic are unchanged.
+
+A second fresh-context reviewer verified all four findings against outer commit
+`2530cd35370d36a5429da318ae02d682996fb743` and native head `69a7e7ac`. Its
+verdict was **Ready to merge: Yes**, with no new Critical, Important, or Minor
+issues. The reviewer inspected the runtime logs and independently checked the
+source, metadata, arithmetic, and matching reconstruction tree IDs.
+
+### Decode-parity Task 1: per-prompt MTP counter correction
+
+Status: **DONE.** The Bonsai live harness now snapshots the built-in MTP metric
+APIs around each prompt's decode and reports checked per-prompt deltas. The
+earlier `320` offered / `114` verify calls / `434` verify rows figures in this
+report were sums of session-cumulative endpoint snapshots: the endpoint after
+the fifth prompt was `104` / `37` / `141`, so later prompts appeared to add
+every earlier prompt's work again. Recomputing differences from the same saved
+log lines reproduces the per-prompt values below exactly.
+
+Native head `814ea513e05ae54074203a680a3b49ce760abff8`, exported as patch 0074
+`fix(ds4): report per-prompt Bonsai MTP metrics`. The patch carries
+`Upstream: not offered, fork only`,
+`Retire-when: the live Bonsai parity harness reports per-prompt MTP counters natively`,
+and `Carried-commits: none (authored here)`. The downstream evidence commit
+containing this section carries the regenerated series.
+
+Host contract and RED/GREEN:
+
+```bash
+tools/ds4-cuda.sh make -C .ds4/tree CUDA_ARCH=sm_86 test-bonsai25-host
+```
+
+The pre-implementation stub `bonsai25_mtp_counters_delta` returned false after
+a successful compile and link, so the host suite failed with
+`bonsai25 host test: an ordinary MTP counter delta is accepted`. After the
+checked subtraction, the same command exited 0 with
+`all Bonsai 2.5 host tests passed`; the real-GGUF metadata checks remained
+skipped because their environment variables were unset. The host test pins the
+ordinary `{7,5,19,2}` to `{11,9,31,3}` delta `{4,4,12,1}`, equal endpoints,
+null arguments, and refusal without output mutation when each of the four
+counters moves backward.
+
+Live evidence used the pinned PTQ1_0 artifact
+`e0fc5f3d47b9c926d52677d303b19df356a2376614b3e1cb9973865fc04ca431` on
+`NVIDIA GeForce RTX 3090`, `sm_86`, context 4096, and the recorded five
+24-token prompts:
+
+```bash
+tools/ds4-cuda.sh env \
+  BONSAI25_BACKEND=cuda \
+  BONSAI25_DEVICE_NAME='NVIDIA GeForce RTX 3090' \
+  BONSAI25_MTP_MODE=off \
+  BONSAI25_MODEL=/tmp/PTQ-copy.gguf \
+  BONSAI25_REFERENCE="$PWD/tests/e2e/bonsai25/reference.json" \
+  .ds4/tree/tests/test_bonsai25_live
+```
+
+The MTP-off run exited 0: `5/5` prompts passed, `0` token mismatches, no
+truncation, and all counter fields were zero. The equivalent run with
+`BONSAI25_MTP_MODE=on BONSAI25_MTP_DRAFT_TOKENS=3 BONSAI25_MTP_P_MIN=0` exited
+0: `5/5` prompts passed, `0` token mismatches, no truncation, worst absolute
+delta `0.079053`, worst relative delta `0.057912`, `max_rows=4`, and
+`serial_calls=0`. Its per-prompt counters are:
+
+| Prompt | drafts_offered | verify_calls | verify_rows | max_rows | serial_calls |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| ordinary | 23 | 8 | 31 | 4 | 0 |
+| xhigh | 20 | 7 | 27 | 4 | 0 |
+| medium | 23 | 9 | 32 | 4 | 0 |
+| native-tool | 18 | 6 | 24 | 4 | 0 |
+| multi-turn | 20 | 7 | 27 | 4 | 0 |
+| **Sum** | **104** | **37** | **141** | **4** | **0** |
+
+The deltas sum exactly to the corpus totals and are nonzero for every prompt.
+The per-prompt offered/call/row sequences (`23,20,23,18,20`,
+`8,7,9,6,7`, `31,27,32,24,27`) do not repeat or grow with prompt index, so no
+cumulative endpoint was carried into a later prompt. Raw logs are under
+`.superpowers/sdd/2026-12-06-bonsai-25-decode-parity/`.
+
+### Decode-parity Task 2: paired F32 GDN alpha/beta projection
+
+Status: **DONE_WITH_CONCERNS.** The F32 GDN front now resolves both projection
+matrices once and accumulates alpha and beta in one launch, on both the ordinary
+and the verify path. Parity and memory checks pass and decode improves over the
+Issue 56 medians, but both decode targets are still unmet, so later decode
+stages remain. This is a performance stage; it does not complete the blocked
+reference matrix or any Metal gate above.
+
+Native head `6cd074c5693f6327f7db37d94558d1b2d60b6551` adds the paired kernel,
+exported as patch 0075 `perf(ds4): pair F32 GDN alpha beta projections`; native
+head `ab7907d05186dfeab684dd9ce369989a75aae311` adds the shape guard below,
+exported as patch 0076 `fix(ds4): refuse wrap-capable paired GDN row lengths`.
+Both patches carry `Upstream: not offered, fork only` or `Native-change:`, a
+`Retire-when:` line, and `Carried-commits: none (authored here)`. The series is
+76 patches. The downstream commits that carry this section ship the regenerated
+series.
+
+#### Implemented surface
+
+`ds4_qwen4_gdn_f32.cuh` launches one 256-thread block per GDN value head and
+accumulates alpha and beta for every row of that head in one kernel, so the
+activation row is read once and the two-launch dense pair disappears on the
+decode path. The vector path reads `float4` only when `K` and every participating
+address are 16-byte aligned; otherwise a scalar path covers odd row lengths and
+4-byte-offset views. Each row has independent accumulators, so a row produces the
+same bytes whether it is launched alone or with seven verify rows.
+
+`ds4_gpu_qwen4_gdn_alpha_beta_f32_tensor` validates both output tensors, the
+activation tensor, both weight ranges, and the alignment of every offset and
+pointer before resolving each weight once and launching exactly one kernel; it
+returns 0 instead of retrying the old pair after a failed launch.
+`ds4_qwen4_cuda.cuh` (ordinary front) and `ds4_qwen35_cuda.cuh` (verify front)
+select it for `type == 0 && T <= 8` and keep the two-dense-product branch for
+every other type or row count. No packing, Q8, tolerance, fallback, or accepted
+row-cap behavior changed.
+
+`ds4_qwen4_gdn_f32.h` carries the shape contract the entry consumes. The kernel
+walks a row with a 32-bit index that advances one 1024-float vector step per
+iteration, so a row length within one step of `UINT32_MAX` wrapped the index to a
+low offset and repeated the accumulation. The tensor and weight byte ranges accept
+such a shape (`T = Hv = 1` has a representable range), so the entry now refuses
+that band: the last accepted row length is `4 294 966 272` and the three test
+cases above it are refused. Every model row length is many orders of magnitude
+smaller, the launch block size comes from the same constants, and the kernel body
+is unchanged, so no accepted shape changes.
+
+#### Correctness, memory, and portable gates
+
+```bash
+tools/ds4-cuda.sh make -C .ds4/tree CUDA_ARCH=sm_86 test-bonsai25-cuda
+compute-sanitizer --tool memcheck --leak-check=no .ds4/tree/tests/test_bonsai25_cuda
+```
+
+The suite exits 0 (`all Bonsai 2.5 CUDA tests passed`) and memcheck reports
+`ERROR SUMMARY: 0 errors` with exit 0. It compares direct paired projections for
+`T=1,2,4,8`, `K=5120`, `Hv=48` against independent double-precision dots, adds an
+odd `K=127`, `Hv=5`, `T=3` case with 4-byte-offset map, input, and output views,
+checks an exactly-zero activation row, proves the two outputs are disjoint, and
+checks guard bytes on both. The front case compares four verify rows byte-for-byte
+with four one-row launches. Refusals cover null tensors, zero `T`/`K`/`Hv`,
+`T=9`, short input and output storage, both truncated weight ranges, both
+overflowing weight ranges, and the wrap-capable row lengths above. Mutating the
+alpha reference to project through beta failed as intended
+(`alpha[0] got 5715.01758 want 5660.12954`), and the pre-fix shape contract failed
+the new wrap assertions (`GDN shape refused: row length one short of a wrapping
+step`) before the bound was added.
+
+The complete static gate is **not** green in this environment: the shared Python
+3.14 hook environment raises `ImportError: cannot import name 'get_execUtor' from
+'_opcode'`, so the Python `prek` hooks cannot run. Ruff check, Ruff format, ty,
+ShellCheck, and actionlint pass, and the failure is unrelated to this C/CUDA/patch
+change. `bash tests/ds4_tools_test.sh` passes (`50 passed, 0 failed`).
+
+#### Exact live parity
+
+Both modes ran the recorded five 24-token prompts against the pinned PTQ1_0
+artifact on `NVIDIA GeForce RTX 3090`, `sm_86`, context 4096:
+
+```bash
+tools/ds4-cuda.sh env \
+  BONSAI25_BACKEND=cuda \
+  BONSAI25_DEVICE_NAME='NVIDIA GeForce RTX 3090' \
+  BONSAI25_MTP_MODE=on BONSAI25_MTP_DRAFT_TOKENS=3 BONSAI25_MTP_P_MIN=0 \
+  BONSAI25_MODEL=/tmp/PTQ-copy.gguf \
+  BONSAI25_REFERENCE="$PWD/tests/e2e/bonsai25/reference.json" \
+  .ds4/tree/tests/test_bonsai25_live
+```
+
+MTP off and on both exited 0: `5/5` prompts passed, `0` token mismatches, no
+truncation, `generated_token_ids` equal to the 24-token references, and worst
+deltas `0.079053` absolute and `0.057912` relative, unchanged from Task 1. The
+MTP-on per-prompt counters are the corrected Task 1 deltas, so Task 2 changed
+neither the counter semantics nor the JSON schema:
+
+| Prompt | drafts_offered | verify_calls | verify_rows | max_rows | serial_calls |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| ordinary | 23 | 8 | 31 | 4 | 0 |
+| xhigh | 20 | 7 | 27 | 4 | 0 |
+| medium | 23 | 9 | 32 | 4 | 0 |
+| native-tool | 18 | 6 | 24 | 4 | 0 |
+| multi-turn | 20 | 7 | 27 | 4 | 0 |
+| **Corpus total** | **104** | **37** | **141** | **4** | **0** |
+
+MTP off reports zero for every counter. Every one of the twelve clean benchmark
+repetitions reported the same `104/37/141/4/0` totals, so per-prompt counter
+integrity holds under repeated runs. These live runs were taken on native
+`6cd074c5`, before the shape guard; the guard only rejects row lengths at the top
+of the 32-bit range, which no model shape can reach, and the CUDA suite above
+re-proves the numerics on the final head.
+
+#### Decode and prefill benchmark
+
+One warmup plus five fresh measured executions per mode on the committed clean
+native head, using the exact loop in the Issue 56 section above with
+`bench-final-*` replaced by `task-2-bench-clean-*`. Rates are total prompt tokens
+over total prefill time and total generated tokens over total decode time per
+execution; there were no prompt-cache hits and no failed prompts.
+
+| MTP | Decode tok/s, median (range) | Prefill tok/s, median | Issue 56 median | Delta | Prism target | Gap to target |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| off | **65.164** (65.027-65.409) | 846.41 | 61.08 | +4.08 (+6.7%) | 100.39 | 35.23 tok/s (35.1%) |
+| on, three drafts | **114.745** (113.529-115.185) | 621.72 | 98.70 | +16.04 (+16.3%) | 176.71 | 61.97 tok/s (35.1%) |
+
+Raw decode rates, measured runs 1-5 excluding the warmup: off `65.027, 65.409,
+65.163, 65.073, 65.283`; on `114.743, 115.071, 113.529, 114.590, 115.185`. The
+spread is under 0.6% of the median in both modes. **Both targets remain unmet**;
+this is the first of the planned decode stages, so the shortfall is a stage
+result, not an accepted end state.
+
+#### Paired versus old projection profile
+
+CUPTI trace of the `ordinary` prompt, MTP off, on the pre-task head
+`814ea513` and on `6cd074c5`. Decode rows are the `gdn_prep` launches with
+`grid_y == 1`; the two `matvec<0>` launches before each decode `conv` are the old
+pair, and the single launch before it is the new paired kernel.
+
+| Stage | Runs | Mean | Median | Total |
+| --- | ---: | ---: | ---: | ---: |
+| alpha (old `matvec<0>`) | 365 | 14.334 us | 14.368 us | 5.232 ms |
+| beta (old `matvec<0>`) | 365 | 14.162 us | 14.272 us | 5.169 ms |
+| **old pair** | 365 | **28.496 us** | **28.672 us** | **10.401 ms** |
+| **new paired kernel** | 372 | **4.388 us** | **4.384 us** | **1.632 ms** |
+| conv (old) | 365 | 3.268 us | 3.264 us | 1.193 ms |
+| conv (new) | 372 | 3.293 us | 3.296 us | 1.225 ms |
+
+The paired kernel is about `6.5x` faster per decode row than the two launches it
+replaces and saves about `24.1 us` per row; `conv` is unchanged within noise. The
+two traces cover slightly different generation lengths (365 versus 372 decode
+rows), so the per-kernel means are the comparable figures, not the totals. The
+full CSVs are local profiling artifacts under the scratch directory and are not
+committed.
+
+#### Open validation caveats
+
+- **Static gate.** The `_opcode.get_execUtor` ImportError blocks the Python
+  `prek` hooks for every commit in this series; lint, format, type, ShellCheck,
+  and actionlint checks are green individually. This needs an environment fix and
+  is not caused by this stage.
+- **Adjacent suite.** `test-qwen4-cuda` still aborts at the pre-existing Q4_K
+  multi-gemv mismatch (`type 12 rows 64 T=2`, `max|d| 4.322e-03`, relative
+  `4.476e-03` at 44). The literal `test-qwen4-kernels` target named by the plan
+  was waived by the controller because its GDN function is inside `__APPLE__` and
+  the target is Darwin-only; production dispatch coverage lives in
+  `test-bonsai25-cuda` instead. Neither was changed to make this stage pass.
+- **Test cleanup.** The two new front tests keep their model maps allocated until
+  process exit because a `cudaHostRegister`ed map has no public unbind; freeing
+  one made a later unrelated `cudaMemcpy` fail under compute-sanitizer. This is a
+  test-lifecycle limitation, not a production leak.
+- **Front scope.** `gdn_prep` transforms alpha and beta in place, so the front test
+  compares one-row against multi-row transformed values; the raw projections are
+  covered by the direct pair test.
+- **Artifact availability.** The pinned artifact
+  `e0fc5f3d47b9c926d52677d303b19df356a2376614b3e1cb9973865fc04ca431` was in place
+  for the live and benchmark runs above. During this evidence round
+  `/tmp/PTQ-copy.gguf` hashed to `44126b007eba0ffb4925181612435626e7728aa194b8281ba6384236c6bdaa84`,
+  which is no recorded packing target, so the harness refused to run and no
+  further live claim is made from this worktree until the pinned file is restored.
+
+### Decode-parity Task 3: PTQ1_0 planar finite output guards
+
+Status: **DONE_WITH_CONCERNS.** The planar PTQ1_0 decode product now zeroes a
+non-finite result in its own epilogue, so the separate sanitize launch is gone
+from that branch and a captured planar decode graph holds two kernel nodes
+instead of three.  Parity and memory checks pass and decode improves over the
+Task 2 medians, but both decode targets are still unmet, so later decode stages
+remain.  This is a performance stage; it does not complete the blocked reference
+matrix or any Metal gate above.
+
+Native head `aa71ef949bafd59871f09cea70c3cbd43978adc7` adds the guard, exported
+as patch 0077 `perf(ds4): fuse PTQ planar finite output guards`.  The patch
+carries `Upstream: not offered, fork only`, a `Native-change:` line, a
+`Retire-when:` line, and `Carried-commits: none (authored here)`.  The series is
+77 patches; patches 0001-0076 differ only in their `[PATCH n/77]` numbering.
+The downstream commit that carries this section ships the regenerated series.
+
+#### Implemented surface
+
+`ds4_ptq1_pt_kernel` stores `isfinite(sum) ? sum : 0.0f` for each finished
+element, after the established four-accumulator epilogue sum, so the stored value
+is zero exactly when the removed sanitize pass would have zeroed it.
+`ds4_mmq_dense_vec_impl` skips `ds4_mmq_sanitize_f32` only when the planar
+PTQ1_0 branch was selected; every other type and the non-planar PTQ fallback keep
+it.  Quantization, dot accumulation, the non-FFMA block association, pool
+ownership, strides, dispatch, fallback, and the output layout are unchanged, and
+the activation clear stays a separate memset node.
+
+#### Correctness, memory, and portable gates
+
+```bash
+tools/ds4-cuda.sh make -C .ds4/tree CUDA_ARCH=sm_86 test-cuda-q8-0-gemv test-bonsai25-cuda
+tools/ds4-cuda.sh compute-sanitizer --tool memcheck --leak-check=no .ds4/tree/tests/test_cuda_q8_0_gemv
+tools/ds4-cuda.sh compute-sanitizer --tool memcheck --leak-check=no .ds4/tree/tests/test_bonsai25_cuda
+```
+
+Both targets exit 0 and both memcheck runs report `ERROR SUMMARY: 0 errors` with
+exit 0.  The MMQ test warms and captures `ds4_mmq_ptq1_0_dense_vec` for
+`M=16384`, `K=1024`, `N=1..8`, counts kernel nodes apart from memset nodes, and
+requires exactly **2 kernels and 1 memset**; its replay is finite and negative
+for every element.  The same test pins the non-planar fallback (`M=2`,
+`K=131072`, `N=8`) at **3 kernels**, so the sanitize launch is retained where the
+planar tile does not apply.  The graph count failed at `3 kernels and 1 memsets,
+want 2 and 1` before the fix and passes after it.
+
+Through `ds4_gpu_bonsai25_ptq1_0_mm_tensor`, six columns of one `17 x 1024`
+projection carry `+FLT_MAX`, `-FLT_MAX`, `+infinity`, `-infinity`, mixed NaN
+payloads (quiet, signaling, both signs), and one benign Q8-exact column.  Every
+poisoned column is exactly zero, the benign column matches its independent
+double-precision Q8 reference, and the `0x5a` guard bytes around the output are
+unchanged.  These finite-output assertions already passed through the old
+sanitize launch; they are retained as regression coverage, not as the RED proof.
+Dropping the epilogue guard fails them with `PTQ1_0 poisoned column 0 row 0
+produced nan`, and restoring the sanitize launch fails the graph count again, so
+both new contracts are non-vacuous.  The finite case runs last in the suite
+because the PTQ graph case's sign-flip non-vacuity check depends on the shared
+fixture RNG sequence.
+
+The complete static gate is green in this environment (23 hooks, including the
+`TypeGuard` ban that previously failed with `_opcode.get_execUtor`);
+`bash tests/ds4_tools_test.sh` passes (`50 passed, 0 failed`) and
+`devenv shell -- ds4-check --model qwen35` exits 0.
+
+#### Exact live parity
+
+Both modes ran the recorded five 24-token prompts against the pinned PTQ1_0
+artifact at
+`/mnt/external/bonsai25-reference/models/Ternary-Bonsai-2.5-27B-PTQ1_0-mtp.gguf`
+(size 6 232 818 944, SHA-256
+`e0fc5f3d47b9c926d52677d303b19df356a2376614b3e1cb9973865fc04ca431`, rechecked for
+this stage) on `NVIDIA GeForce RTX 3090`, `sm_86`, context 4096.
+
+All twelve clean runs (one warmup plus five measured per mode) passed 5/5
+prompts with 0 token mismatches, no truncation, and `generated_token_ids` equal
+to the 24-token references.  The worst deltas are `0.079053` absolute and
+`0.057912` relative, unchanged from Tasks 1 and 2, so the guard moved no value.
+MTP-on per-prompt counters are the corrected Task 1 deltas and repeat exactly in
+every pass:
+
+| Prompt | drafts_offered | verify_calls | verify_rows | max_rows | serial_calls |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| ordinary | 23 | 8 | 31 | 4 | 0 |
+| xhigh | 20 | 7 | 27 | 4 | 0 |
+| medium | 23 | 9 | 32 | 4 | 0 |
+| native-tool | 18 | 6 | 24 | 4 | 0 |
+| multi-turn | 20 | 7 | 27 | 4 | 0 |
+| **Corpus total** | **104** | **37** | **141** | **4** | **0** |
+
+MTP off reports zero for every counter.
+
+#### Decode and prefill benchmark
+
+One warmup plus five fresh measured executions per mode on the committed clean
+native head, using the exact loop in the Issue 56 section with `bench-final-*`
+replaced by `task-3-bench-*`.  Rates are total prompt tokens over total prefill
+time and total generated tokens over total decode time per execution; there were
+no prompt-cache hits and no failed prompts.
+
+| MTP | Decode tok/s, median (range) | Prefill tok/s, median | Task 2 median | Delta | Prism target | Gap to target |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| off | **67.488** (63.482-67.977) | 848.08 | 65.164 | +2.32 (+3.6%) | 100.39 | 32.90 tok/s (32.8%) |
+| on, three drafts | **117.050** (114.231-117.451) | 622.74 | 114.745 | +2.31 (+2.0%) | 176.71 | 59.66 tok/s (33.8%) |
+
+Raw decode rates, measured runs 1-5 excluding the warmup: off `67.488, 63.945,
+67.977, 63.482, 67.766`; on `117.050, 117.005, 114.231, 117.233, 117.451`.  The
+MTP-off spread is bimodal (`63.5` and `67.5-68.0` clusters, 6.6% of the median),
+wider than Task 2's 0.6%; the MTP-on spread is 2.8%.  **Both targets remain
+unmet**; this is a stage result, not an accepted end state.
+
+#### Removed sanitize launches
+
+CUPTI trace of the `ordinary` prompt, MTP off, on the pre-task head `ab7907d0`
+and on the final head `aa71ef94`.  A launch counts as the PTQ planar sanitize
+when a `ds4_mmq_sanitize_f32_kernel` launch immediately follows a
+`ds4_ptq1_pt_kernel` launch on the same stream.
+
+| Stage | Runs (base) | Mean | Median | Total | Runs (final) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| PTQ planar sanitize (removed) | 3652 (3648 after a product) | 1.445 us | 1.472 us | 5.277 ms | **0** |
+| PTQ planar product | 3649 | 19.914 us | 18.752 us | 72.668 ms | 4456 |
+| planar Q8 quantization | 3649 | 1.402 us | 1.376 us | 5.116 ms | 4457 |
+
+The final trace contains no sanitize launch at all, while the base trace pairs
+one with 3648 of its 3649 products; the four remaining base sanitize launches
+belong to other MMQ sites.  Product and quantization means are unchanged within
+noise (`19.914` vs `19.636` us and `1.402` vs `1.474` us).  The two traces cover
+different decode windows (437 versus 534 `gdn_prep` decode rows), so compare
+per-kernel means, not totals.  Each decode row issues about 8.35 planar products,
+so the removed launch saves roughly `12.1 us` per decode row.  The CSVs are
+local profiling artifacts and are not committed.
+
+#### Open validation caveats
+
+- **Tracer shutdown.** Both traced runs wrote their complete CSV (20 164 kernels)
+  and then aborted during CUPTI shutdown with exit 134.  The abort is identical
+  on the pre-task and final heads and follows the completed dump, so it is a
+  tracer-teardown artifact, not model parity: every clean benchmark and parity
+  run above exited 0.  The profiling shell commands are recorded with that exit
+  code, not as success.
+- **Benchmark spread.** The MTP-off decode rate is bimodal across the five
+  measured runs (63.5 versus 67.5-68.0 tok/s).  The median is reported, and the
+  range is wider than Task 2's; no run was discarded.
+- **Stage scope.** The guard removes one ~1.45 us launch per planar product.  It
+  does not change the product itself, so the remaining gap to `100.39`/`176.71`
+  tok/s is not addressed by this stage.
+
+### Decode-parity Task 4: fused FWHT and planar Q8 production
+
+Status: **DONE_WITH_CONCERNS.** The forward folded ternary projection now runs
+the normalized 1024-value block transform and the planar Q8_1 production in one
+shared-memory launch, so a captured decode graph holds two kernel nodes for the
+stage instead of three.  Exact parity, memory checks, and the graph count pass,
+and decode improves over the Task 3 medians in both modes.  Both decode targets
+are still unmet and the measured three-draft host/idle time remains above the
+12 ms threshold, so Task 5 (decode graphs) is justified; it was not started.
+This is a performance stage and does not complete the blocked reference matrix
+or any Metal gate above.
+
+Native head `ca3b407d13807f96ae596edb02ca1c4ae286db62` fuses the stage, exported
+as patch 0078 `perf(ds4): fuse Bonsai FWHT and planar Q8 production`.  The patch
+carries `Upstream: not offered, fork only`, a `Native-change:` line, a
+`Retire-when:` line, and `Carried-commits: none (authored here)`.  The series is
+78 patches; patches 0001-0077 differ only in their `[PATCH n/78]` numbering.
+The downstream commit that carries this section ships the regenerated series.
+
+#### Implemented surface
+
+`cuda/mmq/bonsai25_fwht.cuh` owns the transform block (1024 values), the
+value-head source permutation, the explicit sign order, the forward/inverse
+butterfly stages, and the `1/sqrt(1024)` forward normalization.  The standalone
+`bonsai25_cuda::transform_block` kernel and the new fused
+`ds4_mmq_ptq1_0_fwht_q8` kernel both call those helpers, so their arithmetic
+cannot drift.  One CUDA block owns one transform block: it loads the values
+through the permutation and the sign table, runs the butterfly in shared
+memory, and encodes the established PTQ1_0 planar layout directly out of that
+memory - eight 16-byte code planes and four half2 (scale, exact integer sum)
+pairs per 128 values, 144 bytes per block.  The scale is `amax / 127` over each
+32-value group, a zero group stores zero code, zero fp16 scale, and zero exact
+sum, and the code is the nearest signed byte.  The transformed row never reaches
+global memory.
+
+`cuda/mmq/ds4_bonsai25_fwht.cu` validates the shape before any launch: 1..8
+rows, a whole number of 1024-value transform blocks, one device grid tile, and a
+complete permutation (all three zero disables it).  `ds4_mmq_ptq1_planar_product`
+is now shared by the unfused PTQ1_0 entry and the fused entry, so the activation
+clear stays one memset node and the zero-code, zero-scale, and fp16-scale
+arithmetic is the same call in both paths.  `ds4_mmq_ptq1_0_dense_vec_fwht`
+clears the output, launches the fused producer, launches that product, and does
+not retry the unfused path after a fused launch failure.
+
+`ds4.c`'s `qwen4_graph_gemv` selects the fused tensor entry only for a forward
+PTQ1_0 transform whose shape both the fused grid and the planar product accept
+and only while `DS4_CUDA_MMQ` is enabled.  The support query answers before the
+weight resolver registers model pages.  The inverse direction, block 128 or 256
+rows, 1536/1152-value widths, more than eight rows, and MMQ off keep the
+standalone transform plus the old product.  The production entry validates every
+buffer, offset, overflow, and permutation before launching; the fused-only test
+oracle `ds4_gpu_bonsai25_test_fwht_q8_tensor` exposes the planar buffer without
+the product so the stored zero-group halves can be asserted directly.
+
+`tests/qwen35_cuda_test.c` gains `q35_stage`, an anonymous-mapping staging
+buffer for device-to-host reads.  A test arena registered read-only with the
+driver could be returned to the heap and reused by `calloc`, which made a
+device-to-host copy into it fail with "invalid argument"; read destinations now
+come from the dedicated mapping.  No production code is involved.
+
+#### Correctness, memory, and portable gates
+
+```bash
+tools/ds4-cuda.sh make -C .ds4/tree CUDA_ARCH=sm_86 \
+  test-bonsai25-cuda test-cuda-q8-0-gemv test-bonsai25-host
+tools/ds4-cuda.sh compute-sanitizer --tool memcheck --leak-check=no \
+  .ds4/tree/tests/test_bonsai25_cuda
+tools/ds4-cuda.sh compute-sanitizer --tool memcheck --leak-check=no \
+  .ds4/tree/tests/test_cuda_q8_0_gemv
+tools/ds4-cuda.sh compute-sanitizer --tool memcheck --leak-check=no \
+  .ds4/tree/tests/test_qwen35_cuda_quant
+```
+
+All targets exit 0.  The three memcheck runs each report
+`ERROR SUMMARY: 0 errors` and exit 0.  The Bonsai suite passes end to end, the
+Qwen3.5 quant suite passes, and the host suite passes.
+
+The suite drives the fused forward stage through the public tensor entries
+against an independent double-precision reference for 1, 2, 4, and 8 rows of
+1024 and 5120 values, each with 3- and 5-row ternary weights, three valid
+value-head permutations (`32/16/2`, the model's `128/16/3` at width 6144, and
+`80/16/4` at width 5120), a nonzero sign-table offset, an all-negative sign
+table, a zero row, and poison rows carrying `+FLT_MAX`, `-FLT_MAX`, both
+infinities, quiet/signaling NaNs, and mixed bit patterns.  Every case compares
+the fused rows against the standalone transform plus product on the same inputs
+and against the double reference; the reference performs its own double
+transform, its own planar encode with integer codes and stored fp16 scales, and
+the recorded ternary product, and never calls a production transform,
+quantizer, or product.  The encode case compares the whole planar buffer
+byte-for-byte with an encoder written in the test, pins every zero block's half2
+scale and exact integer sum to zero, and shows that one flipped sign entry
+changes the buffer and the rows.  The permutation cases read the permuted source
+themselves and require the fused rows to differ from the unpermuted rows.
+
+Support and refusal cases pin 1/2/8 rows of 1024, 1/8 rows of 5120, and 1 row of
+6144 as supported; zero rows, nine rows, widths 128, 256, 1152, and 1536, and
+blocks 0, 512, and 2048 are refused.  Seventeen entry calls - null destination,
+input, sign table, or model map; zero or nine tokens; unsupported width, block,
+or output rows; an offset or row length past the map; short destination, input,
+or sign table; an overflowing row set; and partial or incomplete permutations -
+all fail before a launch, with the guard bytes around the destination unchanged.
+
+The MMQ suite warms and captures the fused entry for `M=16384`, `K=1024`,
+`N=1..8` and counts **2 kernels (fused FWHT/Q8, PTQ product) and 1 memset**;
+each replay is finite and byte-repeatable after a new activation, and the fused
+rows differ from the untransformed product.  The unfused planar capture remains
+2 kernels and 1 memset, and the non-planar fallback (`M=2`, `K=131072`, `N=8`)
+remains 3 kernels.  Existing forward and inverse graph-transform cases continue
+to pass on the standalone path.
+
+Two mutations make the contract non-vacuous.  Flipping one expected activation
+sign fails the fused forward with `differs by 5123.2 (scale 101165)`; changing
+the reference's rounding rule fails a permutation case with `differs from the
+reference by 1.11018 (scale 62.017)`.  Restoring each mutation returns the suite
+to green (the final restored log is the one recorded here).
+
+The complete static gate is green in this environment (23 hooks).  The qwen35
+series export was regenerated from the clean native head with
+`devenv shell -- ds4-export --force`.
+
+#### Exact live parity
+
+Both modes ran the recorded five 24-token prompts against the locally pinned
+PTQ1_0 artifact
+`/tmp/bonsai25-decode-parity-PTQ1_0.gguf` (size 6 232 818 944, SHA-256
+`e0fc5f3d47b9c926d52677d303b19df356a2376614b3e1cb9973865fc04ca431`, rechecked
+for this stage) on `NVIDIA GeForce RTX 3090`, `sm_86`, context 4096, MTP off and
+on with three drafts.  An earlier `task-4-bench-*` batch was discarded as an
+invalid external-artifact attempt and is not parsed as a measurement; the runs
+below are the twelve `task-4-clean-bench-*` executions, one warmup plus five
+measured per mode.
+
+All twelve runs exited 0 and passed 5/5 prompts with 0 token mismatches, no
+truncation, and `generated_token_ids` equal to the 24-token references.  The
+worst deltas are `0.079053` absolute and `0.057912` relative, unchanged from
+Tasks 1-3, so the fused stage moved no value.  MTP-on per-prompt counters are
+the corrected Task 1 deltas and repeat exactly in every pass:
+
+| Prompt | drafts_offered | verify_calls | verify_rows | max_rows | serial_calls |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| ordinary | 23 | 8 | 31 | 4 | 0 |
+| xhigh | 20 | 7 | 27 | 4 | 0 |
+| medium | 23 | 9 | 32 | 4 | 0 |
+| native-tool | 18 | 6 | 24 | 4 | 0 |
+| multi-turn | 20 | 7 | 27 | 4 | 0 |
+| **Corpus total** | **104** | **37** | **141** | **4** | **0** |
+
+MTP off reports zero for every counter.
+
+#### Decode and prefill benchmark
+
+One warmup plus five fresh measured executions per mode on the clean committed
+head, using the exact loop in the Issue 56 section with `bench-final-*` replaced
+by `task-4-clean-bench-*`.  Rates are total prompt tokens over total prefill
+time and total generated tokens over total decode time per execution; there were
+no prompt-cache hits and no failed prompts.
+
+| MTP | Decode tok/s, median (range) | Prefill tok/s, median | Task 3 median | Delta | Prism target | Gap to target |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| off | **69.967** (69.152-70.751) | 847.13 | 67.488 | +2.48 (+3.7%) | 100.39 | 30.42 tok/s (30.3%) |
+| on, three drafts | **119.178** (118.718-120.603) | 619.87 | 117.050 | +2.13 (+1.8%) | 176.71 | 57.53 tok/s (32.6%) |
+
+Raw decode rates, measured runs 1-5 excluding the warmup: off `69.967, 69.152,
+69.529, 70.751, 70.106`; on `118.718, 119.178, 120.192, 119.142, 120.603`.  The
+MTP-off spread is 2.3% of the median and the MTP-on spread is 1.6%, much tighter
+than Task 3's.  **Both targets remain unmet**; this is a stage result, not an
+accepted end state.
+
+#### Stage profile and Task 5 gate
+
+CUPTI traces of the `ordinary` prompt on `NVIDIA GeForce RTX 3090`: the pre-task
+head `aa71ef94` (MTP off, old transform + planar Q8) and the final head
+`ca3b407d` (MTP off and three-draft MTP on, fused).  The trace marker wraps the
+decode loop only; a 50 ms profiling-only arm delay lets the LD_PRELOAD monitor
+poll before the loop, and the marker is removed after `decode_ms` so the CSV
+stop time is the decode end.  The scratch instrumentation is not committed.
+
+| Stage | Runs, base | Mean, base | Total, base | Runs, final | Mean, final | Total, final |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| transform block | 9246 | 3.666 us | 33.895 ms | 23 (other sites) | 3.978 us | 0.091 ms |
+| planar Q8 production | 9223 | 1.467 us | 13.526 ms | 0 (fused) | - | - |
+| fused FWHT + Q8 | 0 | - | - | 9223 | 4.114 us | 37.945 ms |
+| PTQ planar product | 9223 | 19.893 us | 183.471 ms | 9223 | 19.799 us | 182.605 ms |
+
+Per fused activation the producer falls from `5.133 us` (3.666 + 1.467) to
+`4.114 us`, saving `1.019 us` (19.9%) and one launch/gap; over the 24-token
+`ordinary` decode the producer total falls by `9.476 ms` (47.421 to 37.945 ms).
+The product is unchanged within noise.  Decode wall time in the traced runs
+falls from `365.9 ms` (old) to `351.1 ms` (fused); MTP-on trace decode is
+`212.9 ms`.
+
+Host/idle time is decode wall time minus the sum of all captured kernel
+durations: `63.3 ms` on the old head (MTP off), `56.9 ms` on the final head
+(MTP off), and **`33.5 ms` on the final head with three drafts**.  A gap remains
+in both decode targets, and three-draft `ordinary` idle is above the **12 ms**
+threshold, so **Task 5 is justified**.  It was not started, per the stage
+boundary.
+
+#### Open validation caveats
+
+- **Dispatch coverage.** The fused entry's public shape, layout, old-path,
+  permutation, non-finite, and refusal contracts are tested directly in the
+  green `test-bonsai25-cuda` suite, and the MMQ suite pins the two-kernel graph.
+  The `qwen4_graph_gemv` selection itself is a static `ds4.c` decision with no
+  test hook, so its forward selection is proven by live parity and its fallback
+  by the support-refusal contract plus the still-green standalone forward and
+  inverse graph cases.  The literal Darwin-only `test-qwen4-kernels` target was
+  waived for this stage; the old Qwen4 suite has an unrelated preserved Q4_K
+  failure on Linux and was not migrated.
+- **Tracer scope.** The traces are single runs with CUPTI overhead, so the
+  per-kernel means and host/idle deltas are directional, not absolute timing.
+  The first scratch pass omitted the marker removal; its partial CSVs and
+  post-dump abort were discarded and are not reported.  The final traces used
+  here exit 0.  The CSVs and scratch diff stay in ignored local storage and are
+  not committed.
+- **Benchmark history.** The discarded `task-4-bench-*` attempts are retained
+  only as failed external-artifact records.  No run from that batch is used in
+  any median or range above.
+- **Stage scope.** The fusion removes one launch and one global round-trip per
+  fused activation.  It does not change the product or the rest of the decode
+  graph, so the remaining gap to `100.39`/`176.71` tok/s is not addressed here.
+
+#### Fix round 1: wrapping permutation and fresh-activation replay
+
+Review of Task 4 found two gaps.  **Critical:** all three permutation
+validators multiplied the three `uint32_t` factors into a `uint64`.  Three
+factors reach 2^96, so the product can wrap modulo 2^64 and equal the width
+while the index it implies runs past the row.  For `K = 1024`,
+`hd=4`, `nk=1073872904`, `rep=4294443040` multiplies to 2^64 + 1024, so the
+product check accepted it; at output position 4 the kernel's 32-bit
+`source_index` returned 524320 and read outside a 1024-value activation row.
+**Important:** the fused graph-count replay re-uploaded nothing, so it proved
+same-input repeatability, not that a long-lived capture reads fresh activations
+or reuses its pool buffer.
+
+The shared `ds4_bonsai25_fwht::permutation_covers` validator now divides stage
+by stage (`width % hd`, then `rest % nk`, then `rest / nk == rep`), so every
+intermediate is bounded by the width.  The public fused tensor entry, the
+public standalone transform entry, and the low-level
+`ds4_mmq_ptq1_0_fwht_q8` launcher all call it, and the double reference
+(`tests/bonsai25_test.c`) divides its own `size_t` product the same way.  The
+fused graph test now uploads a different activation after instantiation, takes
+the eager result for that input, requires it to differ from the captured
+result, and then requires the graph replay to equal the fresh eager result
+bit-for-bit for N 1..8.
+
+Safe RED was taken on the production predicate before any malformed launch
+could run: with the product form, `tests/test_cuda_q8_0_gemv.cu:135`
+(`CHECK(!permutation_covers(4, 1073872904, 4294443040, 1024))`) failed with
+exit 1 and never reached a kernel.  After the division form it passes, and the
+suite then requires the exact triple to be refused through the real public
+entries with their guards intact: the fused `..._ptq1_0_fwht_mm_tensor`
+(guarded destination unmodified), `..._transform_rows_tensor`, and the fused
+Q8 producer oracle.
+
+No live parity or benchmark rerun was needed: valid permutation triples and the
+emitted fused arithmetic are unchanged, so the five-prompt parity
+(12/12 runs, 0 mismatches, worst absolute/relative `0.079053`/`0.057912`) and
+the measured medians above still describe this head.  The basis is the
+unchanged valid-triple path, not a new live measurement.
+
+Follow-up native commit `28dbcc2832b02517b193be857e0edbdb52e0c207` carries
+`fix(ds4): reject wrapping Bonsai permutations and replay fresh activations`
+with the same four provenance trailers.  It is exported as patch 0079 and the
+series is 79 patches; patches 0001-0078 differ only in their `[PATCH n/79]`
+numbering.
+
+Exact fix-round commands and results:
+
+```bash
+tools/ds4-cuda.sh make -C .ds4/tree CUDA_ARCH=sm_86 test-cuda-q8-0-gemv test-bonsai25-cuda   # 0, both suites pass
+tools/ds4-cuda.sh compute-sanitizer --tool memcheck --leak-check=no .ds4/tree/tests/test_bonsai25_cuda   # 0, ERROR SUMMARY: 0 errors
+tools/ds4-cuda.sh compute-sanitizer --tool memcheck --leak-check=no .ds4/tree/tests/test_cuda_q8_0_gemv   # 0, ERROR SUMMARY: 0 errors
+tools/ds4-cuda.sh make -C .ds4/tree CUDA_ARCH=sm_86 test-bonsai25-host                     # 0
+uv run --frozen prek run --all-files --show-diff-on-failure                                 # 0, 23 hooks passed
+devenv shell -- ds4-check --model qwen35                                                    # 0
+devenv shell -- ds4-export --force                                                          # 0, 42-patch series
+```
+
+The RED log is `task-4-fix1-red.log`; the GREEN build/run, both memcheck logs,
+the host log, the static-gate log, `ds4-check`, and the export log are kept with
+the stage scratch and referenced from the worker report.
+
+### Decode-parity Task 5: static Qwen3.5 GDN decode graphs
+
+Status: **DONE_WITH_CONCERNS.** The Qwen3.5 GDN layer now captures its
+position-independent front, scan and output norm as a CUDA decode graph when
+its shape, fused-front selection and write-back mode are stable.  MTP-off
+decode improves over Task 4, host/idle falls by 9.6 ms, and the graph count,
+parity, memcheck and interaction suites pass.  **Both final decode targets
+remain unmet**, and the three-draft host/idle time remains far above the 12 ms
+threshold, so this is a stage result for an author decision and Task 6 was not
+started.
+
+The Stage 5 capture head `51a6e318aa24471bf4b3896e547295359e44dd9a` is exported
+as patch 0080 `perf(ds4): capture Bonsai GDN decode islands`.  Review fix 1
+adds native head `ae36743011ece388c66a11659deb047498d0a3fe`, exported as patch
+0081 `fix(ds4): refuse decode graphs under verify modes`.  Both patches carry
+`Upstream: not offered, fork only`, a `Native-change:` line, a `Retire-when:`
+line, and `Carried-commits: none (authored here)`.  The series is 81 patches;
+patches 0001-0080 differ only in their `[PATCH n/81]` numbering, and 0081 adds
+the verify-mode eligibility guard and its production-boundary gate.  The
+downstream commit that carries this section ships the regenerated series.
+
+#### Implemented surface
+
+`ds4.c`'s layer body is now `qwen4_graph_linear_encode`, unchanged arithmetic
+for the paired QKV/gate projection, the fused conv/alpha/beta front, the scan,
+the Qwen3.5 output norm and the output projection.  `qwen4_graph_linear` wraps
+that body in the existing decode-graph state machine only when all of these
+hold: the model is Qwen3.5, `1 <= T <= 8`, `qwen4_graph_fused(g, T)` selected
+the fused front, neither scan snapshot flag is set, the call is not the
+verify/no-write-back path, and the forward's verify kernel mode is OFF.  The
+key uses
+`35u | (T << 8) | (no_write_back << 16)` plus the graph's stable activation,
+qkv, scan-output and block buffers, so a different shape, layer or forward
+cannot replay.  The warm and capture passes run the same encoder, a replay
+skips it, and a refused or failed capture is aborted, retired and this call's
+layer encoded eagerly again because a capture executes no work.  Verify keeps
+its row-saving path and is never captured.  `qwen4_graph_free` calls
+`ds4_gpu_decode_graphs_invalidate()` before releasing the graph's buffers, like
+`metal_graph_free` and `ds41_graph_free`.
+
+`tests/test_bonsai25_cuda.c` gains a six-round GDN graph fixture using the
+public front, scan and output-norm entries.  It changes `mixed`, qkv and gate
+inputs between rounds; compares qkv, alpha, beta, output, recurrent state and
+conv history byte-for-byte against eager executions from the same history and
+state; checks the guard bytes around all four guarded outputs; repeats round 2
+from its exact pre-scan state so round 4 can mutate conv/alpha/beta/norm weights
+and require the replay to change only when it reads the live model map; aborts a
+capture with a short weight range, requires the eager retry, requires the dead
+entry not to replay, and captures again after invalidation.  With
+`DS4_CUDA_DECODE_GRAPHS=0`, the same suite requires `begin` to report
+unsupported and the eager path to produce the same bytes.
+
+#### Correctness, memory, and interaction gates
+
+```bash
+tools/ds4-cuda.sh make -C .ds4/tree CUDA_ARCH=sm_86 \
+  tests/test_bonsai25_cuda tests/test_bonsai25_live                     # 0
+.ds4/tree/tests/test_bonsai25_cuda                                      # 0, six-round fixture passes
+DS4_CUDA_DECODE_GRAPHS=0 .ds4/tree/tests/test_bonsai25_cuda             # 0, opt-out eager passes
+tools/ds4-cuda.sh compute-sanitizer --tool memcheck --leak-check=no \
+  .ds4/tree/tests/test_bonsai25_cuda                                    # 0, ERROR SUMMARY: 0 errors
+tools/ds4-cuda.sh make -C .ds4/tree CUDA_ARCH=sm_86 \
+  test-qwen35-cuda-quant test-qwen35-cuda-recurrent \
+  test-qwen35-cuda-attention test-qwen35-host test-qwen35-oracle        # 0, all suites pass
+uv run --frozen prek run --all-files --show-diff-on-failure             # 0, 23 hooks passed
+devenv shell -- ds4-check --model qwen35                                # 0
+devenv shell -- ds4-export --force                                      # 0, 44-patch series
+```
+
+The six-round fixture reports `capture and replay` in the default run and
+`opt-out eager` with `DS4_CUDA_DECODE_GRAPHS=0`.  It first runs as a generic
+decode-graph contract, so the live capture line below, not the fixture alone,
+is the production RED/GREEN evidence.
+
+Review fix 1 adds the production-boundary target and focused memcheck:
+
+```bash
+DS4_QWEN35_MODEL=/tmp/bonsai25-decode-parity-PTQ1_0.gguf \
+  tools/ds4-cuda.sh make -C .ds4/tree CUDA_ARCH=sm_86 \
+  test-qwen35-verify-graph-live                                      # 0
+tools/ds4-cuda.sh compute-sanitizer --tool memcheck --leak-check=no \
+  .ds4/tree/tests/test_qwen35_verify_graph_live \
+  /tmp/bonsai25-decode-parity-PTQ1_0.gguf                            # 0, ERROR SUMMARY: 0 errors
+```
+
+#### Verify-mode eligibility fix and production RED/GREEN
+
+The original predicate checked the no-write-back variant only indirectly by
+returning before the capture path, but omitted `qwen35_verify_now`.  An ordinary
+write-back forward under `DS4_QWEN35_VERIFY_T1=mma` (or
+`DS4_QWEN35_VERIFY=mma`) could therefore hit a key captured in OFF mode and
+replay projection kernels selected for the other mode.  The fix requires
+`g->qwen35_verify_now == DS4_QWEN35_VERIFY_OFF`; the binding variant
+`35u | (T << 8) | (no_write_back << 16)` is unchanged and no key field was
+added.  The no-write-back row-saving path remains ahead of the check.
+
+The new gate in `tests/test_qwen35_verify_graph_live.c` drives only the public
+engine/session APIs.  It syncs a long prompt, saves one snapshot, warms and
+captures the GDN islands under default OFF, then restores the same snapshot and
+sets the existing per-call `DS4_QWEN35_VERIFY_T1=mma` control for the same key.
+It requires the MMA ordinary write-back eval to capture nothing and replay
+nothing, then clears the control and requires the original OFF graph to replay.
+Logits at the restored snapshot are compared bit-for-bit between the default,
+
+[Showing lines 1-903 of 2623 (50.0KB limit). Use offset=904 to continue.]
+
 ## 19. Stage 0 Metal closure on Apple M6
 
 Status: **Metal reference cells captured; unrelated CUDA/raw-logit gates remain
@@ -1007,9 +1916,9 @@ passed all 56 tests.
 ## 20. Task 3 Q2_0 graph on Metal
 
 *Sections 20–24 preserve the original validation tree's patch numbers and
-30-patch series size. The current 78-patch series exports this Metal work as
-`0066`-`0069`, with follow-ups in `0070`-`0078`. Packing diagnostic strings
-quoted in earlier sections predate `0074`'s rewording.*
+30-patch series size. The current 116-patch series exports this Metal work as
+`0103`-`0106`, with follow-ups in `0107`-`0116`. Packing diagnostic strings
+quoted in earlier sections predate `0111`'s rewording.*
 
 Status: **pass on the focused and reconstructed SDK 15 builds.** Native commit
 `9dffe16edadf8897caeed77ebabc49014e1eebfe` exports patch 0027
@@ -1273,7 +2182,7 @@ above.
 ## 26. Bonsai Metal prefill tiling
 
 *Sections 26–27 preserve the original PR52 patch numbers and export counts.
-The current 78-patch series maps `0031`-`0034` to `0075`-`0078`; the older 31
+The current 116-patch series maps `0031`-`0034` to `0113`-`0116`; the older 31
 and 33 patch counts below refer to the pre-merge tree. The all-float statement
 below is superseded by `0078`'s opt-in fp16 path. That path relaxes the
 synthetic Q2_0 tolerance from `2e-4` to `0.12` only when explicitly enabled,

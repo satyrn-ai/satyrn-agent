@@ -1,7 +1,7 @@
 From Mon Sep 17 00:00:00 2001
 From: Koudai Aono <koxudaxi@gmail.com>
 Date: Sat, 5 Dec 2026 10:28:04 +0900
-Subject: [PATCH 69] Fix the Bonsai Metal native contract
+Subject: [PATCH 106] Fix the Bonsai Metal native contract
 
 Document the implemented CUDA and Metal MTP defaults in the public header and make the shared device-test header backend-neutral. Remove a redundant tiny-graph oracle call. Keep the draft cache at block+1 on the commit path so multi-row catch-up accepts both drafted and no-draft blocks. The final tree combines the two review fixes without the broken intermediate state.
 
@@ -16,10 +16,10 @@ Carried-commits: none (authored here)
  4 files changed, 8 insertions(+), 10 deletions(-)
 
 diff --git a/ds4.c b/ds4.c
-index 7d01a2e7..b809452a 100644
+index 1c91a88f..227eff38 100644
 --- a/ds4.c
 +++ b/ds4.c
-@@ -91592,15 +91592,14 @@ int ds4_session_builtin_mtp_verify_commit(ds4_session *s, int n_rows, char *err,
+@@ -91920,15 +91920,14 @@ int ds4_session_builtin_mtp_verify_commit(ds4_session *s, int n_rows, char *err,
       * previous target hidden row.  If no draft ran, catch it up here from
       * pending_h; rows above it pair with the verify's target hidden rows. */
      bool ok = glm_graph_begin_commands_if_needed();
@@ -39,7 +39,7 @@ index 7d01a2e7..b809452a 100644
      if (ok && n_rows > 1) {
          ds4_gpu_tensor *seed_view = ds4_gpu_tensor_view(b->seed, 0,
 diff --git a/ds4.h b/ds4.h
-index 5c9492fc..7ddd7466 100644
+index 4ca4aed3..28f8923a 100644
 --- a/ds4.h
 +++ b/ds4.h
 @@ -722,8 +722,8 @@ int ds4_session_dflash_draft_at(ds4_session *s, int pos, int anchor, int n_max,

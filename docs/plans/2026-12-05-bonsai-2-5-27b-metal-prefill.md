@@ -10,7 +10,7 @@
 
 **Spec:** `docs/specs/2026-12-05-bonsai-2-5-27b-metal-prefill-design.md`
 
-*Historical pre-stack numbering: patch `0031` in this plan is `0075` in the
+*Historical pre-stack numbering: patch `0031` in this plan is `0113` in the
 current series.*
 
 ## Global Constraints

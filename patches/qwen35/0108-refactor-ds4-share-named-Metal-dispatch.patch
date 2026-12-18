@@ -1,7 +1,7 @@
 From Mon Sep 17 00:00:00 2001
 From: Koudai Aono <koxudaxi@gmail.com>
 Date: Thu, 17 Dec 2026 19:31:26 +0900
-Subject: [PATCH 71] refactor(ds4): share named Metal dispatch
+Subject: [PATCH 108] refactor(ds4): share named Metal dispatch
 
 Use one command-buffer dispatcher for DFlash and Bonsai, including optional threadgroup memory, so backend wrappers share lifecycle handling without changing dispatch behavior.
 
