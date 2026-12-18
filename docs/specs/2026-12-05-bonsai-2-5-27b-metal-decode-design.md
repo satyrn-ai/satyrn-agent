@@ -21,7 +21,7 @@ recorded numerical contract.
 
 ## 2. Root cause
 
-`kernel_bonsai25_q2_0` (`metal/bonsai25.metal:177`) decodes each 2-bit weight to
+`kernel_bonsai25_q2_0` (`metal/bonsai25.metal:144-176`) decodes each 2-bit weight to
 a float and multiplies it into eight independent scalar accumulators, one per
 token. Per 32-value half-block it does 32 decodes and up to 256 multiplies per
 row, and it re-reads `x` for every row and every token.

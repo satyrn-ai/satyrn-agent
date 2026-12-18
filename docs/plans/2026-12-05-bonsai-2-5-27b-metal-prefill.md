@@ -10,9 +10,11 @@
 
 **Spec:** `docs/specs/2026-12-05-bonsai-2-5-27b-metal-prefill-design.md`
 
-*Historical pre-stack numbering: patch `0031` in this plan is `0114` in the
-current series. Patch `0116` makes the coefficient kernel the decode default;
-the earlier scalar kernel remains available through `DS4_BONSAI25_COEFF_OFF`.*
+*Historical pre-stack numbering: `0031`-`0033` are `0114`-`0116` in the
+current series; the removed `0034` fp16 experiment was replaced by shared
+validation in `0117`. Patch `0116` makes the coefficient kernel the decode
+default; the earlier scalar kernel remains available through
+`DS4_BONSAI25_COEFF_OFF`.*
 
 ## Global Constraints
 
@@ -144,7 +146,7 @@ Expected: `patches/qwen35/0031-...patch` exists and `ds4-sync` reconstructs a tr
 ### Task 3: Measure before and after on both hosts
 
 **Files:**
-- Modify: `docs/reports/bonsai-2-5-27b-validation.md` (append section 26; section 25 already exists at line 1236)
+- Modify: `docs/reports/bonsai-2-5-27b-validation.md` (append section 26; section 25 already exists at line 3877)
 
 **Interfaces:**
 - Consumes: the reconstructed library at `~/.ds4py/lib/libds4.dylib`.

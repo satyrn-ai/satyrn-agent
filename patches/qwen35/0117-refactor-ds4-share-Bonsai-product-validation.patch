@@ -11,8 +11,9 @@ Carried-commits: none (authored here)
 ---
  ds4.c                       |   9 +--
  ds4_metal.m                 |  63 ++++++++++---------
- tests/test_bonsai25_metal.c | 119 ++++++++++++++++--------------------
- 3 files changed, 93 insertions(+), 98 deletions(-)
+ metal/bonsai25.metal        |  40 +++++++-----
+ tests/test_bonsai25_metal.c | 121 ++++++++++++++++--------------------
+ 4 files changed, 118 insertions(+), 115 deletions(-)
 
 diff --git a/ds4.c b/ds4.c
 index 102f4d2d..58dfefeb 100644
@@ -149,21 +150,125 @@ index 37b20d8b..8a88408b 100644
          int owned = 0;
          id<MTLCommandBuffer> cb = ds4_gpu_command_buffer(&owned);
          if (!cb) return 0;
+diff --git a/metal/bonsai25.metal b/metal/bonsai25.metal
+index b6abda4a..1314824e 100644
+--- a/metal/bonsai25.metal
++++ b/metal/bonsai25.metal
+@@ -102,8 +102,7 @@ struct bonsai25_pq2_0_block128 {
+     uchar qs[32];
+ };
+ 
+-template <typename type4x4>
+-static inline void bonsai25_q2_dequantize16(device const uchar * block, short il, thread type4x4 & reg) {
++static inline void bonsai25_q2_dequantize16(device const uchar * block, short il, thread float4x4 & reg) {
+     float4x4 values;
+     const float d = bonsai25_q2_scale(block);
+     const short base = 16 * il;
+@@ -112,7 +111,7 @@ static inline void bonsai25_q2_dequantize16(device const uchar * block, short il
+         const uchar q = (block[2 + (j >> 2)] >> (2 * (j & 3))) & 3;
+         values[i / 4][i % 4] = ((float)q - 1.0f) * d;
+     }
+-    reg = (type4x4)values;
++    reg = values;
+ }
+ 
+ void bonsai25_dequantize_q2_0(device const bonsai25_q2_0_block64 * block, short il, thread float4x4 & reg) {
+@@ -141,6 +140,21 @@ kernel mul_mm_t kernel_mul_mm<
+ 
+ // Four output rows per threadgroup, up to eight token columns per dispatch.
+ // Each simdgroup owns one output row and each lane walks 32-value segments.
++static inline uint bonsai25_product_row(constant bonsai25_q2_0_args & args, uint group,
++                                        uint simdgroup, thread uint & token0) {
++    const uint token_groups = (args.tokens + 7u) / 8u;
++    token0 = (group % token_groups) * 8u;
++    return (group / token_groups) * 4u + simdgroup;
++}
++
++static inline void bonsai25_store_sum(device float * out, constant bonsai25_q2_0_args & args,
++                                      uint row, uint token0, uint lane, thread const float acc[8]) {
++    for (uint t = 0; t < 8u && token0 + t < args.tokens; t++) {
++        const float sum = simd_sum(acc[t]);
++        if (lane == 0) out[(ulong)(token0 + t) * args.rows + row] = sum;
++    }
++}
++
+ kernel void kernel_bonsai25_q2_0(
+         constant bonsai25_q2_0_args & args [[buffer(0)]],
+         device float * out [[buffer(1)]],
+@@ -149,10 +163,9 @@ kernel void kernel_bonsai25_q2_0(
+         uint group [[threadgroup_position_in_grid]],
+         uint lane [[thread_index_in_simdgroup]],
+         uint simdgroup [[simdgroup_index_in_threadgroup]]) {
+-    const uint token_groups = (args.tokens + 7u) / 8u;
+-    const uint row = (group / token_groups) * 4u + simdgroup;
++    uint token0;
++    const uint row = bonsai25_product_row(args, group, simdgroup, token0);
+     if (row >= args.rows) return;
+-    const uint token0 = (group % token_groups) * 8u;
+     device const uchar * weight_row = weights + (ulong)row * args.row_bytes;
+     const uint halves = args.cols / 32u;
+     float acc[8] = { 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f };
+@@ -170,10 +183,7 @@ kernel void kernel_bonsai25_q2_0(
+             }
+         }
+     }
+-    for (uint t = 0; t < 8u && token0 + t < args.tokens; t++) {
+-        const float sum = simd_sum(acc[t]);
+-        if (lane == 0) out[(ulong)(token0 + t) * args.rows + row] = sum;
+-    }
++    bonsai25_store_sum(out, args, row, token0, lane, acc);
+ }
+ 
+ /* Coefficient-based decode and short-verify product. Each 16-activation group
+@@ -205,10 +215,9 @@ kernel void kernel_bonsai25_q2_0_coeff(
+         uint group [[threadgroup_position_in_grid]],
+         uint lane [[thread_index_in_simdgroup]],
+         uint simdgroup [[simdgroup_index_in_threadgroup]]) {
+-    const uint token_groups = (args.tokens + 7u) / 8u;
+-    const uint row = (group / token_groups) * 4u + simdgroup;
++    uint token0;
++    const uint row = bonsai25_product_row(args, group, simdgroup, token0);
+     if (row >= args.rows) return;
+-    const uint token0 = (group % token_groups) * 8u;
+     device const uchar * weight_row = weights + (ulong)row * args.row_bytes;
+     const uint groups16 = args.cols / 16u;
+     float sumf[8] = { 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f };
+@@ -238,10 +247,7 @@ kernel void kernel_bonsai25_q2_0_coeff(
+             sumf[t] += bonsai25_q2_coeff_dot(block, sumy[t], yl[t], il);
+         }
+     }
+-    for (uint t = 0; t < 8u && token0 + t < args.tokens; t++) {
+-        const float sum = simd_sum(sumf[t]);
+-        if (lane == 0) out[(ulong)(token0 + t) * args.rows + row] = sum;
+-    }
++    bonsai25_store_sum(out, args, row, token0, lane, sumf);
+ }
+ 
+ struct bonsai25_mtp_stage_args {
 diff --git a/tests/test_bonsai25_metal.c b/tests/test_bonsai25_metal.c
-index 2dcd00b0..8d0b7e54 100644
+index 2dcd00b0..3c822a26 100644
 --- a/tests/test_bonsai25_metal.c
 +++ b/tests/test_bonsai25_metal.c
-@@ -292,6 +292,9 @@ static void check_q2_products(void) {
+@@ -287,11 +287,18 @@ static void check_q2_graph(uint32_t tokens, int fault) {
+     free(weights);
+ }
+ 
++static void check_pq2_product(uint32_t tokens, uint32_t cols, int recorded);
++
+ static void check_q2_products(void) {
+     const uint32_t counts[] = {1, 2, 4, 8, 9};
      for (size_t i = 0; i < sizeof(counts) / sizeof(counts[0]); i++) check_q2_graph(counts[i], 0);
      check_q2_graph(2, 1);
      check_q2_graph(2, 2);
 +    setenv("DS4_BONSAI25_COEFF_OFF", "1", 1);
 +    check_q2_graph(2, 0);
++    check_pq2_product(2, 128, 1);
++    check_pq2_product(2, 5120, 0);
 +    unsetenv("DS4_BONSAI25_COEFF_OFF");
  }
  
  static void pack_pq2(uint8_t *packed, uint32_t rows, uint32_t cols, int recorded) {
-@@ -317,8 +320,11 @@ static void pack_pq2(uint8_t *packed, uint32_t rows, uint32_t cols, int recorded
+@@ -317,8 +324,11 @@ static void pack_pq2(uint8_t *packed, uint32_t rows, uint32_t cols, int recorded
      if (recorded) memcpy(packed, recorded_row, sizeof(recorded_row));
  }
  
@@ -177,7 +282,7 @@ index 2dcd00b0..8d0b7e54 100644
      const uint64_t row_bytes = (uint64_t)(cols / 128u) * 34u;
      const uint64_t packed_bytes = row_bytes * rows;
      require(q2_weight_map != NULL && q2_weight_map_bytes >= packed_bytes, "PQ2_0 mapped weight capacity");
-@@ -333,9 +339,8 @@ static void check_pq2_product(uint32_t tokens, uint32_t cols, int recorded) {
+@@ -333,9 +343,8 @@ static void check_pq2_product(uint32_t tokens, uint32_t cols, int recorded) {
      }
      ds4_gpu_tensor *gx = upload(xf, (uint64_t)tokens * cols);
      ds4_gpu_tensor *go = ds4_gpu_tensor_alloc((uint64_t)tokens * rows * sizeof(float));
@@ -189,7 +294,7 @@ index 2dcd00b0..8d0b7e54 100644
      require(ds4_gpu_tensor_read(go, 0, got, (uint64_t)tokens * rows * sizeof(float)) != 0,
              "PQ2_0 product readback");
      for (uint32_t t = 0; t < tokens; t++) {
-@@ -343,7 +348,7 @@ static void check_pq2_product(uint32_t tokens, uint32_t cols, int recorded) {
+@@ -343,7 +352,7 @@ static void check_pq2_product(uint32_t tokens, uint32_t cols, int recorded) {
                                             want + (uint64_t)t * rows, rows, cols),
                  "independent PQ2_0 reference");
      }
@@ -198,16 +303,7 @@ index 2dcd00b0..8d0b7e54 100644
      ds4_gpu_tensor_free(go);
      ds4_gpu_tensor_free(gx);
      free(got);
-@@ -380,6 +385,8 @@ static void check_pq2_refusals(void) {
-     ds4_gpu_tensor_free(gx);
- }
- 
-+static void check_pq2_product(uint32_t tokens, uint32_t cols, int recorded);
-+
- static void check_pq2_products(void) {
-     const uint32_t counts[] = {1, 2, 4, 8, 31, 32, 33};
-     const uint32_t widths[] = {128, 5120, 17408};
-@@ -438,8 +445,7 @@ static void check_mtp_stage(void) {
+@@ -438,8 +447,7 @@ static void check_mtp_stage(void) {
  /* Tiled prefill products, checked against the same independent decoders as
   * the scalar kernel. No Metal Bonsai entry accepts PTQ1_0 (type 143), and the
   * CUDA-only PTQ1_0 cases are unchanged. */
@@ -217,7 +313,7 @@ index 2dcd00b0..8d0b7e54 100644
      const uint64_t packed_bytes = (uint64_t)rows * (cols / 64u) * 18u;
      require(q2_weight_map != NULL && q2_weight_map_bytes >= packed_bytes, "Q2_0 tiled map capacity");
      double *weights = allocate((uint64_t)rows * cols * sizeof(double));
-@@ -479,42 +485,15 @@ static void check_q2_tiled(uint32_t tokens, uint32_t cols) {
+@@ -479,42 +487,15 @@ static void check_q2_tiled(uint32_t tokens, uint32_t cols) {
      free(weights);
  }
  
@@ -267,7 +363,7 @@ index 2dcd00b0..8d0b7e54 100644
      const uint32_t tokens = 9, cols = 128, rows = 4;
      float x[tokens * cols];
      for (uint32_t i = 0; i < tokens * cols; i++) x[i] = random_float();
-@@ -522,52 +501,60 @@ static void check_tiled_refusals(void) {
+@@ -522,52 +503,60 @@ static void check_tiled_refusals(void) {
      ds4_gpu_tensor *go = ds4_gpu_tensor_alloc(tokens * rows * sizeof(float));
      ds4_gpu_tensor *small = ds4_gpu_tensor_alloc(sizeof(float));
      require(go && small, "tiled refusal allocations");

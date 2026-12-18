@@ -7,9 +7,10 @@
 | Scope | Metal Q2_0/PQ2_0 prefill only; CUDA and all recorded numerical values unchanged |
 | Stacked on | `feat/bonsai-2-5-27b-metal` at `8c512e3` (PR #51) |
 
-*Historical pre-stack numbering: the patch delivered after `0030` below is
-`0114` in the current series. Patch `0116` makes the coefficient kernel the
-decode default; the earlier scalar kernel remains available through
+*Historical pre-stack numbering: `0031`-`0033` are `0114`-`0116` in the
+current series; the removed `0034` fp16 experiment was replaced by shared
+validation in `0117`. Patch `0116` makes the coefficient kernel the decode
+default; the earlier scalar kernel remains available through
 `DS4_BONSAI25_COEFF_OFF`.*
 
 ## 1. Intent
@@ -28,20 +29,20 @@ gates assert.
 
 The host already batches the prompt: `ds4_session_sync_internal` calls
 `qwen4_graph_forward_tokens(..., chunk, ...)` once per prefill chunk of up to
-2048 tokens (`ds4.c:80134`, `ds4.c:80140`). Nothing loops one token at a time.
+2048 tokens (`ds4.c:63687-63692`, `ds4.c:80893`). Nothing loops one token at a time.
 
 The bottleneck is the kernel those batches reach. `qwen4_gemv_rows` routes
 Q2_0 and PQ2_0 straight to `ds4_gpu_bonsai25_q2_0_mm_tensor` /
 `ds4_gpu_bonsai25_pq2_0_mm_tensor` in its terminal type switch
-(`ds4.c:61050-61060`), bypassing every batched path. The dense-mm branch above
+(`ds4.c:61491-61512`), bypassing every batched path. The dense-mm branch above
 it admits only F32 and F16 (`ds4.c:61018-61023`); the Q8 batch branch admits
 only Q8_0 (`ds4.c:61029-61031`). `ds4_gpu_qwen4_dense_mm_tensor` itself rejects
-weight types outside `{f32, f16, q8_0}` (`ds4_metal.m:50934-50936`), and
+weight types outside `{f32, f16, q8_0}` (`ds4_metal.m:48906`), and
 `qwen4_expert_row_bytes` has no row-bytes entry for either Bonsai type
 (`ds4_metal.m:48879-48890`).
 
 The one Bonsai product kernel, `kernel_bonsai25_q2_0`
-(`metal/bonsai25.metal:89-121`), gives each threadgroup 4 output rows and 8
+(`metal/bonsai25.metal:144-176`), gives each threadgroup 4 output rows and 8
 token columns, walks K with 32 lanes, and accumulates eight independent scalar
 FP32 dots (`acc[8]`). It is a batched GEMV: no simdgroup matrix operation and
 no 32-token weight reuse. Decode uses the same kernel with a one-token group,
