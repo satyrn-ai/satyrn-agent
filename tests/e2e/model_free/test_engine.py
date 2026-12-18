@@ -9,8 +9,8 @@ import satyrn_agent
 from satyrn_agent._native import CtypesDFlashNative
 from satyrn_agent.config import DFlashMode, MTPMode, ReasoningEffort, SamplingOverrides, SatyrnConfig
 from satyrn_agent.dflash import DFlashMetrics, DFlashStep, Recorder
-from satyrn_agent.errors import ConfigurationError, DFlashError, DFlashUnavailable
-from satyrn_agent.mtp import MTPMetrics, MTPStep
+from satyrn_agent.errors import ConfigurationError, DFlashError, DFlashUnavailable, MTPError
+from satyrn_agent.mtp import MTPMetrics, MTPStep, resolve_think_mode
 from tests.e2e.model_free._harness import native_for_dflash
 from tests.e2e.model_free._native import ScenarioFakeNative
 
@@ -168,6 +168,7 @@ def test_bonsai_mtp_auto_installs_an_mtp_step_and_configures_native() -> None:
 
     assert isinstance(wrapper.decode_step, MTPStep)
     assert {"op": "configure_mtp", "mode": 2, "draft_tokens": 1, "p_min": 0.6} in native.call_log
+    assert native.verify_modes == []
     assert {"op": "model_family", "family": "bonsai25"} in native.call_log
     assert {"op": "has_builtin_mtp", "value": 1} in native.call_log
 
@@ -296,6 +297,16 @@ def test_device_compute_capability_is_none_before_the_session_exists() -> None:
     wrapper = satyrn_agent.open("scenario.gguf", config=SatyrnConfig(), native=native)
 
     assert wrapper.device_compute_capability is None
+    assert wrapper.mtp_native_metrics is None
+
+
+def test_metric_boundaries_fail_closed_when_their_invariants_are_broken() -> None:
+    native = bonsai_native()
+    wrapper = satyrn_agent.open("scenario.gguf", config=SatyrnConfig(), native=native)
+    wrapper.session()
+    wrapper._session = None
+    with pytest.raises(EngineError, match="initialized session"):
+        _ = wrapper.mtp_native_metrics
 
 
 def test_bonsai_explicit_mtp_on_with_partial_bindings_is_rejected() -> None:
@@ -333,6 +344,26 @@ def test_bonsai_reasoning_effort_maps_to_think_mode(effort: ReasoningEffort, exp
     session = wrapper.session()
 
     assert session.engine.think == expected
+
+
+@pytest.mark.parametrize(
+    ("effort", "think"),
+    [(ReasoningEffort.XHIGH, ThinkMode.MAX), (ReasoningEffort.MEDIUM, ThinkMode.MEDIUM)],
+)
+def test_matching_reasoning_effort_and_think_mode_are_not_a_conflict(
+    effort: ReasoningEffort,
+    think: ThinkMode,
+) -> None:
+    native = bonsai_native()
+    wrapper = satyrn_agent.open(
+        "scenario.gguf",
+        config=SatyrnConfig(reasoning_effort=effort),
+        native=native,
+        think=think,
+    )
+
+    assert resolve_think_mode(wrapper._config, think=think, supports_effort=True) == think
+    wrapper.session()
 
 
 def test_explicit_reasoning_effort_requires_the_capability_binding() -> None:
@@ -376,7 +407,7 @@ def test_explicit_reasoning_effort_rejects_conflicting_think_mode() -> None:
     with pytest.raises(ConfigurationError, match="conflicts"):
         satyrn_agent.open(
             "scenario.gguf",
-            config=SatyrnConfig(reasoning_effort=ReasoningEffort.XHIGH),
+            config=SatyrnConfig(reasoning_effort=ReasoningEffort.MEDIUM),
             native=native,
             think=ThinkMode.MAX,
         ).session()
@@ -465,6 +496,14 @@ def test_builtin_mtp_requires_two_verify_rows() -> None:
     native.config["mtp_verify_rows"] = 1
 
     with pytest.raises(ConfigurationError, match="at least two verify rows"):
+        satyrn_agent.open("scenario.gguf", config=SatyrnConfig(), native=native).session()
+
+
+def test_native_mtp_configuration_failure_uses_mtp_error() -> None:
+    native = bonsai_native()
+    native.responses["configure_mtp"] = [{"op": "configure_mtp", "error": "configure failed"}]
+
+    with pytest.raises(MTPError, match="configure failed"):
         satyrn_agent.open("scenario.gguf", config=SatyrnConfig(), native=native).session()
 
 

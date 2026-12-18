@@ -1,0 +1,164 @@
+From Mon Sep 17 00:00:00 2001
+From: Koudai Aono <koxudaxi@gmail.com>
+Date: Thu, 17 Dec 2026 19:31:26 +0900
+Subject: [PATCH 108] refactor(ds4): share named Metal dispatch
+
+Use one command-buffer dispatcher for DFlash and Bonsai, including optional threadgroup memory, so backend wrappers share lifecycle handling without changing dispatch behavior.
+
+Upstream: not offered, fork only
+Retire-when: upstream shares the named Metal dispatch lifecycle
+Carried-commits: none (authored here)
+---
+ ds4_metal.m | 67 ++++++++++++++++++-----------------------------------
+ 1 file changed, 23 insertions(+), 44 deletions(-)
+
+diff --git a/ds4_metal.m b/ds4_metal.m
+index 715fcd17..017e5e90 100644
+--- a/ds4_metal.m
++++ b/ds4_metal.m
+@@ -51328,11 +51328,12 @@ int ds4_gpu_qwen4_hc_mix_rows_tensor(ds4_gpu_tensor *mixed, const ds4_gpu_tensor
+                           MTLSizeMake((n_embd + 255) / 256, n_tokens, 1), MTLSizeMake(256, 1, 1), 0);
+ }
+ 
+-/* DFlash2 drafter kernels (metal/dflash.metal): one dispatch per wrapper,
+- * weights bound from the model map by offset like the Qwen3.8 wrappers. */
++/* Named kernels share one command-buffer lifecycle. Weights are bound from
++ * the model map by offset; optional threadgroup memory stays at index zero. */
+ 
+-static int dflash_dispatch(const char *name, const void *args, size_t args_len,
+-                           const qwen4_bind *binds, int n_binds, MTLSize grid, MTLSize tg) {
++static int ds4_gpu_named_dispatch(const char *name, const void *args, size_t args_len,
++                                  const qwen4_bind *binds, int n_binds, MTLSize grid, MTLSize tg,
++                                  uint32_t threadgroup_bytes) {
+     if (!g_initialized && !ds4_gpu_init()) return 0;
+     @autoreleasepool {
+         id<MTLComputePipelineState> pipeline = ds4_gpu_get_pipeline(name);
+@@ -51346,6 +51347,7 @@ static int dflash_dispatch(const char *name, const void *args, size_t args_len,
+         for (int i = 0; i < n_binds; i++) {
+             [enc setBuffer:binds[i].buf offset:binds[i].off atIndex:(NSUInteger)(i + 1)];
+         }
++        if (threadgroup_bytes) [enc setThreadgroupMemoryLength:threadgroup_bytes atIndex:0];
+         [enc dispatchThreadgroups:grid threadsPerThreadgroup:tg];
+         ds4_gpu_end_compute_encoder(cb, enc);
+         return ds4_gpu_finish_command_buffer(cb, owned, name);
+@@ -51367,8 +51369,8 @@ int ds4_gpu_dflash_capture_tensor(
+                            "dflash features")) {
+         return 0;
+     }
+-    return dflash_dispatch("kernel_dflash_capture_rows", &args, sizeof(args), b, 2,
+-                           MTLSizeMake((n + 255u) / 256u, 1, 1), MTLSizeMake(256, 1, 1));
++    return ds4_gpu_named_dispatch("kernel_dflash_capture_rows", &args, sizeof(args), b, 2,
++                                  MTLSizeMake((n + 255u) / 256u, 1, 1), MTLSizeMake(256, 1, 1), 0u);
+ }
+ 
+ int ds4_gpu_dflash_ring_write_tensor(
+@@ -51388,8 +51390,8 @@ int ds4_gpu_dflash_ring_write_tensor(
+         return 0;
+     }
+     const uint64_t n = (uint64_t)n_rows * width;
+-    return dflash_dispatch("kernel_dflash_ring_write", &args, sizeof(args), b, 5,
+-                           MTLSizeMake((n + 255u) / 256u, 1, 1), MTLSizeMake(256, 1, 1));
++    return ds4_gpu_named_dispatch("kernel_dflash_ring_write", &args, sizeof(args), b, 5,
++                                  MTLSizeMake((n + 255u) / 256u, 1, 1), MTLSizeMake(256, 1, 1), 0u);
+ }
+ 
+ int ds4_gpu_dflash_head_norm_rope_tensor(
+@@ -51416,8 +51418,8 @@ int ds4_gpu_dflash_head_norm_rope_tensor(
+         !qwen4_bind_tensor(&b[2], out, bytes, "dflash head output")) {
+         return 0;
+     }
+-    return dflash_dispatch("kernel_dflash_head_norm_rope", &args, sizeof(args), b, 3,
+-                           MTLSizeMake(n_head, n_rows, 1), MTLSizeMake(32, 1, 1));
++    return ds4_gpu_named_dispatch("kernel_dflash_head_norm_rope", &args, sizeof(args), b, 3,
++                                  MTLSizeMake(n_head, n_rows, 1), MTLSizeMake(32, 1, 1), 0u);
+ }
+ 
+ int ds4_gpu_dflash_conv_tensor(
+@@ -51440,8 +51442,8 @@ int ds4_gpu_dflash_conv_tensor(
+         !qwen4_bind_tensor(&b[3], out, rows_bytes, "dflash conv output")) {
+         return 0;
+     }
+-    return dflash_dispatch("kernel_dflash_conv", &args, sizeof(args), b, 4,
+-                           MTLSizeMake((n_embd + 255u) / 256u, n_rows, 1), MTLSizeMake(256, 1, 1));
++    return ds4_gpu_named_dispatch("kernel_dflash_conv", &args, sizeof(args), b, 4,
++                                  MTLSizeMake((n_embd + 255u) / 256u, n_rows, 1), MTLSizeMake(256, 1, 1), 0u);
+ }
+ 
+ int ds4_gpu_dflash_attn_tensor(
+@@ -51471,8 +51473,8 @@ int ds4_gpu_dflash_attn_tensor(
+     }
+     char kernel[32] = "kernel_dflash_attn";
+     if (!getenv("DS4_METAL_DFLASH_ATTN_RUNTIME_DIM")) snprintf(kernel, sizeof(kernel), "kernel_dflash_attn_np%u", head_dim / 32u);
+-    return dflash_dispatch(kernel, &args, sizeof(args), b, 7,
+-                           MTLSizeMake(n_head, n_rows, 1), MTLSizeMake(32, 4, 1));
++    return ds4_gpu_named_dispatch(kernel, &args, sizeof(args), b, 7,
++                                  MTLSizeMake(n_head, n_rows, 1), MTLSizeMake(32, 4, 1), 0u);
+ }
+ 
+ int ds4_gpu_dflash_selector_tensor(
+@@ -51499,35 +51501,12 @@ int ds4_gpu_dflash_selector_tensor(
+                            "dflash selector scores")) {
+         return 0;
+     }
+-    return dflash_dispatch("kernel_dflash_selector", &args, sizeof(args), b, 6,
+-                           MTLSizeMake(top_k, n_rows - 1u, 1), MTLSizeMake(32u * top_k, 1, 1));
++    return ds4_gpu_named_dispatch("kernel_dflash_selector", &args, sizeof(args), b, 6,
++                                  MTLSizeMake(top_k, n_rows - 1u, 1), MTLSizeMake(32u * top_k, 1, 1), 0u);
+ }
+ 
+-/* Bonsai 2.5 kernels (metal/bonsai25.metal).  Every public wrapper validates
+- * shape, buffer and model-range arithmetic before creating a command buffer or
+- * resolving a model range.  The dispatcher itself only joins the active batch. */
+-static int ds4_gpu_bonsai25_dispatch(const char *name, const void *args, size_t args_len,
+-                                     const qwen4_bind *binds, int n_binds, MTLSize grid, MTLSize tg,
+-                                     uint32_t threadgroup_bytes) {
+-    if (!g_initialized && !ds4_gpu_init()) return 0;
+-    @autoreleasepool {
+-        id<MTLComputePipelineState> pipeline = ds4_gpu_get_pipeline(name);
+-        if (!pipeline) return 0;
+-        int owned = 0;
+-        id<MTLCommandBuffer> cb = ds4_gpu_command_buffer(&owned);
+-        if (!cb) return 0;
+-        id<MTLComputeCommandEncoder> enc = ds4_gpu_compute_encoder(cb);
+-        [enc setComputePipelineState:pipeline];
+-        [enc setBytes:args length:args_len atIndex:0];
+-        for (int i = 0; i < n_binds; i++) {
+-            [enc setBuffer:binds[i].buf offset:binds[i].off atIndex:(NSUInteger)(i + 1)];
+-        }
+-        if (threadgroup_bytes) [enc setThreadgroupMemoryLength:threadgroup_bytes atIndex:0];
+-        [enc dispatchThreadgroups:grid threadsPerThreadgroup:tg];
+-        ds4_gpu_end_compute_encoder(cb, enc);
+-        return ds4_gpu_finish_command_buffer(cb, owned, name);
+-    }
+-}
++/* Bonsai 2.5 kernels (metal/bonsai25.metal). Every public wrapper validates
++ * shape, buffer and model-range arithmetic before joining the active batch. */
+ 
+ int ds4_gpu_bonsai25_transform_rows_tensor(ds4_gpu_tensor *out, const ds4_gpu_tensor *x,
+         const ds4_gpu_tensor *signs, uint32_t sign_offset, uint32_t rows, uint32_t width,
+@@ -51568,7 +51547,7 @@ int ds4_gpu_bonsai25_transform_rows_tensor(ds4_gpu_tensor *out, const ds4_gpu_te
+     const uint32_t blocks_per_row = width / block;
+     if (rows > UINT32_MAX / blocks_per_row) return 0;
+     const uint32_t threads = block < 1024u ? block : 1024u;
+-    return ds4_gpu_bonsai25_dispatch("kernel_bonsai25_transform", &args, sizeof(args), b, 3,
++    return ds4_gpu_named_dispatch("kernel_bonsai25_transform", &args, sizeof(args), b, 3,
+                                      MTLSizeMake(rows * blocks_per_row, 1, 1), MTLSizeMake(threads, 1, 1),
+                                      block * (uint32_t)sizeof(float));
+ }
+@@ -51602,7 +51581,7 @@ static int ds4_gpu_bonsai25_q2x_0_mm_tensor(ds4_gpu_tensor *out, const ds4_gpu_t
+     }
+     const uint64_t groups = (uint64_t)((M + 3u) / 4u) * ((T + 7u) / 8u);
+     if (groups > UINT32_MAX) return 0;
+-    return ds4_gpu_bonsai25_dispatch("kernel_bonsai25_q2_0", &args, sizeof(args), b, 3,
++    return ds4_gpu_named_dispatch("kernel_bonsai25_q2_0", &args, sizeof(args), b, 3,
+                                      MTLSizeMake((uint32_t)groups, 1, 1), MTLSizeMake(128, 1, 1), 0u);
+ }
+ 
+@@ -51634,6 +51613,6 @@ int ds4_gpu_bonsai25_mtp_stage_tensor(
+         !qwen4_bind_weight(&b[4], model_map, model_size, hnorm_offset, weight_bytes, "Bonsai MTP hnorm")) {
+         return 0;
+     }
+-    return ds4_gpu_bonsai25_dispatch("kernel_bonsai25_mtp_stage", &args, sizeof(args), b, 5,
++    return ds4_gpu_named_dispatch("kernel_bonsai25_mtp_stage", &args, sizeof(args), b, 5,
+                                      MTLSizeMake(rows, 1, 1), MTLSizeMake(256, 1, 1), 0u);
+ }
