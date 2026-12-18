@@ -1,7 +1,7 @@
 From Mon Sep 17 00:00:00 2001
 From: Koudai Aono <koxudaxi@gmail.com>
 Date: Sat, 5 Dec 2026 06:03:59 +0900
-Subject: [PATCH 66] Add the Bonsai 2.5 Q2_0 Metal graph
+Subject: [PATCH 103] Add the Bonsai 2.5 Q2_0 Metal graph
 
 Implement the normalized Hadamard/sign transform, including the GDN value-head permutation, and group-64 Q2_0 products on Metal. Wire embedding inversion and all graph projections through the existing qwen35 batch command stream. Validate shapes, buffers and mapped ranges before dispatch. The transform and packing semantics follow PrismML-Eng/llama.cpp at 41c86f7d6d0ab27c5d0529958d7ee7aa3091309f; independent double-precision tests cover forward/inverse rows, batch boundaries, refusals and fault injections.
 
@@ -21,10 +21,10 @@ Carried-commits: none (authored here)
  create mode 100644 tests/test_bonsai25_metal.c
 
 diff --git a/Makefile b/Makefile
-index a6e665cc..9d8cd12a 100644
+index 073f0d3a..6c9029ed 100644
 --- a/Makefile
 +++ b/Makefile
-@@ -802,6 +802,16 @@ test-bonsai25-mtp-cuda: tests/test_bonsai25_mtp_cuda
+@@ -811,6 +811,16 @@ test-bonsai25-mtp-cuda: tests/test_bonsai25_mtp_cuda
  	BONSAI25_MTP_MODEL="$(BONSAI25_MTP_MODEL)" ./tests/test_bonsai25_mtp_cuda $(BONSAI25_PLAIN_MODEL)
  endif
  
@@ -42,10 +42,10 @@ index a6e665cc..9d8cd12a 100644
  	$(CC) $(CFLAGS) -D_GNU_SOURCE -I. -c -o $@ $<
  
 diff --git a/ds4.c b/ds4.c
-index 584e02f5..d40a6e9c 100644
+index 1a512757..68549b34 100644
 --- a/ds4.c
 +++ b/ds4.c
-@@ -61048,12 +61048,6 @@ static bool qwen35_graph_alloc(ds4_qwen4_gpu_graph *g, uint32_t ctx_cap, uint32_
+@@ -61111,12 +61111,6 @@ static bool qwen35_graph_alloc(ds4_qwen4_gpu_graph *g, uint32_t ctx_cap, uint32_
      /* Bonsai 2.5: one upload of the pack's sign table and the scratch the
       * widest folded input (ffn_down) needs for a full batch of rows. */
      if (ok && g_bonsai25_sign_width_count) {
@@ -58,7 +58,7 @@ index 584e02f5..d40a6e9c 100644
          uint64_t widest = 0;
          for (uint32_t i = 0; i < g_bonsai25_sign_width_count; i++) {
              widest = widest > g_bonsai25_sign_width[i] ? widest : g_bonsai25_sign_width[i];
-@@ -61063,7 +61057,6 @@ static bool qwen35_graph_alloc(ds4_qwen4_gpu_graph *g, uint32_t ctx_cap, uint32_
+@@ -61126,7 +61120,6 @@ static bool qwen35_graph_alloc(ds4_qwen4_gpu_graph *g, uint32_t ctx_cap, uint32_
          ok = g->bonsai_signs && g->bonsai_xform &&
               ds4_gpu_tensor_write(g->bonsai_signs, 0, g_bonsai25_signs,
                                    g_bonsai25_sign_entries * sizeof(float)) != 0;
@@ -66,7 +66,7 @@ index 584e02f5..d40a6e9c 100644
      }
      g->host_pos3 = xmalloc(T * 4u * sizeof(uint32_t));
      g->host_row = xmalloc(T * E * sizeof(float));
-@@ -61419,6 +61412,11 @@ static bool qwen4_gemv_rows(ds4_gpu_tensor *out, const ds4_model *m, const ds4_t
+@@ -61497,6 +61490,11 @@ static bool qwen4_gemv_rows(ds4_gpu_tensor *out, const ds4_model *m, const ds4_t
          if (rc) return true;
      }
      switch (w->type) {
@@ -78,7 +78,7 @@ index 584e02f5..d40a6e9c 100644
      case DS4_TENSOR_Q8_0: rc = ds4_gpu_qwen4_matmul_q8_0_tensor(out, m->map, m->size, w->abs_offset, in_dim, out_dim, x, n_tok); break;
      case DS4_TENSOR_F16:  rc = ds4_gpu_matmul_f16_tensor(out, m->map, m->size, w->abs_offset, in_dim, out_dim, x, n_tok); break;
      case DS4_TENSOR_F32:  rc = ds4_gpu_matmul_f32_tensor(out, m->map, m->size, w->abs_offset, in_dim, out_dim, x, n_tok); break;
-@@ -61453,15 +61451,6 @@ static bool qwen4_gemv(ds4_gpu_tensor *out, const ds4_model *m, const ds4_tensor
+@@ -61531,15 +61529,6 @@ static bool qwen4_gemv(ds4_gpu_tensor *out, const ds4_model *m, const ds4_tensor
      return qwen4_gemv_rows(out, m, w, x, n_tok, 0u, DS4_QWEN35_VERIFY_OFF);
  }
  
@@ -94,7 +94,7 @@ index 584e02f5..d40a6e9c 100644
  /* The graph's own projections: a folded Bonsai weight (W_f = W D H) reads the
   * transformed activations, everything else reads x.  The GDN output
   * projection also takes the reference's value-head permutation. */
-@@ -61487,7 +61476,6 @@ static bool bonsai25_graph_transform(const ds4_qwen4_gpu_graph *g, const ds4_ten
+@@ -61565,7 +61554,6 @@ static bool bonsai25_graph_transform(const ds4_qwen4_gpu_graph *g, const ds4_ten
      }
      return true;
  }
@@ -102,7 +102,7 @@ index 584e02f5..d40a6e9c 100644
  
  /* A matvec of the graph's forward in progress: under a qwen35 verify, its
   * mode's kernels; otherwise qwen4_gemv. */
-@@ -62196,7 +62184,6 @@ static bool qwen35_graph_stage_inputs(ds4_qwen4_gpu_graph *g, const ds4_model *m
+@@ -62436,7 +62424,6 @@ static bool qwen35_graph_stage_inputs(ds4_qwen4_gpu_graph *g, const ds4_model *m
       * takes the inverse transform D (H x) before it enters the residual
       * stream; the rows are already written, so this runs in place.  Bonsai is
       * a qwen35 pack, so this is the stage-input path it uses. */
@@ -110,7 +110,7 @@ index 584e02f5..d40a6e9c 100644
      if (g->bonsai_signs && w->token_embd->bonsai_transform == 2u) {
          const int64_t sign_off = bonsai25_sign_offset_of(E);
          if (sign_off < 0 ||
-@@ -62206,7 +62193,6 @@ static bool qwen35_graph_stage_inputs(ds4_qwen4_gpu_graph *g, const ds4_model *m
+@@ -62446,7 +62433,6 @@ static bool qwen35_graph_stage_inputs(ds4_qwen4_gpu_graph *g, const ds4_model *m
              return false;
          }
      }
@@ -118,7 +118,7 @@ index 584e02f5..d40a6e9c 100644
      return true;
  }
  
-@@ -62396,14 +62382,12 @@ static bool builtin_mtp_forward_rows(ds4_qwen4_gpu_graph *g, const ds4_model *m,
+@@ -62636,14 +62622,12 @@ static bool builtin_mtp_forward_rows(ds4_qwen4_gpu_graph *g, const ds4_model *m,
          qwen4_ref_row(m, w->token_embd, (uint64_t)tokens[t], mtp->host_e + (uint64_t)t * E);
      }
      ok = ds4_gpu_tensor_write(mtp->e, 0, mtp->host_e, (uint64_t)T * E * sizeof(float)) != 0;
