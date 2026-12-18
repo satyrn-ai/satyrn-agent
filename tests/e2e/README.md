@@ -79,7 +79,8 @@ with a mock, a coverage exclusion, or a post-round skip.
 
 The Metal product is `Ternary-Bonsai-2.5-27B-PQ2_0-mtp.gguf`, pinned by the
 Bonsai corpus SHA-256. `BONSAI25_CONTEXT` is an optional positive integer and
-defaults to 100000; the recorded Mac mini run uses 8192. Set
+defaults to 100000; the recorded Mac Studio Satyrn fixture and Mac mini
+llama.cpp reference runs use 8192. Set
 `BONSAI25_BACKEND=metal`, `BONSAI25_MODEL` and `SATYRN_TEST_LIB` to the patched
 Metal library. Run from the matching native source directory so the Metal
 shader files resolve, and use `uv run --project` for the outer Python project:

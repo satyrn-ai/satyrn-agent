@@ -1,0 +1,67 @@
+From Mon Sep 17 00:00:00 2001
+From: Koudai Aono <koxudaxi@gmail.com>
+Date: Thu, 17 Dec 2026 19:31:26 +0900
+Subject: [PATCH 72] docs(ds4): clarify Metal MTP coverage
+
+Update backend comments and shader/test descriptions for PQ2_0 products and Metal MTP staging.
+
+Upstream: not offered, fork only
+Retire-when: upstream documents equivalent Metal MTP coverage
+Carried-commits: none (authored here)
+---
+ ds4_gpu.h                 | 2 +-
+ metal/bonsai25.metal      | 4 ++--
+ tests/test_bonsai25_mtp.c | 4 +++-
+ 3 files changed, 6 insertions(+), 4 deletions(-)
+
+diff --git a/ds4_gpu.h b/ds4_gpu.h
+index e8238620..77ec18ba 100644
+--- a/ds4_gpu.h
++++ b/ds4_gpu.h
+@@ -3894,7 +3894,7 @@ int ds4_gpu_bonsai25_transform_rows_tensor(
+         uint32_t sign_offset, uint32_t rows, uint32_t width, uint32_t block,
+         uint32_t perm_hd, uint32_t perm_nk, uint32_t perm_rep, int inverse);
+ 
+-/* Bonsai 2.5 built-in MTP staging (CUDA): for each row t, cat[t] =
++/* Bonsai 2.5 built-in MTP staging: for each row t, cat[t] =
+  * [enorm(e[t]); hnorm(h[t])] with per-row RMS norms from the mapped
+  * enorm/hnorm weights.  `e` is [rows][width] and `h` is [rows][width]; the
+  * output is [rows][2*width].  Refusals return 0 before launch. */
+diff --git a/metal/bonsai25.metal b/metal/bonsai25.metal
+index ae8a0d97..0b8a76da 100644
+--- a/metal/bonsai25.metal
++++ b/metal/bonsai25.metal
+@@ -1,4 +1,4 @@
+-// Bonsai 2.5 transforms and group-64 Q2_0 products.
++// Bonsai 2.5 transforms, Q2_0/PQ2_0 products, and MTP staging.
+ // The normalized Hadamard/sign contract follows PrismML-Eng/llama.cpp at
+ // 41c86f7d6d0ab27c5d0529958d7ee7aa3091309f, with independent tests in
+ // tests/test_bonsai25_metal.c.
+@@ -85,7 +85,7 @@ static inline float bonsai25_q2_scale(device const uchar * block) {
+ }
+ 
+ // Four output rows per threadgroup, up to eight token columns per dispatch.
+-// Each simdgroup owns one output row and each lane walks 32-value half-blocks.
++// Each simdgroup owns one output row and each lane walks 32-value segments.
+ kernel void kernel_bonsai25_q2_0(
+         constant bonsai25_q2_0_args & args [[buffer(0)]],
+         device float * out [[buffer(1)]],
+diff --git a/tests/test_bonsai25_mtp.c b/tests/test_bonsai25_mtp.c
+index 05644417..46d08b68 100644
+--- a/tests/test_bonsai25_mtp.c
++++ b/tests/test_bonsai25_mtp.c
+@@ -1,11 +1,13 @@
+ /* Bonsai 2.5 built-in MTP checks.
+  *
+- * Built two ways from this one source:
++ * Built three ways from this one source:
+  *   - host:  -DDS4_MTP_HOST_TEST -DDS4_NO_GPU, includes ../ds4.c so the
+  *            resolver, the NextN inventory and the session refusal order are
+  *            reachable without a device or a model file.
+  *   - cuda:  links the real engine and drives a recorded PTQ1_0 MTP
+  *            checkpoint named by BONSAI25_MTP_MODEL.
++ *   - metal: links the real engine and drives a recorded PQ2_0 MTP
++ *            checkpoint named by BONSAI25_MTP_MODEL.
+  *
+  * The host half pins modes, defaults/sentinels, the inventory and
+  * refusal-before-mutation.  Each device half pins its backend defaults,

@@ -10,6 +10,9 @@
 
 **Spec:** `docs/specs/2026-12-05-bonsai-2-5-27b-metal-prefill-design.md`
 
+*Historical pre-stack numbering: patch `0031` in this plan is `0075` in the
+current series.*
+
 ## Global Constraints
 
 - Work in branch `feat/bonsai-2-5-27b-metal-perf`, based on `8c512e3`. Never modify PR #49's or PR #51's existing commits.

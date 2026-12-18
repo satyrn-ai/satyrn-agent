@@ -7,6 +7,9 @@
 | Scope | Metal Q2_0/PQ2_0 prefill only; CUDA and all recorded numerical values unchanged |
 | Stacked on | `feat/bonsai-2-5-27b-metal` at `8c512e3` (PR #51) |
 
+*Historical pre-stack numbering: the patch delivered after `0030` below is
+`0075` in the current series.*
+
 ## 1. Intent
 
 Bonsai 2.5 27B on the M6 Mac mini is correct but too slow to drive through the

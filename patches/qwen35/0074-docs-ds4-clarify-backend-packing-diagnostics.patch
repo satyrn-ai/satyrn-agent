@@ -1,0 +1,60 @@
+From Mon Sep 17 00:00:00 2001
+From: Koudai Aono <koxudaxi@gmail.com>
+Date: Fri, 18 Dec 2026 00:57:26 +0900
+Subject: [PATCH 74] docs(ds4): clarify backend packing diagnostics
+
+Describe backend-specific PQ2_0 and PTQ1_0 requirements without claiming that an implemented packing has no dispatch, and document every Bonsai packing accepted by the graph gate.
+
+Upstream: not offered, fork only
+Retire-when: upstream provides equivalent backend-aware diagnostics
+Carried-commits: none (authored here)
+---
+ ds4.c | 24 +++++++++++++++---------
+ 1 file changed, 15 insertions(+), 9 deletions(-)
+
+diff --git a/ds4.c b/ds4.c
+index fd32596b..469896c6 100644
+--- a/ds4.c
++++ b/ds4.c
+@@ -6026,15 +6026,22 @@ static bool tensor_type_is_qwen35_dense(uint32_t type) {
+             ds4_model_is_bonsai25());
+ }
+ 
+-/* Name a Bonsai product packing explicitly when it has no dispatch in this
+- * build, so a wrong-artifact run fails with a packing/backend error instead of
+- * a bare ggml type number. */
++/* Name a Bonsai product packing explicitly when its backend or row contract
++ * is wrong, so the error is more useful than a bare ggml type number. */
+ static const char *qwen35_packing_hint(uint32_t type) {
+     if (type == DS4_TENSOR_PQ2_0) {
+-        return " (the Bonsai 2.5 PQ2_0 Metal packing has no dispatch in this build)";
++#if defined(__APPLE__)
++        return " (Bonsai 2.5 PQ2_0 requires a valid Bonsai row shape on Metal)";
++#else
++        return " (Bonsai 2.5 PQ2_0 requires Metal dispatch)";
++#endif
+     }
+     if (type == DS4_TENSOR_PTQ1_0) {
+-        return " (the Bonsai 2.5 PTQ1_0 CUDA packing has no dispatch in this build)";
++#if defined(__APPLE__)
++        return " (Bonsai 2.5 PTQ1_0 requires CUDA dispatch)";
++#else
++        return " (Bonsai 2.5 PTQ1_0 requires a valid Bonsai row shape on CUDA)";
++#endif
+     }
+     return "";
+ }
+@@ -60563,10 +60570,9 @@ static bool qwen4_graph_expert_ok(const ds4_tensor *t) {
+                  (qwen4_graph_expert_ktype_ok(t->type, allow_q6k) && (t->dim[0] % 256u) == 0));
+ }
+ 
+-/* qwen35 dense projections: the qwen4 dense types plus — only for the
+- * Bonsai 2.5 variant, whose folded weights are group-64 Q2_0 — the Q2_0 rows.
+- * A Qwen pack still refuses Q2_0 rather than run it through a kernel that
+- * does not decode it. */
++/* qwen35 dense projections: the qwen4 dense types plus Bonsai-only Q2_0
++ * rows on either backend, PQ2_0 rows on Metal and PTQ1_0 rows on CUDA. A Qwen
++ * pack still refuses every folded Bonsai packing. */
+ static bool qwen35_graph_dense_ok(const ds4_tensor *t) {
+     return qwen4_graph_dense_ok(t) ||
+            (t && t->type == DS4_TENSOR_Q2_0 && ds4_model_is_bonsai25() &&

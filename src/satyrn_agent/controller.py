@@ -326,8 +326,8 @@ class RuntimeController:
         cleanup_error: BaseException | None = None
         try:
             self._install_plain(state)
-            # Keep the recorded policy truthful even when the native restore
-            # itself fails; the native call validates before mutation.
+            # Record the intended rollback before attempting it. A native
+            # restore failure is reported below and can leave native state divergent.
             state.mtp_policy = previous_policy
             self._restore_mtp(previous_policy)
         except BaseException as cleanup:  # noqa: BLE001 - Preserve the native failure and best-effort cleanup failure.
