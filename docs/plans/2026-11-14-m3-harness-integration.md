@@ -249,7 +249,7 @@ Push `feat/m3-harness` to `satyrn-ai/satyrn-agent`. Keep the draft body short: M
 
 - [ ] **Step 4: Run the PR review loop to its bounded outcome**
 
-Use the [upstream `pr-review-loop` skill](https://github.com/rochecompaan/patchmill/tree/main/skills/pr-review-loop), alternating `deepseek/deepseek-v4-pro` and `kimi-coding/k3.1-pro`, ask the user for each required ruling, record dispositions in the PR body, rerun affected gates after changes, and report the loop outcome. Interactive acceptance §13.3 remains explicitly for the later user-led session.
+Use `~/.agents/skills/pr-review-loop`, alternating `deepseek/deepseek-v4-pro` and `kimi-coding/k3.1-pro`, ask the user for each required ruling, record dispositions in the PR body, rerun affected gates after changes, and report the loop outcome. Interactive acceptance §13.3 remains explicitly for the later user-led session.
 
 ## Spec Coverage Matrix
 

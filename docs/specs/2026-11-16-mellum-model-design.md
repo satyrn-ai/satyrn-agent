@@ -793,9 +793,8 @@ Implementation is also a satyrn-agent branch, `feat/mellum-support`, with
   `~/models`; the 16 GB Mac mini has only the SHA-verified MXFP4 file; the
   24 GB Air has both SHA-verified GGUFs; the 8 GB case uses MXFP4 only.
   Do not assume a model is present on another machine.
-- Run the [upstream `pr-review-loop` skill](https://github.com/rochecompaan/patchmill/tree/main/skills/pr-review-loop)
-  before requesting human review and after pushing changes to a reviewed PR.
-  Use fresh reviewers, alternating
+- Run `pr-review-loop` before requesting human review and after pushing changes
+  to a reviewed PR. Use fresh reviewers, alternating
   `deepseek/deepseek-v4-pro` and `kimi-coding/k3.1-pro`; ask Koudai for every
   decline/defer ruling. Do not amend, squash, or force-push during the loop.
 - Delivery includes implementation, required verification, commits, branch

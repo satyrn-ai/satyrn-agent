@@ -157,7 +157,7 @@ Run `/review-loop` on the complete diff with one structural/maintainability revi
 
 - [ ] **Step 3: Push and run the PR review-loop evidence update**
 
-Push `feat/m3-harness` without amending or force-pushing. Because this adds commits to a reviewed PR, run the [upstream `pr-review-loop` skill](https://github.com/rochecompaan/patchmill/tree/main/skills/pr-review-loop) according to its existing evidence markers and project model rules.
+Push `feat/m3-harness` without amending or force-pushing. Because this adds commits to a reviewed PR, run `pr-review-loop` according to its existing evidence markers and project model rules.
 
 - [ ] **Step 4: Reply to all four GitHub inline threads**
 
