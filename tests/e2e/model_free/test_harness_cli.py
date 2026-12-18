@@ -7,7 +7,9 @@ from pathlib import Path
 from typing import Any, Literal, cast
 
 import pytest
+from ds4py import ThinkMode
 from ds4py.agent_composition import EngineOpenOptions
+from ds4py.engine.decode import PlainStep
 from ds4py.engine.lifecycle import SessionEvent
 from pydantic_ai.messages import (
     FunctionToolCallEvent,
@@ -567,6 +569,81 @@ def test_embedded_mtp_is_distinct_and_forwarded(tmp_path: Path, monkeypatch: pyt
     argv = ["--dflash", "off", *(["--embedded-mtp"] if enabled else [])]
     with open_harness(tmp_path, native_for("answer"), argv, monkeypatch) as harness:
         assert harness.opened[0]["embedded_mtp"] is enabled
+
+
+@pytest.mark.parametrize("argv", [["--embedded-mtp"], ["--mtp", "on"]])
+def test_qwen4_mtp_options_fail_during_harness_open(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, argv: list[str]
+) -> None:
+    native = ScenarioFakeNative({"script": [0], "calls": [], "model_family": "qwen4_35b"})
+    with (
+        pytest.raises(ConfigurationError, match="MTP"),
+        open_harness(tmp_path, native, ["--dflash", "off", *argv], monkeypatch),
+    ):
+        pass
+
+
+@pytest.mark.parametrize("mode", ["auto", "off"])
+def test_qwen4_tri_state_auto_off_stay_plain(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: str) -> None:
+    native = ScenarioFakeNative({"script": [0], "calls": [], "model_family": "qwen4_35b"})
+    with open_harness(tmp_path, native, ["--dflash", "off", "--mtp", mode], monkeypatch) as harness:
+        assert isinstance(harness.wrappers[0].decode_step, PlainStep)
+
+
+def test_qwen4_cli_presence_survives_think_re_resolution(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    native = ScenarioFakeNative({"script": [0], "calls": [], "model_family": "qwen4_35b"})
+    with open_harness(
+        tmp_path,
+        native,
+        ["--dflash", "off", "--presence-penalty", "0.25"],
+        monkeypatch,
+    ) as harness:
+        wrapper = harness.wrappers[0]
+        assert wrapper.sampling_defaults.presence_penalty == 0.25
+        session = wrapper._session
+        assert session is not None
+        session.set_think(ThinkMode.HIGH)
+        assert wrapper.sampling_defaults.presence_penalty == 0.25
+
+
+def test_qwen4_cli_explicit_overrides_survive_think_re_resolution(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    native = ScenarioFakeNative({"script": [0], "calls": [], "model_family": "qwen4_35b"})
+    with open_harness(
+        tmp_path,
+        native,
+        ["--dflash", "off", "--temp", "0", "--top-k", "0", "--top-p", "0", "--min-p", "0"],
+        monkeypatch,
+    ) as harness:
+        wrapper = harness.wrappers[0]
+        session = wrapper._session
+        assert session is not None
+        session.set_think(ThinkMode.HIGH)
+        policy = wrapper.sampling_defaults
+        assert (policy.temperature, policy.top_k, policy.top_p, policy.min_p) == (0.0, 0, 0.0, 0.0)
+        assert not any(call["op"] == "sampling_defaults" for call in native.call_log)
+
+
+def test_open_session_closes_wrapper_when_sampling_fails() -> None:
+    class FailingWrapper:
+        def __init__(self) -> None:
+            self.closed = False
+
+        def configure_sampling(self, options: EngineOpenOptions) -> None:
+            raise ConfigurationError("injected sampling failure")
+
+        def session(self) -> None:
+            pytest.fail("session opened after sampling failure")
+
+        def close(self) -> None:
+            self.closed = True
+
+    wrapper = FailingWrapper()
+    extension = SatyrnAgentExtension(open_engine=lambda *args, **kwargs: cast("Any", wrapper))
+    with pytest.raises(ConfigurationError, match="injected"):
+        extension.open_session(options(), Path.cwd(), {})
+    assert wrapper.closed is True
 
 
 def test_real_runtime_executes_tool_call_and_result(

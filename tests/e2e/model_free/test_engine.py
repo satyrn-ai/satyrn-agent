@@ -446,6 +446,26 @@ def test_bonsai_non_thinking_accepts_and_applies_all_four_overrides() -> None:
     assert (policy.temperature, policy.top_k, policy.top_p, policy.min_p) == (0.0, 0, 0.0, 0.0)
 
 
+@pytest.mark.parametrize("enabled", [False, True])
+def test_satyrn_open_forwards_embedded_mtp_to_ds4py(monkeypatch: pytest.MonkeyPatch, enabled: bool) -> None:
+    native = ScenarioFakeNative({"script": [10], "calls": [], "model_family": "qwen4_35b"})
+    captured: dict[str, object] = {}
+    original = satyrn_agent.engine.ds4py.open
+
+    def recording_open(model: str | Path, **kwargs: Any) -> object:
+        captured.update(kwargs)
+        return original(model, **kwargs)
+
+    monkeypatch.setattr(satyrn_agent.engine.ds4py, "open", recording_open)
+    wrapper = satyrn_agent.open("scenario.gguf", native=native, embedded_mtp=enabled)
+    assert captured["mtp"] is enabled
+    if enabled:
+        with pytest.raises(ConfigurationError, match="embedded MTP"):
+            wrapper.session()
+    else:
+        wrapper.session()
+
+
 def test_builtin_mtp_draft_cap_never_reaches_the_dflash_open_options(monkeypatch: pytest.MonkeyPatch) -> None:
     native = native_for_dflash("alpha beta")
     captured: dict[str, object] = {}

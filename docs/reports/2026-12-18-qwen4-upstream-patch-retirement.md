@@ -147,4 +147,6 @@ Reconstruction and build: old and new common/qwen35 checks passed. The external 
 
 Live ds4-py Qwen4: model load and generation passed on M4 Max 36 GiB with `ctx=16384` and test-only `prefill_chunk=1024`; native draft capacity was 2, and 9 speculative calls returned 1 or 2 tokens. The default prefill first failed with Metal out-of-memory. A same-binary greedy 96-token, three-repeat benchmark with identical token hashes measured median 49.43 tok/s without MTP and 72.93 tok/s with MTP (1.475x, 32.2% less decode time).
 
-Not run: Satyrn agent live generation/MTP, Qwen3.8/dense/DFlash/Bonsai live suites, CUDA, and model quality. No performance claim is made for those paths. All unmeasured old optimizations remain deferred; this short benchmark is not a model-quality evaluation.
+Live Satyrn Qwen4 adoption (PR70): the permanent ds4-py pin is merged commit `783b5c0327dab3a1f7d9268e9f3787908e35d75b`. On M4 Max 36 GiB with `ctx=16384` and test-only `prefill_chunk=1024`, Satyrn generated 8 plain tokens to `max_tokens` and rejected explicit embedded MTP before generation. Qwen4 remains `PlainStep` by policy; this is not active-MTP evidence.
+
+Not run: Qwen3.8/dense/DFlash/Bonsai live suites, CUDA, and model quality. No performance claim is made for those paths. All unmeasured old optimizations remain deferred; this short benchmark is not a model-quality evaluation.

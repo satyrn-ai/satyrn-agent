@@ -76,8 +76,12 @@ class SatyrnAgentExtension:
             embedded_mtp=options.mtp,
         )
         self._wrapper = wrapper
-        wrapper.configure_sampling(options)
-        session = wrapper.session()
+        try:
+            wrapper.configure_sampling(options)
+            session = wrapper.session()
+        except BaseException:
+            wrapper.close()
+            raise
         return ConfiguredSession(session=session, sampling=wrapper.sampling_defaults, close=wrapper.close)
 
     def configure_commands(self, registry: SlashCommandRegistry, runtime: AgentRuntime) -> None:
