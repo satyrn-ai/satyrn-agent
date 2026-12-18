@@ -137,7 +137,7 @@ These new commits resolve upstream conflicts or add migration assertions and hav
 | qwen35/0021 | Pin Qwen4=7, dense qwen35=8, Bonsai=9 and add the fused-entry fixture. |
 | qwen35/0069 | Verify that Qwen4 keeps upstream thinking/non-thinking sampling defaults while dense qwen35 retains its legacy defaults. |
 
-Residual provenance debt: common/0001 and qwen35/0021, 0023, 0024, 0054–0062, and 0064–0069 still lack patch trailers; this includes inherited Bonsai debt tracked by #55 and is not silently represented as new coverage. The qwen35/0019 commit message's closing-chat mention refers to upstream `test_session_state.c` coverage; its carried diff adds only PLE bounds checks.
+Residual provenance debt: common/0001 and qwen35/0021, 0023, 0024, and 0054–0069 still lack patch trailers; this includes inherited Bonsai debt tracked by #55 and is not silently represented as new coverage. The qwen35/0019 commit message's closing-chat mention refers to upstream `test_session_state.c` coverage; its carried diff adds only PLE bounds checks.
 
 ## Evidence separation
 
