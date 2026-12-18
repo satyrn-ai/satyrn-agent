@@ -190,7 +190,7 @@ Use `ds4_apply_qwen4_sampling_defaults` at the reviewed upstream commit as the s
 
 ### Presence Penalty State
 
-- On both chat and raw paths, call `ds4_session_begin_sampling` once at the start of each new generation round with `resume=False`. Add a dedicated test that proves that raw `--presence-penalty` takes effect.
+- On both chat and raw paths, call `ds4_session_begin_sampling(session, presence_penalty)` once when a new generation round starts. Skip the call when the job resumes and `GenerateJob.resume` is true. Add a dedicated test that proves that raw `--presence-penalty` takes effect.
 - Do not reset the bias when the same response resumes after reserve compaction or when a paused round resumes.
 - Do not call `begin_sampling` for reserve compaction or summary jobs, or for internal summary decoding. A summary on the same session must not overwrite or clear the paused response penalty and bias.
 - Call `ds4_session_note_output` exactly once for each non-stop token that native evaluated and the response retains.
