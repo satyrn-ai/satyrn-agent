@@ -40,6 +40,24 @@ _MODEL_PATH_ENVS: dict[ModelRole, str] = {
     "metal": "BONSAI25_PQ2_0_MTP",
     "cuda": "BONSAI25_PTQ1_0_MTP",
 }
+_REQUIRED_BLOCKED_GATES = frozenset(
+    {
+        "raw-selected-logits-unavailable",
+        "prism-ptq1_0-mtp-off-run",
+        "prism-cccl-v3.4.3-testing-build",
+        "consumer-cuda-profile",
+    }
+)
+_CLOSED_METAL_GATES = frozenset(
+    {
+        "metal-live-reference",
+        "pq2-mtp-off-token-ids",
+        "pq2-mtp-on-run",
+        "stock-q2_0-mtp-off-run",
+        "prism-q2_0-mtp-off-run",
+        "packing-token-equivalence",
+    }
+)
 _QWEN35_CONTEXT_KEYS = frozenset(
     {
         "attention_head_count",

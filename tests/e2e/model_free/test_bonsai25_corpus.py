@@ -252,24 +252,42 @@ def test_checked_in_reference_closes_metal_gates_and_keeps_other_blockers() -> N
     document = bonsai.load_reference()
     gates = " ".join(document["reference_acceptance"]["blocked_gates"])
 
-    assert "raw-selected-logits-unavailable" in gates
-    assert "prism-ptq1_0-mtp-off-run" in gates
-    assert "prism-cccl-v3.4.3-testing-build" in gates
-    assert "consumer-cuda-profile" in gates
-    for closed in (
-        "metal-live-reference",
-        "pq2-mtp-off-token-ids",
-        "pq2-mtp-on-run",
-        "stock-q2_0-mtp-off-run",
-        "prism-q2_0-mtp-off-run",
-        "packing-token-equivalence",
-    ):
-        assert closed not in gates
+    for required in bonsai_reference._REQUIRED_BLOCKED_GATES:
+        assert f"{required}:" in gates
+    for closed in bonsai_reference._CLOSED_METAL_GATES:
+        assert f"{closed}:" not in gates
     assert document["numerical_tolerances"]["q2_0_vs_default_packing"]["max_token_mismatches"] == 0
     assert document["packing_comparison"]["equivalent"] is True
     assert document["build_identity"]["prism_metal"]["executed"] is True
     assert document["backend_environment"]["metal"]["executed"] is True
     assert all(run["selected_logits"] is None for prompt in document["prompts"] for run in prompt["runs"])
+
+
+def test_reference_rejects_cpu_device_for_metal_capture() -> None:
+    document = bonsai.load_reference()
+    run = next(
+        run for prompt in document["prompts"] for run in prompt["runs"] if run["id"] == "stock-q2_0-off-ordinary"
+    )
+    run["device"] = "cpu"
+
+    assert not bonsai.is_reference(document)
+
+
+def test_reference_rejects_missing_stock_metal_evidence() -> None:
+    document = bonsai.load_reference()
+    document["backend_environment"]["metal"]["notes"] = "Only PrismML was executed on Metal."
+
+    assert not bonsai.is_reference(document)
+
+
+def test_reference_rejects_missing_required_blocked_gates() -> None:
+    for gate in ("prism-ptq1_0-mtp-off-run", "consumer-cuda-profile"):
+        document = bonsai.load_reference()
+        document["reference_acceptance"]["blocked_gates"].remove(
+            next(blocked for blocked in document["reference_acceptance"]["blocked_gates"] if blocked.startswith(gate))
+        )
+
+        assert not bonsai.is_reference(document), gate
 
 
 def test_reference_rejects_unknown_top_level_field() -> None:

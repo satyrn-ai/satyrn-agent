@@ -436,7 +436,7 @@ def is_model_pin(value: object) -> TypeIs[ModelPin]:
 
 
 def is_models(value: object) -> TypeIs[Models]:
-    if not _has_keys(value, frozenset({"q2_0", "metal", "cuda"})):
+    if not _has_keys(value, frozenset(_MODEL_PACKINGS)):
         return False
     models: dict[ModelRole, ModelPin] = {}
     for role in _MODEL_PACKINGS:

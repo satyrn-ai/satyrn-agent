@@ -19,9 +19,11 @@ from tests.e2e.corpus import (
 )
 
 from .schema import (
+    _CLOSED_METAL_GATES,
     _MODEL_PACKINGS,
     _MODEL_PATH_ENVS,
     _PROMPT_IDS,
+    _REQUIRED_BLOCKED_GATES,
     CORPUS_PATH,
     REFERENCE_PATH,
     BackendEnvironment,
@@ -141,7 +143,7 @@ def _reference_prompts(value: object) -> tuple[list[PromptSpec], dict[str, Refer
     return prompts, runs
 
 
-def _matrix_matches(matrix: RunMatrix, runs: dict[str, ReferenceRun]) -> bool:
+def _matrix_matches(matrix: RunMatrix, runs: dict[str, ReferenceRun], environment: BackendEnvironment) -> bool:
     cells = matrix["cells"]
     if len(cells) != len({"stock", "prism"}) * len(_MODEL_PACKINGS) * len({"off", "on"}):
         return False
@@ -162,13 +164,19 @@ def _matrix_matches(matrix: RunMatrix, runs: dict[str, ReferenceRun]) -> bool:
             for run in runs.values()
             if run["runtime"] == cell["runtime"] and run["model"] == cell["model"] and run["mtp"] == cell["mtp"]
         }
-        if cell["backend"] != expected_backend:
-            return False
-        if cell["status"] == "captured" and (
-            set(cell["run_ids"]) != matching or set(cell["prompts_captured"]) != _PROMPT_IDS
-        ):
-            return False
-        if cell["status"] != "captured" and cell["run_ids"]:
+        captured_invalid = cell["status"] == "captured" and (
+            set(cell["run_ids"]) != matching
+            or set(cell["prompts_captured"]) != _PROMPT_IDS
+            or (expected_backend == "metal" and any(runs[run_id]["device"] != expected_backend for run_id in matching))
+        )
+        stock_evidence_missing = (
+            cell["status"] == "captured"
+            and cell["runtime"] == "stock"
+            and expected_backend == "metal"
+            and "stock llama.cpp servers executed on Metal" not in environment["metal"]["notes"]
+        )
+        uncaptured_invalid = cell["status"] != "captured" and bool(cell["run_ids"])
+        if cell["backend"] != expected_backend or captured_invalid or stock_evidence_missing or uncaptured_invalid:
             return False
     return True
 
@@ -247,21 +255,10 @@ def _acceptance_matches(acceptance: ReferenceAcceptance, matrix: RunMatrix, prom
         return False
     if acceptance["required_prompts"] != prompt_ids:
         return False
-    gates = " ".join(acceptance["blocked_gates"])
-    for gate in ("raw-selected-logits-unavailable", "prism-cccl-v3.4.3-testing-build"):
-        if gate not in gates:
-            return False
-    for closed_gate in (
-        "metal-live-reference",
-        "pq2-mtp-off-token-ids",
-        "pq2-mtp-on-run",
-        "stock-q2_0-mtp-off-run",
-        "prism-q2_0-mtp-off-run",
-        "packing-token-equivalence",
-    ):
-        if closed_gate in gates:
-            return False
-    return True
+    blocked = acceptance["blocked_gates"]
+    if any(not any(item.startswith(gate) for item in blocked) for gate in _REQUIRED_BLOCKED_GATES):
+        return False
+    return not any(any(item.startswith(gate) for item in blocked) for gate in _CLOSED_METAL_GATES)
 
 
 @dataclass(frozen=True, slots=True)
@@ -284,7 +281,7 @@ def _template_and_inventory_match(value: Mapping[str, object]) -> bool:
     if not is_sha256(digest) or not _nonempty_string(text) or hashlib.sha256(text.encode()).hexdigest() != digest:
         return False
     inventory = value.get("tensor_inventory")
-    if not _has_keys(inventory, frozenset({"q2_0", "metal", "cuda"})):
+    if not _has_keys(inventory, frozenset(_MODEL_PACKINGS)):
         return False
     for role in _MODEL_PACKINGS:
         model_inventory = inventory.get(role)
@@ -312,7 +309,10 @@ def _reference_prompt_matrix(
     if prompt_data is None:
         return None
     prompts, runs = prompt_data
-    if not _matrix_matches(matrix, runs):
+    environment = value.get("backend_environment")
+    if not is_backend_environment(environment):
+        return None
+    if not _matrix_matches(matrix, runs, environment):
         return None
     return prompts, runs, matrix
 
