@@ -1,0 +1,97 @@
+# Satyrn experimental Pax UI design
+
+Date: 2026-12-18
+Issue: #60
+Upstream: rochecompaan/ds4-py#58 and rochecompaan/ds4-py#69
+Status: Implemented; portable verification passed. Live native acceptance not run
+
+## Intent
+
+Add opt-in `satyrn-agent --ui pax` support without changing the default stock
+frontend or moving Satyrn policy into ds4-py. Pax must open the same configured
+Satyrn engine, expose the existing runtime controls, and preserve their identity
+semantics.
+
+## Current contract
+
+Ds4-py `99266acc69fe924b40480c89c8f30180ced77fbc` accepts an importable
+`AgentExtension` for Pax. The parent passes the extension class and original
+argument list to the child. The child constructs the extension without
+arguments, resolves its project and CLI configuration, and calls the existing
+`open_session()`, `before_identity_change()`, and `after_identity_change()`
+hooks. An extension may additionally implement `configure_pax()` and return
+`PaxContributions` containing Pax commands and status callables.
+
+Satyrn already implements every required runtime hook except `configure_pax()`.
+Its `RuntimeController` owns DFlash, built-in MTP, think-budget controls,
+acceptance metrics, status text, and identity reset/retention behavior.
+
+## Approach
+
+Pin ds4-py to the merged extension-aware revision and move the direct
+`pydantic-ai-slim` pin to the compatible 2.79.0 release. Ds4-py's `agent` extra
+supplies Pax 0.79.0 and Harness 0.79.0; Satyrn does not add separate Pax entry
+points or launchers.
+
+Add a focused `satyrn_agent.pax` adapter. `SatyrnAgentExtension.configure_pax()`
+delegates to it after the normal `open_session()` path has created the wrapper.
+The adapter returns:
+
+- `/dflash`, forwarding argument strings to `RuntimeController.set_dflash()`;
+- `/mtp`, forwarding to `RuntimeController.set_mtp()`;
+- `/think-budget`, forwarding to `RuntimeController.set_think_budget()`; and
+- status callables reading `status_text()` and `mtp_status_text()`.
+
+The adapter does not parse policy values, duplicate validation, own mutable
+state, or subscribe to stock footer events. Pax command handlers are idle-only
+by default, preserving the controller's active-round guard. `CommandError` is a
+`ValueError`, so existing usage errors remain user-correctable Pax errors.
+
+Expose the controller's existing MTP visibility decision through a read-only
+property. The MTP status callable returns an empty string while that decision
+hides MTP; Pax filters empty status segments. This preserves the stock rule for
+Qwen automatic/off operation while showing Bonsai or explicitly selected/active
+MTP status.
+
+## Lifecycle evidence
+
+Do not add another identity lifecycle. Upstream #69 already tests new, cleared,
+resumed, and foreground-forked host conversations through the real Pax plugin.
+Satyrn's existing lifecycle tests prove that its hooks restore startup DFlash,
+MTP, think-budget, and metric state for new/switch and retain the documented
+state for fork. New integration coverage proves that the real Satyrn child
+reconstructs the extension and reaches those hooks.
+
+## Alternatives
+
+### Downstream-owned plugin or launcher, rejected
+
+This would duplicate ds4-py's process handoff, conversation adoption, persistence,
+and cleanup. The merged extension contract exists to avoid that fork.
+
+### Add Pax rendering to `RuntimeController`, rejected
+
+The controller already owns native policy and stock status events. Keeping Pax
+command construction in a small adapter avoids growing that 453-line module with
+a second UI contract. The only controller addition is the public visibility
+query needed by both UI semantics.
+
+### Always display MTP, rejected
+
+An unconditional MTP segment would make inactive Qwen sessions noisier than the
+stock UI. A dynamic empty segment preserves existing visibility without
+rebuilding contributions after each policy change.
+
+## Test and delivery scope
+
+Use model-free fake-native tests for controller commands, dynamic status, and a
+real Pax child launched through `agent_cli.main()`. The child test uses test-only
+`sitecustomize` injection for native behavior and observes the real plugin command
+registration. It proves project/CLI precedence and startup settings across the
+subprocess boundary. Do not add tests that only assert dependency versions or
+README text; verify those with resolution, import, help, and documentation review.
+
+Update the README with interactive and headless invocation, isolated state,
+`DS4_PAX_HOME`, fresh history and `/resume`, and inherited unsupported options.
+Run focused tests, the complete model-free coverage suite, shell regression
+suite, and full static gate. Live native inference remains separate evidence.
