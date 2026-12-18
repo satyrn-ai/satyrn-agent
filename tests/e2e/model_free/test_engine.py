@@ -227,6 +227,40 @@ def test_qwen_explicit_mtp_on_fails_before_generation() -> None:
         satyrn_agent.open("scenario.gguf", config=SatyrnConfig(mtp=MTPMode.ON), native=native).session()
 
 
+def test_qwen4_embedded_mtp_is_rejected_before_generation() -> None:
+    native = ScenarioFakeNative({"script": [10], "calls": [], "model_family": "qwen4_35b"})
+
+    with pytest.raises(ConfigurationError, match="embedded MTP"):
+        satyrn_agent.open("scenario.gguf", native=native, embedded_mtp=True).session()
+
+
+def test_qwen4_uses_native_sampling_defaults_without_legacy_merge() -> None:
+    native = ScenarioFakeNative({"script": [10], "calls": [], "model_family": "qwen4_35b"})
+    wrapper = satyrn_agent.open("scenario.gguf", native=native, think=ThinkMode.NONE)
+
+    session = wrapper.session()
+    policy = session.engine.sampling_defaults
+
+    assert policy.temperature == pytest.approx(0.7)
+    assert policy.top_k == 20
+    assert policy.top_p == pytest.approx(0.8)
+    assert policy.min_p == 0.0
+    assert policy.presence_penalty == 1.5
+    assert not any(call["op"] == "sampling_defaults" for call in native.call_log)
+
+
+def test_qwen4_preserves_explicit_zero_sampling_overrides() -> None:
+    native = ScenarioFakeNative({"script": [10], "calls": [], "model_family": "qwen4_35b"})
+    config = SatyrnConfig(
+        sampling=SamplingOverrides(temperature=0.0, top_k=0, top_p=0.0, min_p=0.0),
+    )
+    wrapper = satyrn_agent.open("scenario.gguf", native=native, config=config, think=ThinkMode.NONE)
+
+    policy = wrapper.session().engine.sampling_defaults
+
+    assert (policy.temperature, policy.top_k, policy.top_p, policy.min_p) == (0.0, 0, 0.0, 0.0)
+
+
 def test_bonsai_dflash_configuration_fails_before_generation() -> None:
     native = bonsai_native()
 

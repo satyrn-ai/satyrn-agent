@@ -557,6 +557,18 @@ def test_public_runtime_maps_typed_options_and_exact_sampling_policy(
         assert harness.runtime.model.max_tokens == 123
 
 
+@pytest.mark.parametrize("enabled", [False, True])
+def test_embedded_mtp_is_distinct_and_forwarded(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, enabled: bool) -> None:
+    extension = SatyrnAgentExtension()
+    args = parse(extension, ["--embedded-mtp", "--mtp", "on"])
+    assert args.embedded_mtp is True
+    assert args.mtp == "on"
+
+    argv = ["--dflash", "off", *(["--embedded-mtp"] if enabled else [])]
+    with open_harness(tmp_path, native_for("answer"), argv, monkeypatch) as harness:
+        assert harness.opened[0]["embedded_mtp"] is enabled
+
+
 def test_real_runtime_executes_tool_call_and_result(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,

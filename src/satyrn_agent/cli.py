@@ -37,6 +37,7 @@ class OpenEngine(Protocol):
         threads: int = 0,
         lib: str | Path | None = None,
         interactive: bool = False,
+        embedded_mtp: bool = False,
     ) -> SatyrnEngine: ...
 
 
@@ -72,8 +73,10 @@ class SatyrnAgentExtension:
             threads=options.threads,
             lib=options.lib,
             interactive=options.interactive,
+            embedded_mtp=options.mtp,
         )
         self._wrapper = wrapper
+        wrapper.configure_sampling(options)
         session = wrapper.session()
         return ConfiguredSession(session=session, sampling=wrapper.sampling_defaults, close=wrapper.close)
 
