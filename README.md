@@ -100,6 +100,10 @@ The older `Qwen4-35B-A3B-Q4_K_M.gguf` stores Q5_0 n-grams and has a different
 tensor layout; it is not a supported compatibility target after this migration.
 Do not convert or substitute either artifact silently.
 
+The reviewed artifact is `antirez/qwen4-35b-a3b-gguf` revision
+`c62113c65a1619373b5da0e950ad2231e1f8192d`, size 66,253,568,128 bytes, with
+SHA-256 `9f4ec1d7a5d00d838ff14ba914076367dd5fa9e58bcb502d0b958de1673ba956`.
+
 The rebased native identities are Qwen4-35B=7, dense qwen35=8, and Bonsai25=9.
 Qwen4 uses ds4-py's native thinking, sampling, and tool templates. Satyrn still
 rejects Qwen4 embedded MTP because its think-budget logits hook currently
