@@ -140,6 +140,9 @@ reviews the PR.
   into their agent's user-level skill directory, not into this repository.
   They run it before requesting human review and again after they push code
   changes, including changes made in answer to a human reviewer.
+- Review rounds alternate fresh reviewers between
+  `openrouter/deepseek/deepseek-v4.1-flash-1214` and
+  `kimi-coding/k3.1-pro`.
 - We strongly recommend that human reviewers do not run agents for
   correctness reviews or post agent-written reviews. The author's loop
   already covers correctness, and agent reviews on the PR bring back the
