@@ -3902,8 +3902,9 @@ above.
 The current 117-patch series maps `0031`-`0033` to `0114`-`0116`, with shared
 validation in `0117`; the original `0034` fp16 experiment was removed during
 review rather than relaxing the recorded tolerance. The older 31 and 33 patch
-counts below refer to the pre-merge tree. Every shipped tiled path keeps the
-strict `2e-4` synthetic oracle. Throughput and live parity were recorded on the
+counts below refer to the pre-merge tree. The shipped Q2_0 and PQ2_0 paths keep
+their existing `2e-4` and `3e-4` synthetic oracles respectively. Throughput and
+live parity were recorded on the
 pre-merge 34-patch tree.*
 
 Status: **passing, measured on the M6; Studio comparison blocked on the model.**

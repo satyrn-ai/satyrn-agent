@@ -11,7 +11,8 @@
 **Spec:** `docs/specs/2026-12-05-bonsai-2-5-27b-metal-prefill-design.md`
 
 *Historical pre-stack numbering: patch `0031` in this plan is `0114` in the
-current series.*
+current series. Patch `0116` makes the coefficient kernel the decode default;
+the earlier scalar kernel remains available through `DS4_BONSAI25_COEFF_OFF`.*
 
 ## Global Constraints
 

@@ -8,7 +8,9 @@
 | Stacked on | `feat/bonsai-2-5-27b-metal-perf` (PR #52) |
 
 *Historical pre-stack numbering: the patch appended after `0032` below is
-`0116` in the current series; `0032` and `0034` are `0115` and `0117`.*
+`0116` in the current series. `0032` is `0115`, `0033` is `0116`, and the
+removed `0034` fp16 experiment has been replaced by the shared-validation
+follow-up `0117`.*
 
 ## 1. Intent
 

@@ -8,7 +8,9 @@
 | Stacked on | `feat/bonsai-2-5-27b-metal` at `8c512e3` (PR #51) |
 
 *Historical pre-stack numbering: the patch delivered after `0030` below is
-`0114` in the current series.*
+`0114` in the current series. Patch `0116` makes the coefficient kernel the
+decode default; the earlier scalar kernel remains available through
+`DS4_BONSAI25_COEFF_OFF`.*
 
 ## 1. Intent
 
