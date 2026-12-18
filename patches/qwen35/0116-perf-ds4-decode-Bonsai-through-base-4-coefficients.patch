@@ -30,10 +30,10 @@ index df6c122c..37b20d8b 100644
  }
  
 diff --git a/metal/bonsai25.metal b/metal/bonsai25.metal
-index b12838d6..df1e7fa7 100644
+index ff0fc2c3..b6abda4a 100644
 --- a/metal/bonsai25.metal
 +++ b/metal/bonsai25.metal
-@@ -209,6 +209,74 @@ kernel void kernel_bonsai25_q2_0(
+@@ -176,6 +176,74 @@ kernel void kernel_bonsai25_q2_0(
      }
  }
  

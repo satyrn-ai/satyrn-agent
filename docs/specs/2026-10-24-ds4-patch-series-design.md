@@ -223,12 +223,12 @@ stable `[PATCH n]` headers without hand-editing or renumbering earlier work.
 ### 2.5 Bonsai Metal performance
 
 `patches/qwen35/0114` tiles Q2_0/PQ2_0 prefill, `0115` documents the default
-float operand contract, `0116` adds base-4 coefficient decode, and `0117` adds
-opt-in fp16 prefill. The recorded M6 results improve prefill and decode while
-remaining behind llama.cpp, so no parity claim is made. The default float path
-keeps the strict `2e-4` synthetic oracle; the opt-in fp16 path uses the recorded
-`0.12` tolerance instead, which is an explicit deviation from the original
-no-loosening plan and remains a review decision.
+float operand contract, `0116` adds base-4 coefficient decode, and `0117` shares
+the product validation between scalar and tiled entries. The recorded M6 results
+improve prefill and decode while remaining behind llama.cpp, so no parity claim
+is made. The fp16 experiment was removed during review rather than relaxing the
+recorded tolerance; every shipped tiled path keeps the strict `2e-4` synthetic
+oracle.
 
 ## 3. Goals, non-goals, anti-goals
 

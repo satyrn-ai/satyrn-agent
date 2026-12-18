@@ -3899,13 +3899,12 @@ above.
 ## 26. Bonsai Metal prefill tiling
 
 *Sections 26–27 preserve the original PR52 patch numbers and export counts.
-The current 117-patch series maps `0031`-`0034` to `0114`-`0117`; the older 31
-and 33 patch counts below refer to the pre-merge tree. The all-float statement
-below is superseded by `0117`'s opt-in fp16 path. That path relaxes the
-synthetic Q2_0 tolerance from `2e-4` to `0.12` only when explicitly enabled,
-while the default float path keeps `2e-4`; this deviates from the prefill
-plan's no-loosening rule and is called out for review. Throughput and live
-parity were recorded on the pre-merge 34-patch tree.*
+The current 117-patch series maps `0031`-`0033` to `0114`-`0116`, with shared
+validation in `0117`; the original `0034` fp16 experiment was removed during
+review rather than relaxing the recorded tolerance. The older 31 and 33 patch
+counts below refer to the pre-merge tree. Every shipped tiled path keeps the
+strict `2e-4` synthetic oracle. Throughput and live parity were recorded on the
+pre-merge 34-patch tree.*
 
 Status: **passing, measured on the M6; Studio comparison blocked on the model.**
 
@@ -3949,9 +3948,9 @@ tokens, which is the expected terminal reason for that cap, not a failure.
 ### Gates after the change
 
 - `tests/test_bonsai25_metal`: pass, including the new tiled oracle cases at
-  T = 9/31/32/33 and K = 128/5120/17408 for both packings, plus refusal cases
-  for null buffers, zero shapes, short buffers, overflowing offset/shape,
-  group-64 PQ2_0 misuse, and `T <= 8`.
+  T = 9/31/32/33, K = 1024/5120/17408 for Q2_0 and K = 128/5120/17408 for
+  PQ2_0, plus refusal cases for null buffers, zero shapes, short buffers,
+  overflowing offset/shape, wrong block widths, and `T <= 8` for both entries.
 - `tests/test_bonsai25_mtp_metal`: all checks pass, including the RF3 snapshot
   round-trip, the eight open-verify refusals, and off/on reactivation.
 - Pinned live harness at `ctx=4096`: 5/5 prompts pass, zero token mismatches,
