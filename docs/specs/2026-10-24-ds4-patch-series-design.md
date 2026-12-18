@@ -80,7 +80,7 @@ CUDA-only, so the Metal gate does not apply to them. The gate for those five was
 Qwen3.8-27B-Q4_K_M.gguf bash tests/ds4_e2e_test.sh` on an Apple M4 Max: the
 CUDA additions left the Metal paths working, which is what adoption required.
 
-`ds4-check --model qwen35` applies all 113 patches onto a pristine clone of the
+`ds4-check --model qwen35` applies all 117 patches onto a pristine clone of the
 pin, and the reconstructed tree matches `.ds4/tree` byte for byte in every file
 the series touches.
 
@@ -134,9 +134,9 @@ the final RTX 3090 run also passed all five qwen35 native suites and the full
 serial Qwen behavioral prompt set against the approved target identity. Metal
 and Qwen DFlash acceptance remain outside this CUDA adoption.
 
-`ds4-check --model qwen35` applies all 113 patches onto a pristine clone of the
+`ds4-check --model qwen35` applies all 117 patches onto a pristine clone of the
 pin. The reconstruction is byte-identical to the editable tree for every touched
-file, `0062`-`0113` included. Exported patch subjects use stable `[PATCH n]`
+file, `0062`-`0117` included. Exported patch subjects use stable `[PATCH n]`
 headers without a series total.
 
 ### 2.3 Stock Qwen4-35B on Metal
@@ -217,8 +217,18 @@ Blackwell CUDA AUTO `3/0.1` live gate remains pending on matching hardware, so
 the Bonsai design status must not become `Implemented` yet. Patch `0106` folds
 the native contract documentation correction and accepted-draft cache-position
 fix into the final Metal patch and carries the standard trailers. The generated
-series now contains 113 qwen35 patches; export refreshes generated `From` and
+series now contains 117 qwen35 patches; export refreshes generated `From` and
 stable `[PATCH n]` headers without hand-editing or renumbering earlier work.
+
+### 2.5 Bonsai Metal performance
+
+`patches/qwen35/0114` tiles Q2_0/PQ2_0 prefill, `0115` explains the float
+operand contract, `0116` adds base-4 coefficient decode, and `0117` shares
+the product validation between scalar and tiled entries. The recorded M6 results
+improve prefill and decode while remaining behind llama.cpp, so no parity claim
+is made. The fp16 experiment was removed during review rather than relaxing the
+recorded tolerance. The shipped Q2_0 and PQ2_0 paths keep their existing
+`2e-4` and `3e-4` synthetic oracles respectively.
 
 ## 3. Goals, non-goals, anti-goals
 

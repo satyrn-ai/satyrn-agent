@@ -1,0 +1,29 @@
+From Mon Sep 17 00:00:00 2001
+From: Koudai Aono <koxudaxi@gmail.com>
+Date: Sun, 6 Dec 2026 00:05:39 +0900
+Subject: [PATCH 115] docs(ds4): explain float Bonsai tiled prefill
+
+Document why the tiled prefill uses float operands and preserves the strict synthetic numerical contract.
+
+Upstream: not offered, fork only
+Retire-when: upstream documents equivalent Bonsai prefill operand contracts
+Carried-commits: none (authored here)
+---
+ metal/bonsai25.metal | 4 ++--
+ 1 file changed, 2 insertions(+), 2 deletions(-)
+
+diff --git a/metal/bonsai25.metal b/metal/bonsai25.metal
+index df9c522e..ff0fc2c3 100644
+--- a/metal/bonsai25.metal
++++ b/metal/bonsai25.metal
+@@ -123,8 +123,8 @@ void bonsai25_dequantize_pq2_0(device const bonsai25_pq2_0_block128 * block, sho
+     bonsai25_q2_dequantize16((device const uchar *)block, il, reg);
+ }
+ 
+-// All-float operands: the scalar kernel never rounds x, and the recorded
+-// tolerances are relative-to-max, so no fp16 rounding is introduced here.
++// All-float operands keep the scalar kernel's numerics and avoid introducing
++// fp16 rounding into prefill. Both tiled entries keep the strict float oracle.
+ template [[host_name("kernel_bonsai25_q2_0_tiled_mm")]]
+ kernel mul_mm_t kernel_mul_mm<
+         float, float4x4, simdgroup_float8x8,
