@@ -109,14 +109,9 @@ files.
 
 `patches/qwen35/0056`-`0062` and `0064` extend the same model directory with
 the Bonsai 2.5 ternary checkpoint path on CUDA. `0065` keeps the shared
-device-capability API linkable on ROCm. `0066`-`0102` add the CUDA decode-parity and performance work. `0103`-`0106`
-add the Metal product
-and its MTP defaults. `0107` preserves the backend packing and MTP live gates,
-`0108` shares the named Metal command-buffer dispatcher, `0109` updates the
-Metal coverage comments, and `0110` keeps the Metal-only PQ2_0 product call out
-of CUDA objects. `0111` clarifies the backend-aware packing diagnostics, and
-`0112` deduplicates the Metal link surface, and `0113` covers the shimmed
-Metal audit.
+device-capability API linkable on ROCm. `0066`-`0102` add the CUDA decode-parity
+and performance work. `0103`-`0113` add the Metal product, MTP defaults and
+integration fixes detailed in §2.4.
 
 | File | Patch | Carried commits | Upstream | Status |
 | --- | --- | --- | --- | --- |
@@ -201,19 +196,20 @@ open failure and is not part of the adoption claim.
 
 ### 2.4 Bonsai 2.5 on Metal
 
-`patches/qwen35/0103`-`0106` add the Q2_0 graph, PQ2_0 products, built-in
-MTP and their review fixes on Metal. They are **adopted for the recorded Metal gates** on the Apple M6
-and Mac Studio in the validation report: SDK 15 reconstructs and runs; a local
-SDK 26 override also builds and passes the native and live gates. The exact
-PQ2_0 artifact passes MTP-off/on parity, two-row and wider verification, and
-the Satyrn live matrix passes. PTQ1_0 on Metal is explicitly
-refused. `0107` keeps PQ2_0 refused on CUDA and requires each backend's resolved
-MTP draft cap plus one verification row in the shared live harness. `0108`
-shares one named command-buffer dispatcher between DFlash and Bonsai. `0109`
-updates the backend coverage comments, and `0110` guards the corresponding
-Metal-only product call on CUDA. `0111` keeps the packing diagnostics accurate
-on both backends. `0112` removes the obsolete Darwin MTP staging stub and audits
-Metal provider symbols.
+`patches/qwen35/0103`-`0106` add the Q2_0 graph, PQ2_0 products, built-in MTP
+and their review fixes on Metal. They are **adopted for the recorded Metal
+gates** on the Apple M6 and Mac Studio in the validation report: SDK 15
+reconstructs and runs; a local SDK 26 override also builds and passes the native
+and live gates. The exact PQ2_0 artifact passes MTP-off/on parity, two-row and
+wider verification, and the Satyrn live matrix passes. PTQ1_0 on Metal is
+explicitly refused. `0107` keeps PQ2_0 refused on CUDA and requires each
+backend's resolved MTP draft cap plus one verification row in the shared live
+harness. `0108` shares one named command-buffer dispatcher between DFlash and
+Bonsai. `0109` updates the backend coverage comments, and `0110` guards the
+corresponding Metal-only product call on CUDA. `0111` keeps the packing
+diagnostics accurate on both backends. `0112` removes the obsolete Darwin MTP
+staging stub and audits Metal provider symbols. `0113` covers the shimmed Metal
+link audit.
 
 This adoption does not complete the full-support gate. The pinned Qwen Metal
 live regression passes on the Mac Studio, but the mandatory datacenter/
