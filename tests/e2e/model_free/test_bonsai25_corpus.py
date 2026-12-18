@@ -13,6 +13,7 @@ import pytest
 from ds4py._json import is_string_key_mapping
 
 from tests.e2e.bonsai25 import corpus as bonsai
+from tests.e2e.bonsai25 import reference as bonsai_reference
 from tests.e2e.corpus import is_corpus
 
 _PROMPTS = ("ordinary", "xhigh", "medium", "native-tool", "multi-turn")
@@ -396,15 +397,15 @@ def test_zero_baseline_logprob_is_rejected_without_division_error() -> None:
     record["baseline_logprobs"][0] = 0.0
     record["candidate_logprobs"][0] = 1.0
 
-    observed = bonsai._observed_delta([record])
-    assert not bonsai._tolerance_covers(
+    observed = bonsai_reference._observed_delta([record])
+    assert not bonsai_reference._tolerance_covers(
         document["numerical_tolerances"]["q2_0_vs_default_packing"],
         observed,
     )
     record["candidate_logprobs"][0] = 0.0
-    observed = bonsai._observed_delta([record])
+    observed = bonsai_reference._observed_delta([record])
     assert observed[1] == 0.0
-    assert bonsai._tolerance_covers(
+    assert bonsai_reference._tolerance_covers(
         document["numerical_tolerances"]["q2_0_vs_default_packing"],
         observed,
     )

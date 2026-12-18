@@ -12,8 +12,6 @@ from tests.e2e.corpus import (
 )
 
 from .reference import (
-    _observed_delta,
-    _tolerance_covers,
     is_bonsai_corpus,
     is_reference,
     load_bonsai_corpus,
@@ -25,8 +23,6 @@ __all__ = [
     "CorpusCase",
     "SamplingDefaults",
     "TargetIdentity",
-    "_observed_delta",
-    "_tolerance_covers",
     "finite_number",
     "is_bonsai_corpus",
     "is_model_inventory",
