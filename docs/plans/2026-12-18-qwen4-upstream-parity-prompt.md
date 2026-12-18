@@ -85,7 +85,7 @@ One upstream-tested artifact is:
 Qwen4-35B-A3B-Q4_K-Routed-BF16.gguf
 ```
 
-This artifact differs from the old Satyrn target `Qwen4-35B-A3B-Q4_K_M.gguf` in its Q5_0 n-grams and tensor layout. Do not promise support for the old artifact after migration without evidence. Record the choice to retain the old artifact or adopt the upstream artifact in the specification and migration notes.
+The old Satyrn target `Qwen4-35B-A3B-Q4_K_M.gguf` stores Q5_0 n-grams. The upstream artifact stores the BF16 n-gram table. Their tensor layouts also differ. Do not promise support for the old artifact after migration without evidence. Record the choice to retain the old artifact or adopt the upstream artifact in the specification and migration notes.
 
 ### 3. Use Automatic Exact Sampling for Qwen4 MTP
 
