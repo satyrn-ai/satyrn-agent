@@ -55,6 +55,9 @@ The current review providers are DeepSeek and Kimi. A change to a review
 provider or model requires the license and terms review that ADR 0001
 requires.
 
+Satyrn ADR numbering is independent of ds4-py ADR numbering. For example,
+ds4-py ADR 0002 is its tool-approval policy.
+
 ## Options considered
 
 - Strict ban (ADR 0001). No frontier consultation in any form.
