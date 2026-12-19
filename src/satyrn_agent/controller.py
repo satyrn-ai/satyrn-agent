@@ -349,7 +349,7 @@ class RuntimeController:
         if not isinstance(inner, FunctionToolResultEvent):
             return
         part = inner.part
-        if part.outcome == "success" and part.tool_name in {"write_file", "edit_file"}:
+        if part.outcome == "success" and part.tool_name in {"write_file", "edit_file", "write", "edit"}:
             self.think_hook.suppress_thinking()
 
     def _session_start(self, event: SessionEvent) -> None:

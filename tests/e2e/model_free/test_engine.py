@@ -246,6 +246,8 @@ def test_qwen4_uses_native_sampling_defaults_without_legacy_merge() -> None:
     assert policy.top_p == pytest.approx(0.8)
     assert policy.min_p == 0.0
     assert policy.presence_penalty == 1.5
+    session.set_think(ThinkMode.HIGH)
+    assert session.engine.sampling_defaults.presence_penalty == 0.0
     assert not any(call["op"] == "sampling_defaults" for call in native.call_log)
 
 
@@ -256,8 +258,12 @@ def test_qwen4_preserves_explicit_zero_sampling_overrides() -> None:
     )
     wrapper = satyrn_agent.open("scenario.gguf", native=native, config=config, think=ThinkMode.NONE)
 
-    policy = wrapper.session().engine.sampling_defaults
+    session = wrapper.session()
+    policy = session.engine.sampling_defaults
+    assert (policy.temperature, policy.top_k, policy.top_p, policy.min_p) == (0.0, 0, 0.0, 0.0)
 
+    session.set_think(ThinkMode.HIGH)
+    policy = session.engine.sampling_defaults
     assert (policy.temperature, policy.top_k, policy.top_p, policy.min_p) == (0.0, 0, 0.0, 0.0)
 
 

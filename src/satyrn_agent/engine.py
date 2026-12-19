@@ -48,6 +48,7 @@ class SatyrnEngine:
         self._think = think
         self._interactive = interactive
         self._embedded_mtp = embedded_mtp
+        self._presence_penalty: float | None = None
         self._session: Session | None = None
         self._native = CtypesDFlashNative(engine.native)
         self._finished_step: DecodeStep | None = None
@@ -56,6 +57,7 @@ class SatyrnEngine:
 
     def configure_sampling(self, options: EngineOpenOptions) -> SamplingPolicy:
         """Apply generic CLI sampling through ds4-py's override owner."""
+        self._presence_penalty = options.presence_penalty
         return self._engine.configure_sampling(
             temperature=options.temperature,
             top_k=options.top_k,
@@ -99,6 +101,14 @@ class SatyrnEngine:
                 vocab_size=self._engine.info.vocab_size,
             )
             session.add_logits_hook(self._controller.think_hook)
+            self._engine.configure_sampling(
+                temperature=self._config.sampling.temperature,
+                top_k=self._config.sampling.top_k,
+                top_p=self._config.sampling.top_p,
+                min_p=self._config.sampling.min_p,
+                presence_penalty=self._presence_penalty,
+                seed=self._seed,
+            )
             session.set_think(think)
             if self._embedded_mtp and model_family is ModelFamily.QWEN4_35B:
                 raise ConfigurationError(  # noqa: TRY301 - Use the guarded setup cleanup.

@@ -82,7 +82,12 @@ class SatyrnAgentExtension:
         except BaseException:
             wrapper.close()
             raise
-        return ConfiguredSession(session=session, sampling=wrapper.sampling_defaults, close=wrapper.close)
+        return ConfiguredSession(
+            session=session,
+            sampling=wrapper.sampling_defaults,
+            close=wrapper.close,
+            sampling_provider=lambda: wrapper.sampling_defaults,
+        )
 
     def configure_commands(self, registry: SlashCommandRegistry, runtime: AgentRuntime) -> None:
         if self._wrapper is not None:

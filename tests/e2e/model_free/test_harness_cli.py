@@ -623,6 +623,30 @@ def test_qwen4_cli_explicit_overrides_survive_think_re_resolution(
         assert not any(call["op"] == "sampling_defaults" for call in native.call_log)
 
 
+def test_agent_request_uses_current_policy_after_public_think_change(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    native = ScenarioFakeNative({"script": [0], "calls": [], "model_family": "qwen4_35b"})
+    with open_harness(tmp_path, native, ["--dflash", "off"], monkeypatch) as harness:
+        session = harness.runtime.model.session
+        session.set_think(ThinkMode.NONE)
+        current = harness.wrappers[0].sampling_defaults
+        request_policy = harness.runtime.model._request_config({})[0]
+        assert request_policy == current
+
+
+def test_qwen4_project_sampling_survives_think_re_resolution(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    (tmp_path / "pyproject.toml").write_text(
+        "[tool.satyrn.sampling]\ntemperature = 0.0\ntop_k = 0\ntop_p = 0.0\nmin_p = 0.0\n"
+    )
+    native = ScenarioFakeNative({"script": [0], "calls": [], "model_family": "qwen4_35b"})
+    with open_harness(tmp_path, native, ["--dflash", "off"], monkeypatch) as harness:
+        session = harness.runtime.model.session
+        session.set_think(ThinkMode.HIGH)
+        policy = harness.wrappers[0].sampling_defaults
+        assert (policy.temperature, policy.top_k, policy.top_p, policy.min_p) == (0.0, 0, 0.0, 0.0)
+
+
 def test_open_session_closes_wrapper_when_sampling_fails() -> None:
     class FailingWrapper:
         def __init__(self) -> None:
@@ -757,6 +781,29 @@ def test_non_success_write_outcomes_do_not_suppress_thinking(
 
         result_index = _tool_result_index(events, "read_file")
         assert _thinking_starts(events[result_index:])
+
+
+@pytest.mark.parametrize("tool_name", ["write_file", "edit_file", "write", "edit"])
+def test_successful_write_tool_names_suppress_thinking(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, tool_name: str
+) -> None:
+    native = native_for_thinking_tool_exchange("read_file", {"path": "README.md"})
+    (tmp_path / "README.md").write_text("contents")
+    argv = ["--dflash", "off", "--think-budget", "4096", "--think-until-first-write"]
+
+    with open_harness(tmp_path, native, argv, monkeypatch) as harness:
+        events: list[SessionEvent] = []
+        harness.runtime.on_event(events.append, kinds={"agent_event"})
+        part = ToolReturnPart(tool_name, "written", tool_call_id="synthetic", outcome="success")
+
+        def inject_after_reset(event: SessionEvent) -> None:
+            harness.runtime.model.session.emit("agent_event", event=FunctionToolResultEvent(part=part))
+
+        harness.runtime.on_event(inject_after_reset, kinds={"run_start"})
+        asyncio.run(harness.runtime.run("read"))
+
+        result_index = _tool_result_index(events, "read_file")
+        assert not _thinking_starts(events[result_index:])
 
 
 def test_successful_shell_result_does_not_suppress_thinking(
