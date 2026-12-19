@@ -28,7 +28,7 @@ series in addition to the test suite.
 ## Agent package
 
 The package uses the ds4-py companion APIs at commit
-`99266acc69fe924b40480c89c8f30180ced77fbc` with the `agent` extra. Installing it registers eight
+`e6b6645da33aa1c7f7d0866d9f39edb92d39b480` with the `agent` extra. Installing it registers eight
 optional bindings through `ds4py.bindings`. Rebuild the ds4 ABI manifest after
 installing or updating the package so the new probes are recorded.
 

@@ -333,6 +333,17 @@ async def turn_end(self, event):
 
 
 DS4Plugin.on_turn_end = turn_end
+_real_conversation_changed = DS4Plugin.on_conversation_changed
+
+
+async def conversation_changed(self, event):
+    result = await _real_conversation_changed(self, event)
+    if os.environ.get("SATYRN_TEST_PAX_LIFECYCLE") == "1":
+        record("conversation", operation=event.reason, fork_kind=event.fork_kind, title=event.title)
+    return result
+
+
+DS4Plugin.on_conversation_changed = conversation_changed
 """
 
 
@@ -382,6 +393,7 @@ min_p = 0.2
             "PYTHONPATH": os.pathsep.join(pythonpath),
             "PYTHONUNBUFFERED": "1",
             "SATYRN_TEST_PAX_EVENTS": str(events_path),
+            "SATYRN_TEST_PAX_LIFECYCLE": "1",
             "XDG_CONFIG_HOME": str(home / "config"),
             "XDG_STATE_HOME": str(home / "state"),
         }
@@ -406,30 +418,14 @@ min_p = 0.2
         "0",
         "--dflash",
         "on",
-        "--drafter",
-        "cli-drafter.gguf",
-        "--draft-tokens",
-        "0",
         "--think-budget",
         "12",
         "--think-bias",
         "3.5",
         "--mtp",
         "off",
-        "--builtin-mtp-draft-tokens",
-        "0",
-        "--mtp-p-min",
-        "0",
         "--reasoning-effort",
         "medium",
-        "--temp",
-        "0",
-        "--top-k",
-        "0",
-        "--top-p",
-        "0",
-        "--min-p",
-        "0",
         "--read-only",
     ]
 
@@ -447,14 +443,14 @@ min_p = 0.2
     assert opened["interactive"] is False
     assert opened["config"] == {
         "dflash": "on",
-        "drafter_path": str(project / "cli-drafter.gguf"),
-        "draft_tokens": 0,
+        "drafter_path": str(project / "project-drafter.gguf"),
+        "draft_tokens": 7,
         "think_budget": {"max_tokens": 12, "bias": 3.5, "close": "bias", "until_first_write": False},
         "mtp": "off",
-        "builtin_mtp_draft_tokens": 0,
-        "mtp_p_min": 0.0,
+        "builtin_mtp_draft_tokens": 4,
+        "mtp_p_min": 0.2,
         "reasoning_effort": "medium",
-        "sampling": {"temperature": 0.0, "top_k": 0, "top_p": 0.0, "min_p": 0.0},
+        "sampling": {"temperature": 0.8, "top_k": 40, "top_p": 0.9, "min_p": 0.2},
     }
     session = next(event for event in events if event["event"] == "session")
     assert session["dflash"] == "dflash: on, accept — (0/0)"
@@ -465,9 +461,15 @@ min_p = 0.2
     assert "dflash: on, accept — (0/0)" in contributions["status"]
     assert "mtp: off, accept — (0/0)" in contributions["status"]
     identity = [event for event in events if event["event"] in {"before-identity", "after-identity"}]
-    assert [event["event"] for event in identity[:2]] == ["before-identity", "after-identity"]
-    assert identity[1]["dflash"] == "dflash: on, accept — (0/0)"
+    assert [event["event"] for event in identity] == ["before-identity", "after-identity"]
+    assert identity[1]["dflash"] == "dflash: on, accept 62.5% (10/16)"
     assert identity[1]["think"] == "think budget 12 tokens, bias 3.5, close bias, until first write off"
+    conversation = [event for event in events if event["event"] == "conversation"]
+    assert [(event["operation"], event["fork_kind"]) for event in conversation] == [("title", None)]
+    turn = next(event for event in events if event["event"] == "turn")
+    assert turn["dflash"] == "dflash: on, accept 28.2% (11/39)"
+    assert turn["mtp"] == "mtp: off, accept 50.0% (4/8)"
+    assert turn["think"] == "think budget 12 tokens, bias 3.5, close bias, until first write off"
 
 
 def test_real_pax_child_uses_domain_defaults(tmp_path: Path) -> None:

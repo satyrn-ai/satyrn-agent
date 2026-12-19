@@ -8,8 +8,12 @@ version = "0.1.0"
 description = "Downstream Satyrn agent and ds4 patch tooling"
 requires-python = ">=3.14"
 dependencies = [
-  "ds4py[agent] @ git+https://github.com/rochecompaan/ds4-py.git@c1d01e52828bdf80575a86398a150f05d180f747",
-  "pydantic-ai-slim==2.79.0",
+  "ds4py[agent] @ git+https://github.com/rochecompaan/ds4-py.git@e6b6645da33aa1c7f7d0866d9f39edb92d39b480",
+  """\
+  pydantic-ai-slim @ \
+  git+https://github.com/rochecompaan/pydantic-ai@396e93f27c3c4e44513f2471cc90ba0fd5d57348#subdirectory=pydantic_ai_sli\
+  m\
+  """,
   "typing-extensions>=4.16.0,<5",
 ]
 scripts.satyrn-agent = "satyrn_agent.cli:main"
@@ -26,10 +30,6 @@ dev = [
   "ruff>=0.17.3",
   "ty==0.0.95",
 ]
-
-[tool.uv]
-# Keep the temporary Pax Git backport from selecting its development Harness/core workspace.
-no-sources-package = [ "pydantic-ai-harness", "pydantic-ai-slim" ]
 
 [tool.ruff]
 line-length = 120
