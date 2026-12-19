@@ -20,8 +20,9 @@ open-weight models. Production configuration must not depend on OpenAI,
 Anthropic, or Gemini models.
 
 A human developer or reviewer can consult a frontier-lab model as a last
-resort. The human must first get an open-weight model review. Coding agent
-sessions that work directly with the repository must not consult a
+resort. The human must first get an open-weight model review. The human must
+complete that review and work through its findings before the consultation.
+Coding agent sessions that work directly with the repository must not consult a
 frontier-lab model, directly or through subagents. This human consultation is
 the only exception to the open-weight requirement.
 
@@ -96,8 +97,9 @@ This ADR has these consequences:
 - Self-hosted and hosted inference are allowed for an open-weight model. Its
   current license and service terms must permit Satyrn's intended harness
   development and fine-tuning use. Record that review with the model choice.
-- A human can consult a frontier-lab model only as a last resort, after an
-  open-weight model review.
+- A human can consult a frontier-lab model only as a last resort. The
+  open-weight model review must be complete and the human must work through its
+  findings first.
 - Coding agent sessions that work directly with the repository must not consult
   frontier-lab models, directly or through subagents.
 - No frontier text, code, patches, tests, review findings, or wording enters
