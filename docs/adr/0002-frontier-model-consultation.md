@@ -9,8 +9,8 @@ model-assisted development and review. This ADR supersedes
 [ADR 0001](0001-use-open-weight-models.md).
 
 A human developer or reviewer can consult a frontier-lab model as a last
-resort. The human must discuss the idea with an open-weight model first.
-Coding agent sessions that work directly with the repository must not consult a
+resort. The human must first get an open-weight model review. Coding agent
+sessions that work directly with the repository must not consult a
 frontier-lab model, directly or through subagents.
 
 Frontier output can inform ideas, spotted flaws, and design direction. Do not
@@ -20,8 +20,9 @@ below. Do not rely on frontier output directly.
 
 When a human consults a frontier-lab model, the human or the model writes the
 conclusions in a Markdown file. A human must review the file. The file names the
-model and provider. Include the file in the pull request review evidence for
-full disclosure.
+frontier model and provider, the open-weight model and provider used in the
+prior review, and the date. Include the file in the pull request review
+evidence for full disclosure.
 
 The human decides how to bring the conclusions into the open-weight workflow.
 The human can add the Markdown file as material in the current session or in a
@@ -76,7 +77,8 @@ requires.
 - No frontier text, code, patches, tests, review findings, or wording enters
   the repository or the review record, except the disclosed Markdown file.
 - A human or the frontier model writes the Markdown file, and a human must
-  review it. The file names the model and provider. The human includes the file
-  in the PR review evidence.
+  review it. The file names the frontier model and provider, the open-weight
+  model and provider, and the date. The human includes the file in the PR review
+  evidence.
 - The human brings the Markdown file into the open-weight workflow. A human or
   an open-weight model derives each finding again before a commit or post.
