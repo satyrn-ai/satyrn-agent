@@ -6,7 +6,7 @@ import threading
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Protocol
 
-from ds4py.engine.decode import Verdict
+from ds4py.engine.decode import PlainStep, Verdict
 from ds4py.errors import EngineError
 from typing_extensions import sentinel
 
@@ -59,6 +59,7 @@ class Recorder:
 class _PendingAnchor:
     token: int
     before_rng: int
+    presence_penalty: float
 
 
 @dataclass(slots=True)
@@ -105,8 +106,7 @@ class SpeculativeStep:
         while not ctx.finalized and not ctx.cancelled():
             block_start_rng = ctx.rng.value
             pending = self._anchor(session, ctx) if pending is None else pending
-            if ctx.is_stop(pending.token):
-                ctx.accept(pending.token)
+            if not self._accept_anchor(session, ctx, pending):
                 return
 
             block = _BlockState(pending.token)
@@ -158,6 +158,20 @@ class SpeculativeStep:
             ctx.rng.value = pending.before_rng
             ctx.finish("interrupted")
 
+    @staticmethod
+    def _accept_anchor(session: SessionHandle, ctx: DecodeContext, pending: _PendingAnchor) -> bool:
+        if ctx.is_stop(pending.token):
+            ctx.accept(pending.token)
+            return False
+        if pending.presence_penalty == 0.0:
+            return True
+        verdict = ctx.accept(pending.token)
+        session.eval(pending.token)
+        verdict = ctx.commit(pending.token)
+        if verdict is not Verdict.STOP_AFTER:
+            PlainStep().run(session, ctx)
+        return False
+
     def _publish_block(
         self,
         session: SessionHandle,
@@ -205,7 +219,7 @@ class SpeculativeStep:
         token = session.sample(policy.temperature, policy.top_k, policy.top_p, policy.min_p, ctx.rng)
         if token < 0:
             raise EngineError("cannot sample DFlash anchor: the session state is not valid; sync first")
-        return _PendingAnchor(token, before)
+        return _PendingAnchor(token, before, policy.presence_penalty)
 
     def _scan_rows(
         self,

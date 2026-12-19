@@ -1,5 +1,6 @@
 from typing import cast
 
+import pytest
 from ds4py._native.protocol import SessionHandle
 from ds4py.engine.decode import Verdict
 from ds4py.engine.logits import LogitsView
@@ -65,8 +66,9 @@ def test_cancellation_before_later_row_keeps_accepted_draft() -> None:
     assert fixture.ctx.reason == "interrupted"
 
 
-def test_pre_finalized_context_is_a_noop() -> None:
-    fixture = make_decode([])
+@pytest.mark.parametrize("presence_penalty", [0.0, 1.5])
+def test_pre_finalized_context_is_a_noop(presence_penalty: float) -> None:
+    fixture = make_decode([], presence_penalty=presence_penalty)
     native = FakeDFlashNative(fixture.session)
     fixture.ctx.finish("done")
 
