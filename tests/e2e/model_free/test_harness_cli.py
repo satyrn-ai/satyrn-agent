@@ -10,6 +10,7 @@ import pytest
 from ds4py import ThinkMode
 from ds4py.agent_composition import EngineOpenOptions
 from ds4py.engine.decode import PlainStep
+from ds4py.engine.decode import SpeculativeStep as Ds4SpeculativeStep
 from ds4py.engine.lifecycle import SessionEvent
 from pydantic_ai.messages import (
     FunctionToolCallEvent,
@@ -571,16 +572,19 @@ def test_embedded_mtp_is_distinct_and_forwarded(tmp_path: Path, monkeypatch: pyt
         assert harness.opened[0]["embedded_mtp"] is enabled
 
 
-@pytest.mark.parametrize("argv", [["--embedded-mtp"], ["--mtp", "on"]])
-def test_qwen4_mtp_options_fail_during_harness_open(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, argv: list[str]
-) -> None:
+def test_qwen4_mtp_on_fails_during_harness_open(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     native = ScenarioFakeNative({"script": [0], "calls": [], "model_family": "qwen4_35b"})
     with (
         pytest.raises(ConfigurationError, match="MTP"),
-        open_harness(tmp_path, native, ["--dflash", "off", *argv], monkeypatch),
+        open_harness(tmp_path, native, ["--dflash", "off", "--mtp", "on"], monkeypatch),
     ):
         pass
+
+
+def test_qwen4_embedded_mtp_option_uses_native_step(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    native = ScenarioFakeNative({"script": [0], "calls": [], "model_family": "qwen4_35b"})
+    with open_harness(tmp_path, native, ["--dflash", "off", "--embedded-mtp"], monkeypatch) as harness:
+        assert isinstance(harness.wrappers[0].decode_step, Ds4SpeculativeStep)
 
 
 @pytest.mark.parametrize("mode", ["auto", "off"])
