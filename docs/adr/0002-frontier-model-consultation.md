@@ -1,13 +1,12 @@
 ---
-status: proposed
+status: accepted
 ---
 
 # Allow frontier-model consultation
 
 Satyrn Agent uses open-weight models for production inference and for
-model-assisted development and review, as
-[ADR 0001](0001-use-open-weight-models.md) requires. This ADR is standalone and
-suggestive. ADR 0001 remains accepted and controlling.
+model-assisted development and review. This ADR supersedes
+[ADR 0001](0001-use-open-weight-models.md).
 
 A human developer or reviewer can consult a frontier-lab model as a last
 resort. The human must discuss the idea with an open-weight model first.
@@ -69,7 +68,7 @@ requires.
 
 ## Consequences
 
-- ADR 0001 remains accepted and controlling.
+- ADR 0001 is superseded by this ADR.
 - A human can consult a frontier-lab model only as a last resort, after an
   open-weight model review.
 - Coding agent sessions that work directly with the repository must not consult
