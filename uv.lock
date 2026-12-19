@@ -570,7 +570,7 @@ wheels = [
 [[package]]
 name = "ds4py"
 version = "0.1.0"
-source = { git = "https://github.com/rochecompaan/ds4-py.git?rev=e6b6645da33aa1c7f7d0866d9f39edb92d39b480#e6b6645da33aa1c7f7d0866d9f39edb92d39b480" }
+source = { git = "https://github.com/rochecompaan/ds4-py.git?rev=b51d86e44d072b89467724032d18a84ce2c07063#b51d86e44d072b89467724032d18a84ce2c07063" }
 dependencies = [
     { name = "anyio" },
     { name = "typing-extensions" },
@@ -2355,7 +2355,7 @@ dev = [
 
 [package.metadata]
 requires-dist = [
-    { name = "ds4py", extras = ["agent"], git = "https://github.com/rochecompaan/ds4-py.git?rev=e6b6645da33aa1c7f7d0866d9f39edb92d39b480" },
+    { name = "ds4py", extras = ["agent"], git = "https://github.com/rochecompaan/ds4-py.git?rev=b51d86e44d072b89467724032d18a84ce2c07063" },
     { name = "pydantic-ai-slim", git = "https://github.com/rochecompaan/pydantic-ai?subdirectory=pydantic_ai_slim&rev=396e93f27c3c4e44513f2471cc90ba0fd5d57348" },
     { name = "typing-extensions", specifier = ">=4.16.0,<5" },
 ]

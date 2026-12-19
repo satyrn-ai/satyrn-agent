@@ -28,7 +28,7 @@ series in addition to the test suite.
 ## Agent package
 
 The package uses the ds4-py companion APIs at commit
-`e6b6645da33aa1c7f7d0866d9f39edb92d39b480` with the `agent` extra. Installing it registers eight
+`b51d86e44d072b89467724032d18a84ce2c07063` with the `agent` extra. Installing it registers eight
 optional bindings through `ds4py.bindings`. Rebuild the ds4 ABI manifest after
 installing or updating the package so the new probes are recorded.
 
@@ -155,6 +155,48 @@ Standard `/save`, `/compact`, and other ds4-py commands use the same runtime.
 There is no `--yolo` or tool-approval option. Tools execute under ds4-py's
 unchanged ADR 0002 policy, with `--read-only` available as a workspace limit.
 
+Download both files with the Hugging Face CLI. The `--revision` option selects
+the exact repository commit.
+
+```bash
+MODEL_DIR="$HOME/models"
+mkdir -p "$MODEL_DIR"
+
+hf download lmstudio-community/Qwen3.8-27B-GGUF Qwen3.8-27B-Q4_K_M.gguf \
+  --revision 5a7da681f60570ab5b439a587e912d2e5eddb582 \
+  --local-dir "$MODEL_DIR"
+hf download ggml-org/Qwen3.8-27B-GGUF dflash-Qwen3.8-27B-Q4_0.gguf \
+  --revision a316ea527fde32c12487be7574e2db5ac2ad2a7e \
+  --local-dir "$MODEL_DIR"
+
+printf '%s  %s\n' \
+  'e00082f779fa385cee8c68a3ec8833a75778cc87272240b942f74e0b8243e520' "$MODEL_DIR/Qwen3.8-27B-Q4_K_M.gguf" \
+  '0a994382adf17c720c9e5d4292f57344f3b445f058d3e9d5b0f601ae7d6ca3c4' "$MODEL_DIR/dflash-Qwen3.8-27B-Q4_0.gguf" \
+  | shasum -a 256 -c -
+```
+
+The `shasum` command must report `OK` for both files.
+
+Do not download the drafter from the current `main` revision. `ggml-org`
+updated `dflash-Qwen3.8-27B-Q4_0.gguf` on 2026-11-08. The new file has a
+different SHA-256 hash and fails the corpus identity check. Revision
+`a316ea527fde32c12487be7574e2db5ac2ad2a7e` contains the pinned drafter.
+
+The example under *Agent package* passes the target path to
+`satyrn_agent.open()`. It passes the drafter path through
+`SatyrnConfig(drafter_path=...)`.
+
+For the live acceptance tests, map the same files to these environment
+variables:
+
+```bash
+export SATYRN_TEST_MODEL="$HOME/models/Qwen3.8-27B-Q4_K_M.gguf"
+export SATYRN_TEST_DRAFTER="$HOME/models/dflash-Qwen3.8-27B-Q4_0.gguf"
+```
+
+See [tests/e2e/README.md](tests/e2e/README.md) for the other required inputs and
+the test command.
+
 ### Experimental Pax frontend
 
 The stock prompt-toolkit interface remains the default. Opt in to Pax explicitly
@@ -198,48 +240,6 @@ The Pax frontend rejects `--trace`, `--prefix-file`,
 `--context-strategy rolling` and its token-budget options. It supports one
 native session at a time without background execution. Pax remains experimental
 and opt-in; omit `--ui` or use `--ui stock` for the standard interface.
-
-Download both files with the Hugging Face CLI. The `--revision` option selects
-the exact repository commit.
-
-```bash
-MODEL_DIR="$HOME/models"
-mkdir -p "$MODEL_DIR"
-
-hf download lmstudio-community/Qwen3.8-27B-GGUF Qwen3.8-27B-Q4_K_M.gguf \
-  --revision 5a7da681f60570ab5b439a587e912d2e5eddb582 \
-  --local-dir "$MODEL_DIR"
-hf download ggml-org/Qwen3.8-27B-GGUF dflash-Qwen3.8-27B-Q4_0.gguf \
-  --revision a316ea527fde32c12487be7574e2db5ac2ad2a7e \
-  --local-dir "$MODEL_DIR"
-
-printf '%s  %s\n' \
-  'e00082f779fa385cee8c68a3ec8833a75778cc87272240b942f74e0b8243e520' "$MODEL_DIR/Qwen3.8-27B-Q4_K_M.gguf" \
-  '0a994382adf17c720c9e5d4292f57344f3b445f058d3e9d5b0f601ae7d6ca3c4' "$MODEL_DIR/dflash-Qwen3.8-27B-Q4_0.gguf" \
-  | shasum -a 256 -c -
-```
-
-The `shasum` command must report `OK` for both files.
-
-Do not download the drafter from the current `main` revision. `ggml-org`
-updated `dflash-Qwen3.8-27B-Q4_0.gguf` on 2026-11-08. The new file has a
-different SHA-256 hash and fails the corpus identity check. Revision
-`a316ea527fde32c12487be7574e2db5ac2ad2a7e` contains the pinned drafter.
-
-The example under *Agent package* passes the target path to
-`satyrn_agent.open()`. It passes the drafter path through
-`SatyrnConfig(drafter_path=...)`.
-
-For the live acceptance tests, map the same files to these environment
-variables:
-
-```bash
-export SATYRN_TEST_MODEL="$HOME/models/Qwen3.8-27B-Q4_K_M.gguf"
-export SATYRN_TEST_DRAFTER="$HOME/models/dflash-Qwen3.8-27B-Q4_0.gguf"
-```
-
-See [tests/e2e/README.md](tests/e2e/README.md) for the other required inputs and
-the test command.
 
 ## Bonsai 2.5 on CUDA
 

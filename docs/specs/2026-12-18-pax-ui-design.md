@@ -14,7 +14,7 @@ semantics.
 
 ## Current contract
 
-Ds4-py `c1d01e52828bdf80575a86398a150f05d180f747` accepts an importable
+Ds4-py `b51d86e44d072b89467724032d18a84ce2c07063` accepts an importable
 `AgentExtension` for Pax. The parent passes the extension class and original
 argument list to the child. The child constructs the extension without
 arguments, resolves its project and CLI configuration, and calls the existing
@@ -28,12 +28,12 @@ acceptance metrics, status text, and identity reset/retention behavior.
 
 ## Approach
 
-Pin ds4-py to the merged extension-aware revision and move the direct
-`pydantic-ai-slim` pin to the compatible 2.79.0 release. Ds4-py's `agent` extra
-supplies Harness 0.79.0 and a temporary Pax 0.79.0 backport at
-`rochecompaan/pydantic-ai@2e6531d27688dac851c2e8e79776556b95b0dd94`.
-Satyrn's `no-sources-package` setting keeps Harness and core on PyPI rather than
-resolving the backport's development workspace. Release cleanup is tracked by
+Pin ds4-py to the reviewed extension-aware revision and pin
+`pydantic-ai-slim` directly to upstream PR head
+`rochecompaan/pydantic-ai@396e93f27c3c4e44513f2471cc90ba0fd5d57348`.
+Ds4-py's `agent` extra resolves Harness and Pax from that same commit, keeping
+all three packages coherent at their 0.82.1 development versions. Satyrn needs
+no uv source override. Release cleanup is tracked by
 [ds4-py#70](https://github.com/rochecompaan/ds4-py/issues/70). Satyrn does not
 add separate Pax entry points or launchers.
 

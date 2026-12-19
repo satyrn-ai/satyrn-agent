@@ -156,195 +156,53 @@ def test_foreground_host_fork_retains_satyrn_controls_and_metrics(
         _assert_pax_controls(harness, expected)
 
 
-_PAX_SITE_CUSTOMIZE = r"""
-import json
-import os
-import threading
-from pathlib import Path
-
-import satyrn_agent
-import satyrn_agent.cli
-from ds4py.pax_plugin import DS4Plugin
-from pydantic_ai_pax.commands import Command
-from satyrn_agent.controller import RuntimeController
-from satyrn_agent.engine import SatyrnEngine
-from tests.e2e.model_free._harness import native_for_dflash
-
-_events = Path(os.environ["SATYRN_TEST_PAX_EVENTS"])
+_PAX_SITE_CUSTOMIZE_SOURCE = Path(__file__).with_name("_pax_child_sitecustomize.py")
 
 
-def record(event, **fields):
-    with _events.open("a", encoding="utf-8") as stream:
-        stream.write(json.dumps({"event": event, **fields}, default=str) + "\n")
-
-
-_native = native_for_dflash("thought</think>pax child answer")
-_native.config["has_reasoning_effort"] = True
-_native.cancel_event = threading.Event()
-_real_open = satyrn_agent.open
-
-
-def open_fake(model="ds4flash.gguf", **kwargs):
-    config = kwargs["config"]
-    budget = config.think_budget
-    record(
-        "open",
-        model=str(model),
-        ctx=kwargs["ctx"],
-        tokens=kwargs.get("tokens"),
-        backend=kwargs["backend"],
-        think=kwargs["think"],
-        seed=kwargs["seed"],
-        interactive=kwargs["interactive"],
-        config={
-            "dflash": config.dflash.value,
-            "drafter_path": str(config.drafter_path),
-            "draft_tokens": config.draft_tokens,
-            "think_budget": None
-            if budget is None
-            else {
-                "max_tokens": budget.max_tokens,
-                "bias": budget.bias,
-                "close": budget.close.value,
-                "until_first_write": budget.until_first_write,
-            },
-            "mtp": config.mtp.value,
-            "builtin_mtp_draft_tokens": config.builtin_mtp_draft_tokens,
-            "mtp_p_min": config.mtp_p_min,
-            "reasoning_effort": None if config.reasoning_effort is None else config.reasoning_effort.value,
-            "sampling": {
-                "temperature": config.sampling.temperature,
-                "top_k": config.sampling.top_k,
-                "top_p": config.sampling.top_p,
-                "min_p": config.sampling.min_p,
-            },
-        },
+def _pax_child_env(tmp_path: Path, *, lifecycle: bool, interactive: bool = False) -> tuple[Path, Path, dict[str, str]]:
+    project = tmp_path / "project"
+    project.mkdir()
+    home = tmp_path / "pax-home"
+    SettingsStore(home / "config" / "pydantic-ai-pax" / "config.db").set_workspace_trust(project, trusted=True)
+    fake_modules = tmp_path / "fake-modules"
+    fake_modules.mkdir()
+    (fake_modules / "sitecustomize.py").write_text(_PAX_SITE_CUSTOMIZE_SOURCE.read_text())
+    events_path = tmp_path / "pax-events.jsonl"
+    repository = Path(__file__).resolve().parents[3]
+    pythonpath = [str(fake_modules), str(repository)]
+    existing = os.environ.get("PYTHONPATH")
+    if existing is not None and existing != "":
+        pythonpath.append(existing)
+    env = os.environ.copy()
+    env.update(
+        {
+            "DS4_PAX_HOME": str(home),
+            "HOME": str(tmp_path),
+            "PYTHONPATH": os.pathsep.join(pythonpath),
+            "PYTHONUNBUFFERED": "1",
+            "SATYRN_TEST_PAX_EVENTS": str(events_path),
+            "XDG_CONFIG_HOME": str(home / "config"),
+            "XDG_STATE_HOME": str(home / "state"),
+        }
     )
-    return _real_open(model, native=_native, cancel=_native.cancel_event, **kwargs)
+    if lifecycle:
+        env["SATYRN_TEST_PAX_LIFECYCLE"] = "1"
+    if interactive:
+        env.update({"COLUMNS": "140", "LINES": "35", "TERM": "xterm-256color"})
+    return project, events_path, env
 
 
-satyrn_agent.cli.open_satyrn = open_fake
-_real_session = SatyrnEngine.session
+def _pax_command(*args: str, interactive: bool = False) -> list[str]:
+    command = [str(Path(sys.executable).with_name("satyrn-agent")), "--ui", "pax"]
+    if not interactive:
+        command.extend(["--non-interactive", "--prompt", "hello"])
+    return [*command, *args]
 
 
-def configured_session(self):
-    session = _real_session(self)
-    if os.environ.get("SATYRN_TEST_PAX_LIFECYCLE") == "1":
-        _controllers.append(self.controller)
-    record(
-        "session",
-        dflash=self.controller.status_text(),
-        mtp=self.controller.mtp_status_text(),
-        think=self.controller.set_think_budget(),
-    )
-    return session
-
-
-SatyrnEngine.session = configured_session
-_controllers = []
-_seeded = False
-_real_before = RuntimeController.before_identity_change
-_real_after = RuntimeController.after_identity_change
-
-
-def before_identity(self):
-    record("before-identity")
-    return _real_before(self)
-
-
-def after_identity(self):
-    global _seeded
-    result = _real_after(self)
-    if os.environ.get("SATYRN_TEST_PAX_LIFECYCLE") == "1" and not _seeded:
-        self.state.recorder.committed(16, 10, replacement=False, discarded=6)
-        self.state.mtp_recorder.committed(8, 4, replacement=False, discarded=4)
-        _seeded = True
-    record(
-        "after-identity",
-        dflash=self.status_text(),
-        think=self.set_think_budget(),
-    )
-    return result
-
-
-RuntimeController.before_identity_change = before_identity
-RuntimeController.after_identity_change = after_identity
-_real_get_commands = DS4Plugin.get_commands
-
-
-def get_commands(self):
-    commands = _real_get_commands(self)
-    if os.environ.get("SATYRN_TEST_PAX_LIFECYCLE") == "1":
-
-        async def lifecycle(args):
-            operation = args[0]
-            conversation = self.host.conversation
-            if operation == "fork-full":
-                await conversation.fork()
-            elif operation == "fork-truncated":
-                await conversation.fork(message_count=int(args[1]))
-            elif operation == "clear":
-                await conversation.clear()
-            elif operation == "resume":
-                await conversation.resume(args[1])
-            else:
-                raise ValueError(operation)
-            controller = _controllers[-1]
-            record(
-                "lifecycle",
-                operation=operation,
-                conversation_id=conversation.conversation_id,
-                message_count=len(conversation.messages),
-                dflash=controller.status_text(),
-                mtp=controller.mtp_status_text(),
-                think=controller.set_think_budget(),
-            )
-            return f"lifecycle {operation} {conversation.conversation_id}"
-
-        commands = (
-            *commands,
-            Command(name="satyrn-test", description="Drive the real lifecycle for this test", handler=lifecycle),
-        )
-    record(
-        "contributions",
-        commands=[command.name for command in commands],
-        status=[segment() for segment in self.get_status_segments()],
-    )
-    return commands
-
-
-DS4Plugin.get_commands = get_commands
-_real_turn_end = DS4Plugin.on_turn_end
-
-
-async def turn_end(self, event):
-    result = await _real_turn_end(self, event)
-    if os.environ.get("SATYRN_TEST_PAX_LIFECYCLE") == "1":
-        controller = _controllers[-1]
-        record(
-            "turn",
-            conversation_id=self.host.conversation.conversation_id,
-            message_count=len(self.host.conversation.messages),
-            dflash=controller.status_text(),
-            mtp=controller.mtp_status_text(),
-            think=controller.set_think_budget(),
-        )
-    return result
-
-
-DS4Plugin.on_turn_end = turn_end
-_real_conversation_changed = DS4Plugin.on_conversation_changed
-
-
-async def conversation_changed(self, event):
-    result = await _real_conversation_changed(self, event)
-    if os.environ.get("SATYRN_TEST_PAX_LIFECYCLE") == "1":
-        record("conversation", operation=event.reason, fork_kind=event.fork_kind, title=event.title)
-    return result
-
-
-DS4Plugin.on_conversation_changed = conversation_changed
-"""
+def _run_pax_child(command: list[str], project: Path, env: dict[str, str]) -> None:
+    result = subprocess.run(command, cwd=project, env=env, capture_output=True, text=True, timeout=90, check=False)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "pax child answer" in result.stdout
 
 
 def _child_events(path: Path) -> list[dict[str, Any]]:
@@ -353,8 +211,7 @@ def _child_events(path: Path) -> list[dict[str, Any]]:
 
 
 def test_real_pax_child_composes_satyrn_and_registers_contributions(tmp_path: Path) -> None:
-    project = tmp_path / "project"
-    project.mkdir()
+    project, events_path, env = _pax_child_env(tmp_path, lifecycle=True)
     (project / "pyproject.toml").write_text(
         """
 [tool.satyrn]
@@ -374,43 +231,11 @@ top_p = 0.9
 min_p = 0.2
 """
     )
-    home = tmp_path / "pax-home"
-    SettingsStore(home / "config" / "pydantic-ai-pax" / "config.db").set_workspace_trust(project, trusted=True)
-    fake_modules = tmp_path / "fake-modules"
-    fake_modules.mkdir()
-    (fake_modules / "sitecustomize.py").write_text(_PAX_SITE_CUSTOMIZE)
-    events_path = tmp_path / "pax-events.jsonl"
-    repository = Path(__file__).resolve().parents[3]
-    pythonpath = [str(fake_modules), str(repository)]
-    existing = os.environ.get("PYTHONPATH")
-    if existing is not None and existing != "":
-        pythonpath.append(existing)
-    env = os.environ.copy()
-    env.update(
-        {
-            "DS4_PAX_HOME": str(home),
-            "HOME": str(tmp_path),
-            "PYTHONPATH": os.pathsep.join(pythonpath),
-            "PYTHONUNBUFFERED": "1",
-            "SATYRN_TEST_PAX_EVENTS": str(events_path),
-            "SATYRN_TEST_PAX_LIFECYCLE": "1",
-            "XDG_CONFIG_HOME": str(home / "config"),
-            "XDG_STATE_HOME": str(home / "state"),
-        }
-    )
-    command = [
-        str(Path(sys.executable).with_name("satyrn-agent")),
-        "--ui",
-        "pax",
-        "--non-interactive",
-        "--prompt",
-        "hello",
+    command = _pax_command(
         "--model",
         "custom.gguf",
         "--ctx",
         "65536",
-        "--tokens",
-        "123",
         "--metal",
         "--think",
         "high",
@@ -427,12 +252,8 @@ min_p = 0.2
         "--reasoning-effort",
         "medium",
         "--read-only",
-    ]
-
-    result = subprocess.run(command, cwd=project, env=env, capture_output=True, text=True, timeout=90, check=False)
-
-    assert result.returncode == 0, result.stdout + result.stderr
-    assert "pax child answer" in result.stdout
+    )
+    _run_pax_child(command, project, env)
     events = _child_events(events_path)
     opened = next(event for event in events if event["event"] == "open")
     assert opened["model"] == "custom.gguf"
@@ -473,47 +294,9 @@ min_p = 0.2
 
 
 def test_real_pax_child_uses_domain_defaults(tmp_path: Path) -> None:
-    project = tmp_path / "project"
-    project.mkdir()
-    home = tmp_path / "pax-home"
-    SettingsStore(home / "config" / "pydantic-ai-pax" / "config.db").set_workspace_trust(project, trusted=True)
-    fake_modules = tmp_path / "fake-modules"
-    fake_modules.mkdir()
-    (fake_modules / "sitecustomize.py").write_text(_PAX_SITE_CUSTOMIZE)
-    events_path = tmp_path / "pax-events.jsonl"
-    repository = Path(__file__).resolve().parents[3]
-    pythonpath = [str(fake_modules), str(repository)]
-    existing = os.environ.get("PYTHONPATH")
-    if existing is not None and existing != "":
-        pythonpath.append(existing)
-    env = os.environ.copy()
-    env.update(
-        {
-            "DS4_PAX_HOME": str(home),
-            "HOME": str(tmp_path),
-            "PYTHONPATH": os.pathsep.join(pythonpath),
-            "PYTHONUNBUFFERED": "1",
-            "SATYRN_TEST_PAX_EVENTS": str(events_path),
-            "XDG_CONFIG_HOME": str(home / "config"),
-            "XDG_STATE_HOME": str(home / "state"),
-        }
-    )
-    command = [
-        str(Path(sys.executable).with_name("satyrn-agent")),
-        "--ui",
-        "pax",
-        "--non-interactive",
-        "--prompt",
-        "hello",
-        "--model",
-        "custom.gguf",
-        "--read-only",
-    ]
-
-    result = subprocess.run(command, cwd=project, env=env, capture_output=True, text=True, timeout=90, check=False)
-
-    assert result.returncode == 0, result.stdout + result.stderr
-    assert "pax child answer" in result.stdout
+    project, events_path, env = _pax_child_env(tmp_path, lifecycle=False)
+    command = _pax_command("--model", "custom.gguf", "--read-only")
+    _run_pax_child(command, project, env)
     events = _child_events(events_path)
     opened = next(event for event in events if event["event"] == "open")
     assert opened["config"] == {
@@ -538,39 +321,8 @@ def test_real_pax_child_uses_domain_defaults(tmp_path: Path) -> None:
 
 def test_real_pax_child_lifecycle_retains_controls_and_metrics(tmp_path: Path) -> None:
     """Title and fork keep Satyrn state; clear and resume restore the configured state."""
-    project = tmp_path / "project"
-    project.mkdir()
-    home = tmp_path / "pax-home"
-    SettingsStore(home / "config" / "pydantic-ai-pax" / "config.db").set_workspace_trust(project, trusted=True)
-    fake_modules = tmp_path / "fake-modules"
-    fake_modules.mkdir()
-    (fake_modules / "sitecustomize.py").write_text(_PAX_SITE_CUSTOMIZE)
-    events_path = tmp_path / "pax-events.jsonl"
-    repository = Path(__file__).resolve().parents[3]
-    pythonpath = [str(fake_modules), str(repository)]
-    existing = os.environ.get("PYTHONPATH")
-    if existing is not None and existing != "":
-        pythonpath.append(existing)
-    env = os.environ.copy()
-    env.update(
-        {
-            "COLUMNS": "140",
-            "DS4_PAX_HOME": str(home),
-            "HOME": str(tmp_path),
-            "LINES": "35",
-            "PYTHONPATH": os.pathsep.join(pythonpath),
-            "PYTHONUNBUFFERED": "1",
-            "SATYRN_TEST_PAX_EVENTS": str(events_path),
-            "SATYRN_TEST_PAX_LIFECYCLE": "1",
-            "TERM": "xterm-256color",
-            "XDG_CONFIG_HOME": str(home / "config"),
-            "XDG_STATE_HOME": str(home / "state"),
-        }
-    )
-    command = [
-        str(Path(sys.executable).with_name("satyrn-agent")),
-        "--ui",
-        "pax",
+    project, events_path, env = _pax_child_env(tmp_path, lifecycle=True, interactive=True)
+    command = _pax_command(
         "--model",
         "custom.gguf",
         "--dflash",
@@ -582,7 +334,8 @@ def test_real_pax_child_lifecycle_retains_controls_and_metrics(tmp_path: Path) -
         "--mtp",
         "off",
         "--read-only",
-    ]
+        interactive=True,
+    )
     retained = {
         "dflash": "dflash: off, accept 62.5% (10/16)",
         "mtp": "mtp: auto/off, accept 50.0% (4/8)",
