@@ -1,5 +1,7 @@
 ---
 status: accepted
+date: 2026-12-19
+deciders: Project owner, with frontier-consultation scope approved in PR #76
 ---
 
 # Allow frontier-model consultation
@@ -13,10 +15,11 @@ resort. The human must first get an open-weight model review. Coding agent
 sessions that work directly with the repository must not consult a
 frontier-lab model, directly or through subagents.
 
-Frontier output can inform ideas, spotted flaws, and design direction. Do not
-copy text, code, patches, tests, review findings, or wording. Do not commit or
-post frontier output directly, except the disclosed Markdown file described
-below. Do not rely on frontier output directly.
+Frontier output can point at ideas, suspected flaws, and design direction. Do
+not copy the model's review findings, analysis text, or wording. Do not copy
+text, code, patches, or tests. Do not commit or post frontier output directly,
+except the disclosed Markdown file described below. Do not rely on frontier
+output directly.
 
 When a human consults a frontier-lab model, the human or the model writes the
 conclusions in a Markdown file. A human must review the file. The file names the
