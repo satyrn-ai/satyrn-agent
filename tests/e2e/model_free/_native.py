@@ -37,7 +37,7 @@ _OPERATIONS = (
     "mtp_commit",
     "mtp_metrics",
 )
-_MODEL_VARIANTS = {"qwen35": 7, "bonsai25": 8}
+_MODEL_VARIANTS = {"qwen4_35b": 7, "qwen35": 8, "bonsai25": 9}
 
 
 class ScenarioFakeNative(FakeNative):
@@ -216,6 +216,13 @@ class ScenarioFakeNative(FakeNative):
 
     def _model_variant(self, raw: int) -> int:
         call = self._response("model_family")
+        raw_variant = (
+            call.get("variant") if call is not None and call.get("variant") is not None else self.config.get("variant")
+        )
+        if raw_variant is not None:
+            variant = int(raw_variant)
+            self.call_log.append({"op": "model_family", "variant": variant})
+            return variant
         family = (
             str(call.get("family"))
             if call is not None and call.get("family") is not None

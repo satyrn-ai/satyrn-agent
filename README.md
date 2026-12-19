@@ -90,6 +90,28 @@ records the 3.037x speedup and the test conditions.
 
 The target is not the fine-tuned model in `satyrn-ai/Qwen3.8-27B-py3.15`.
 
+## Qwen4-35B upstream migration
+
+The native pin uses `antirez/ds4` commit
+`f9d70f7b2b962523c4d93624d1ff1651153031df`. Core Qwen4-35B support now comes
+from upstream instead of duplicate Satyrn patches. Use the upstream-tested
+`Qwen4-35B-A3B-Q4_K-Routed-BF16.gguf` artifact with its BF16 n-gram table.
+The older `Qwen4-35B-A3B-Q4_K_M.gguf` stores Q5_0 n-grams and has a different
+tensor layout; it is not a supported compatibility target after this migration.
+Do not convert or substitute either artifact silently.
+
+The reviewed artifact is `antirez/qwen4-35b-a3b-gguf` revision
+`c62113c65a1619373b5da0e950ad2231e1f8192d`, size 66,253,568,128 bytes, with
+SHA-256 `9f4ec1d7a5d00d838ff14ba914076367dd5fa9e58bcb502d0b958de1673ba956`.
+
+The rebased native identities are Qwen4-35B=7, dense qwen35=8, and Bonsai25=9.
+Qwen4 uses ds4-py's native thinking, sampling, and tool templates. Satyrn still
+rejects Qwen4 embedded MTP because its think-budget logits hook currently
+forces ds4-py's `PlainStep`; an option or `EngineInfo` value is not evidence of
+active MTP. Bonsai keeps its separate tri-state `--mtp`, and dense qwen35 keeps
+DFlash. See `docs/reports/2026-12-18-qwen4-upstream-patch-retirement.md` for the
+per-patch audit and current verification limits.
+
 ## Agent CLI and TUI
 
 Launch `satyrn-agent` from the project whose `pyproject.toml` contains

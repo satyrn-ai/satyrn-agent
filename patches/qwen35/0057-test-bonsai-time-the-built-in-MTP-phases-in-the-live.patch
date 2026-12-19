@@ -1,0 +1,74 @@
+From Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Roch=C3=A9=20Compaan?= <roche@upfrontsoftware.co.za>
+Date: Mon, 14 Dec 2026 07:46:33 +0200
+Subject: [PATCH 57] test(bonsai): time the built-in MTP phases in the live
+ harness
+
+The decode-overhead plan expected verify_select to be the per-forward host
+stall. Timing the four phases under BONSAI25_SELECT_TIMING shows selection is
+0.15 ms/token over five prompts, while verify is 5.2 and draft 1.9. The
+selection premise is falsified, so the harness now reports the split instead of
+leaving the next measurement to guesswork.
+---
+ tests/test_bonsai25_live.c | 17 +++++++++++++++++
+ 1 file changed, 17 insertions(+)
+
+diff --git a/tests/test_bonsai25_live.c b/tests/test_bonsai25_live.c
+index 94e7ba6d..24c835f4 100644
+--- a/tests/test_bonsai25_live.c
++++ b/tests/test_bonsai25_live.c
+@@ -1000,6 +1000,8 @@ int main(int argc, char **argv) {
+             ds4_session_decode_graph_island(session, 3u, &attn_prefix0, &attn_layers) != 0) {
+             die("decode island counters failed", name);
+         }
++        double select_ms_total = 0.0, draft_ms_total = 0.0, verify_ms_total = 0.0,
++               commit_ms_total = 0.0;
+         const double t_decode0 = now_ms();
+         if (mtp_on) {
+             int anchor = ds4_session_argmax(session);
+@@ -1007,12 +1009,17 @@ int main(int argc, char **argv) {
+                 int cap = n_generate - n_got - 1;
+                 if (cap > 3) cap = 3;
+                 int drafts[8];
++                const double t_dr0 = now_ms();
+                 const int k = ds4_session_builtin_mtp_draft(session, anchor, cap, drafts,
+                                                             err, sizeof(err));
++                draft_ms_total += now_ms() - t_dr0;
+                 if (k < 0) die("built-in MTP draft failed", err);
++                const double t_vf0 = now_ms();
+                 if (ds4_session_builtin_mtp_verify(session, anchor, drafts, k, err, sizeof(err)) != 0) {
+                     die("built-in MTP verify failed", err);
+                 }
++                verify_ms_total += now_ms() - t_vf0;
++                const double t_sel0 = now_ms();
+                 int accepted = 0, next_anchor = -1;
+                 for (int row = 0; row <= k; row++) {
+                     if (ds4_session_builtin_mtp_verify_select(session, row) != 0) {
+@@ -1026,10 +1033,13 @@ int main(int argc, char **argv) {
+                     next_anchor = candidate;
+                     break;
+                 }
++                select_ms_total += now_ms() - t_sel0;
+                 if (next_anchor < 0) die("the MTP loop lost its next anchor", name);
++                const double t_cm0 = now_ms();
+                 if (ds4_session_builtin_mtp_verify_commit(session, 1 + accepted, err, sizeof(err)) != 0) {
+                     die("built-in MTP commit failed", err);
+                 }
++                commit_ms_total += now_ms() - t_cm0;
+                 if (n_got < n_generate) got_tokens[n_got++] = anchor;
+                 for (int j = 0; j < accepted && n_got < n_generate; j++) got_tokens[n_got++] = drafts[j];
+                 anchor = next_anchor;
+@@ -1059,6 +1069,13 @@ int main(int argc, char **argv) {
+             }
+         }
+         const double decode_ms = now_ms() - t_decode0;
++        if (getenv("BONSAI25_SELECT_TIMING") != NULL && select_ms_total > 0.0) {
++            fprintf(stderr, "phase timing: draft %.1f, verify %.1f, select %.1f, commit %.1f"
++                    " ms over %d tokens (%.2f ms/token host)\n",
++                    draft_ms_total, verify_ms_total, select_ms_total, commit_ms_total, n_got,
++                    (draft_ms_total + verify_ms_total + select_ms_total + commit_ms_total) /
++                    (double)n_got);
++        }
+         /* Graph coverage gate, off by default so the parity path is unchanged.
+          * An armed decode warms, captures and replays once before steady state,
+          * so a layer replays once for every remaining forward.  With MTP off a

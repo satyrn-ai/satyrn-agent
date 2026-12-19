@@ -68,7 +68,12 @@ class SatyrnEngine:
             )
             model_family = self._model_family(session, native)
             supports_effort = session.on_worker(lambda handles: native.has_reasoning_effort(handles.engine)).result()
-            think = resolve_think_mode(self._config, think=self._think, supports_effort=supports_effort)
+            think = resolve_think_mode(
+                self._config,
+                think=self._think,
+                supports_effort=supports_effort,
+                model_family=model_family,
+            )
             validate_bonsai_sampling(
                 model_family=model_family,
                 think=think,

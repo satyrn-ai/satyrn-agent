@@ -1,0 +1,36 @@
+From Mon Sep 17 00:00:00 2001
+From: Koudai Aono <koxudaxi@gmail.com>
+Date: Fri, 18 Dec 2026 14:35:51 +0900
+Subject: [PATCH 69] qwen4: test native sampling defaults across families
+
+---
+ tests/test_bonsai25_host.c | 16 ++++++++++++++++
+ 1 file changed, 16 insertions(+)
+
+diff --git a/tests/test_bonsai25_host.c b/tests/test_bonsai25_host.c
+index 9ad9caf7..e163ce74 100644
+--- a/tests/test_bonsai25_host.c
++++ b/tests/test_bonsai25_host.c
+@@ -2013,6 +2013,22 @@ static void check_sampling_defaults(void) {
+     expect(temperature == 1.0f && top_k == 20 && top_p == 0.95f && min_p == 0.0f,
+            "Bonsai thinking defaults are 1.0/0.95/20/0");
+ 
++    g_ds4_shape = DS4_SHAPE_QWEN4_35B;
++    ds4_engine_sampling_defaults(NULL, &temperature, &top_k, &top_p, &min_p);
++    expect(temperature == DS4_DEFAULT_TEMPERATURE && top_k == 0 &&
++               top_p == DS4_DEFAULT_TOP_P && min_p == DS4_DEFAULT_MIN_P,
++           "Qwen4-35B does not inherit dense qwen35 defaults");
++    ds4_sampling_options qwen4 = {0};
++    ds4_apply_qwen4_sampling_defaults(NULL, DS4_THINK_HIGH, &qwen4);
++    expect(qwen4.temperature == 1.0f && qwen4.top_k == 20 && qwen4.top_p == 0.95f &&
++               qwen4.min_p == 0.0f && qwen4.presence_penalty == 0.0f,
++           "Qwen4-35B uses upstream thinking defaults");
++    memset(&qwen4, 0, sizeof(qwen4));
++    ds4_apply_qwen4_sampling_defaults(NULL, DS4_THINK_NONE, &qwen4);
++    expect(qwen4.temperature == 0.7f && qwen4.top_k == 20 && qwen4.top_p == 0.8f &&
++               qwen4.min_p == 0.0f && qwen4.presence_penalty == 1.5f,
++           "Qwen4-35B uses upstream non-thinking defaults");
++
+     g_ds4_shape = DS4_SHAPE_QWEN4_MINI;
+     ds4_engine_sampling_defaults(NULL, &temperature, &top_k, &top_p, &min_p);
+     expect(temperature == 0.6f && top_k == 20 && top_p == 0.95f && min_p == 0.0f,
