@@ -80,6 +80,7 @@ class ScenarioFakeNative(FakeNative):
                 VOCAB_SIZE,
                 is_qwen4_35b=config.get("model_family") == "qwen4_35b",
                 has_qwen4_sampling_defaults=True,
+                has_speculative=config.get("model_family") == "qwen4_35b",
             ),
         )
         self.payload_support = self.config.get("payload_support")
@@ -104,6 +105,8 @@ class ScenarioFakeNative(FakeNative):
                 "ds4_session_builtin_mtp_verify_select": self._mtp_select,
                 "ds4_session_builtin_mtp_verify_commit": self._mtp_commit,
                 "ds4_session_builtin_mtp_metrics": self._mtp_metrics,
+                "ds4_session_eval_speculative": lambda *args: 0,
+                "ds4_engine_mtp_draft_tokens": lambda raw: self._info.mtp_draft_tokens,
             }
         )
 
