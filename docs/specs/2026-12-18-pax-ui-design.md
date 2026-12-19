@@ -2,7 +2,7 @@
 
 Date: 2026-12-18
 Issue: #60
-Upstream: rochecompaan/ds4-py#58 and rochecompaan/ds4-py#69
+Upstream: rochecompaan/ds4-py#58, rochecompaan/ds4-py#69, and pydantic/pydantic-ai#18635
 Status: Implemented; portable verification passed. Live native acceptance not run
 
 ## Intent
@@ -14,7 +14,7 @@ semantics.
 
 ## Current contract
 
-Ds4-py `99266acc69fe924b40480c89c8f30180ced77fbc` accepts an importable
+Ds4-py `c1d01e52828bdf80575a86398a150f05d180f747` accepts an importable
 `AgentExtension` for Pax. The parent passes the extension class and original
 argument list to the child. The child constructs the extension without
 arguments, resolves its project and CLI configuration, and calls the existing
@@ -30,8 +30,12 @@ acceptance metrics, status text, and identity reset/retention behavior.
 
 Pin ds4-py to the merged extension-aware revision and move the direct
 `pydantic-ai-slim` pin to the compatible 2.79.0 release. Ds4-py's `agent` extra
-supplies Pax 0.79.0 and Harness 0.79.0; Satyrn does not add separate Pax entry
-points or launchers.
+supplies Harness 0.79.0 and a temporary Pax 0.79.0 backport at
+`rochecompaan/pydantic-ai@2e6531d27688dac851c2e8e79776556b95b0dd94`.
+Satyrn's `no-sources-package` setting keeps Harness and core on PyPI rather than
+resolving the backport's development workspace. Release cleanup is tracked by
+[ds4-py#70](https://github.com/rochecompaan/ds4-py/issues/70). Satyrn does not
+add separate Pax entry points or launchers.
 
 Add a focused `satyrn_agent.pax` adapter. `SatyrnAgentExtension.configure_pax()`
 delegates to it after the normal `open_session()` path has created the wrapper.
@@ -55,12 +59,20 @@ MTP status.
 
 ## Lifecycle evidence
 
-Do not add another identity lifecycle. Upstream #69 already tests new, cleared,
-resumed, and foreground-forked host conversations through the real Pax plugin.
-Satyrn's existing lifecycle tests prove that its hooks restore startup DFlash,
-MTP, think-budget, and metric state for new/switch and retain the documented
-state for fork. New integration coverage proves that the real Satyrn child
-reconstructs the extension and reaches those hooks.
+Do not add another identity lifecycle. [Upstream
+pydantic-ai#18635](https://github.com/pydantic/pydantic-ai/pull/18635) publishes
+`ConversationChanged.reason` and `fork_kind`, so ds4-py routes title, new,
+resume, and fork events without inferring the operation from history. Title
+publication only adopts host metadata. Empty and full forks retain native
+transcript, controller, and acceptance state; truncated forks reset decode
+history at the retained prefix; new and resume restore configured state.
+
+Satyrn's direct adoption regressions pass the explicit title/full-fork reasons.
+The real interactive child drives the contributed DFlash, MTP, and think-budget
+commands, then exercises first-title publication, empty/full/truncated forks,
+clear, and resume. It proves that title and forks retain all controls and
+metrics, clear/resume restore configured state, and the startup identity hook
+remains singular.
 
 ## Alternatives
 

@@ -11,12 +11,14 @@ from typing import Any, cast
 import pytest
 from ds4py.agent_composition import PaxContributions
 from ds4py.engine.decode import PlainStep
+from pydantic_ai.messages import ModelRequest
 from pydantic_ai_pax.config.settings_store import SettingsStore
 
 from satyrn_agent.cli import SatyrnAgentExtension
 from satyrn_agent.config import DFlashMode, MTPMode, ThinkCloseMode
 from satyrn_agent.dflash import DFlashStep
 from tests.e2e.model_free._harness import Harness, native_for, native_for_dflash, native_for_mtp, open_harness
+from tests.e2e.model_free._pax_terminal import running_pax
 
 
 def configure(harness: Harness) -> PaxContributions:
@@ -103,6 +105,57 @@ def test_pax_hook_is_safe_before_controller_configuration() -> None:
     assert contributions.status_segments == ()
 
 
+def _mutate_pax_controls(harness: Harness) -> tuple[str, str, str]:
+    contributions = configure(harness)
+    execute(contributions, "dflash", ["off"])
+    execute(contributions, "mtp", ["off"])
+    execute(contributions, "think-budget", ["99", "8"])
+    controller = harness.wrappers[0].controller
+    controller.state.recorder.committed(16, 10, replacement=False, discarded=6)
+    return controller.status_text(), controller.mtp_status_text(), controller.set_think_budget()
+
+
+def _assert_pax_controls(harness: Harness, expected: tuple[str, str, str]) -> None:
+    controller = harness.wrappers[0].controller
+    assert (controller.status_text(), controller.mtp_status_text(), controller.set_think_budget()) == expected
+
+
+def test_same_conversation_host_adoption_retains_satyrn_controls_and_metrics(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    native = native_for_dflash("alpha beta")
+    argv = ["--dflash", "on", "--drafter", "drafter.gguf", "--think-budget", "10"]
+    with open_harness(tmp_path, native, argv, monkeypatch, interactive=True) as harness:
+        expected = _mutate_pax_controls(harness)
+        host_messages = [*harness.runtime.messages, ModelRequest.user_text_prompt("title publication")]
+
+        asyncio.run(
+            harness.runtime.adopt_host_conversation(harness.runtime.model.session.id, host_messages, reason="title")
+        )
+
+        _assert_pax_controls(harness, expected)
+
+
+def test_foreground_host_fork_retains_satyrn_controls_and_metrics(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    native = native_for_dflash("alpha beta")
+    argv = ["--dflash", "on", "--drafter", "drafter.gguf", "--think-budget", "10"]
+    with open_harness(tmp_path, native, argv, monkeypatch, interactive=True) as harness:
+        expected = _mutate_pax_controls(harness)
+
+        asyncio.run(
+            harness.runtime.adopt_host_conversation(
+                "satyrn-pax-fork", harness.runtime.messages, reason="fork", fork_kind="full"
+            )
+        )
+
+        assert harness.runtime.model.session.id == "satyrn-pax-fork"
+        _assert_pax_controls(harness, expected)
+
+
 _PAX_SITE_CUSTOMIZE = r"""
 import json
 import os
@@ -112,6 +165,7 @@ from pathlib import Path
 import satyrn_agent
 import satyrn_agent.cli
 from ds4py.pax_plugin import DS4Plugin
+from pydantic_ai_pax.commands import Command
 from satyrn_agent.controller import RuntimeController
 from satyrn_agent.engine import SatyrnEngine
 from tests.e2e.model_free._harness import native_for_dflash
@@ -175,6 +229,8 @@ _real_session = SatyrnEngine.session
 
 def configured_session(self):
     session = _real_session(self)
+    if os.environ.get("SATYRN_TEST_PAX_LIFECYCLE") == "1":
+        _controllers.append(self.controller)
     record(
         "session",
         dflash=self.controller.status_text(),
@@ -185,6 +241,8 @@ def configured_session(self):
 
 
 SatyrnEngine.session = configured_session
+_controllers = []
+_seeded = False
 _real_before = RuntimeController.before_identity_change
 _real_after = RuntimeController.after_identity_change
 
@@ -195,7 +253,12 @@ def before_identity(self):
 
 
 def after_identity(self):
+    global _seeded
     result = _real_after(self)
+    if os.environ.get("SATYRN_TEST_PAX_LIFECYCLE") == "1" and not _seeded:
+        self.state.recorder.committed(16, 10, replacement=False, discarded=6)
+        self.state.mtp_recorder.committed(8, 4, replacement=False, discarded=4)
+        _seeded = True
     record(
         "after-identity",
         dflash=self.status_text(),
@@ -211,6 +274,37 @@ _real_get_commands = DS4Plugin.get_commands
 
 def get_commands(self):
     commands = _real_get_commands(self)
+    if os.environ.get("SATYRN_TEST_PAX_LIFECYCLE") == "1":
+
+        async def lifecycle(args):
+            operation = args[0]
+            conversation = self.host.conversation
+            if operation == "fork-full":
+                await conversation.fork()
+            elif operation == "fork-truncated":
+                await conversation.fork(message_count=int(args[1]))
+            elif operation == "clear":
+                await conversation.clear()
+            elif operation == "resume":
+                await conversation.resume(args[1])
+            else:
+                raise ValueError(operation)
+            controller = _controllers[-1]
+            record(
+                "lifecycle",
+                operation=operation,
+                conversation_id=conversation.conversation_id,
+                message_count=len(conversation.messages),
+                dflash=controller.status_text(),
+                mtp=controller.mtp_status_text(),
+                think=controller.set_think_budget(),
+            )
+            return f"lifecycle {operation} {conversation.conversation_id}"
+
+        commands = (
+            *commands,
+            Command(name="satyrn-test", description="Drive the real lifecycle for this test", handler=lifecycle),
+        )
     record(
         "contributions",
         commands=[command.name for command in commands],
@@ -220,6 +314,25 @@ def get_commands(self):
 
 
 DS4Plugin.get_commands = get_commands
+_real_turn_end = DS4Plugin.on_turn_end
+
+
+async def turn_end(self, event):
+    result = await _real_turn_end(self, event)
+    if os.environ.get("SATYRN_TEST_PAX_LIFECYCLE") == "1":
+        controller = _controllers[-1]
+        record(
+            "turn",
+            conversation_id=self.host.conversation.conversation_id,
+            message_count=len(self.host.conversation.messages),
+            dflash=controller.status_text(),
+            mtp=controller.mtp_status_text(),
+            think=controller.set_think_budget(),
+        )
+    return result
+
+
+DS4Plugin.on_turn_end = turn_end
 """
 
 
@@ -355,3 +468,197 @@ min_p = 0.2
     assert [event["event"] for event in identity[:2]] == ["before-identity", "after-identity"]
     assert identity[1]["dflash"] == "dflash: on, accept — (0/0)"
     assert identity[1]["think"] == "think budget 12 tokens, bias 3.5, close bias, until first write off"
+
+
+def test_real_pax_child_uses_domain_defaults(tmp_path: Path) -> None:
+    project = tmp_path / "project"
+    project.mkdir()
+    home = tmp_path / "pax-home"
+    SettingsStore(home / "config" / "pydantic-ai-pax" / "config.db").set_workspace_trust(project, trusted=True)
+    fake_modules = tmp_path / "fake-modules"
+    fake_modules.mkdir()
+    (fake_modules / "sitecustomize.py").write_text(_PAX_SITE_CUSTOMIZE)
+    events_path = tmp_path / "pax-events.jsonl"
+    repository = Path(__file__).resolve().parents[3]
+    pythonpath = [str(fake_modules), str(repository)]
+    existing = os.environ.get("PYTHONPATH")
+    if existing is not None and existing != "":
+        pythonpath.append(existing)
+    env = os.environ.copy()
+    env.update(
+        {
+            "DS4_PAX_HOME": str(home),
+            "HOME": str(tmp_path),
+            "PYTHONPATH": os.pathsep.join(pythonpath),
+            "PYTHONUNBUFFERED": "1",
+            "SATYRN_TEST_PAX_EVENTS": str(events_path),
+            "XDG_CONFIG_HOME": str(home / "config"),
+            "XDG_STATE_HOME": str(home / "state"),
+        }
+    )
+    command = [
+        str(Path(sys.executable).with_name("satyrn-agent")),
+        "--ui",
+        "pax",
+        "--non-interactive",
+        "--prompt",
+        "hello",
+        "--model",
+        "custom.gguf",
+        "--read-only",
+    ]
+
+    result = subprocess.run(command, cwd=project, env=env, capture_output=True, text=True, timeout=90, check=False)
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "pax child answer" in result.stdout
+    events = _child_events(events_path)
+    opened = next(event for event in events if event["event"] == "open")
+    assert opened["config"] == {
+        "dflash": "auto",
+        "drafter_path": "None",
+        "draft_tokens": 0,
+        "think_budget": None,
+        "mtp": "auto",
+        "builtin_mtp_draft_tokens": 0,
+        "mtp_p_min": None,
+        "reasoning_effort": None,
+        "sampling": {"temperature": None, "top_k": None, "top_p": None, "min_p": None},
+    }
+    session = next(event for event in events if event["event"] == "session")
+    assert session["dflash"] == "dflash: auto/off, accept — (0/0)"
+    assert session["mtp"] == "mtp: auto/off, accept — (0/0)"
+    assert session["think"] == "think budget off"
+    contributions = next(event for event in events if event["event"] == "contributions")
+    assert "dflash: auto/off, accept — (0/0)" in contributions["status"]
+    assert not any(segment.startswith("mtp:") for segment in contributions["status"])
+
+
+def test_real_pax_child_lifecycle_retains_controls_and_metrics(tmp_path: Path) -> None:
+    """Title and fork keep Satyrn state; clear and resume restore the configured state."""
+    project = tmp_path / "project"
+    project.mkdir()
+    home = tmp_path / "pax-home"
+    SettingsStore(home / "config" / "pydantic-ai-pax" / "config.db").set_workspace_trust(project, trusted=True)
+    fake_modules = tmp_path / "fake-modules"
+    fake_modules.mkdir()
+    (fake_modules / "sitecustomize.py").write_text(_PAX_SITE_CUSTOMIZE)
+    events_path = tmp_path / "pax-events.jsonl"
+    repository = Path(__file__).resolve().parents[3]
+    pythonpath = [str(fake_modules), str(repository)]
+    existing = os.environ.get("PYTHONPATH")
+    if existing is not None and existing != "":
+        pythonpath.append(existing)
+    env = os.environ.copy()
+    env.update(
+        {
+            "COLUMNS": "140",
+            "DS4_PAX_HOME": str(home),
+            "HOME": str(tmp_path),
+            "LINES": "35",
+            "PYTHONPATH": os.pathsep.join(pythonpath),
+            "PYTHONUNBUFFERED": "1",
+            "SATYRN_TEST_PAX_EVENTS": str(events_path),
+            "SATYRN_TEST_PAX_LIFECYCLE": "1",
+            "TERM": "xterm-256color",
+            "XDG_CONFIG_HOME": str(home / "config"),
+            "XDG_STATE_HOME": str(home / "state"),
+        }
+    )
+    command = [
+        str(Path(sys.executable).with_name("satyrn-agent")),
+        "--ui",
+        "pax",
+        "--model",
+        "custom.gguf",
+        "--dflash",
+        "on",
+        "--drafter",
+        "cli-drafter.gguf",
+        "--think-budget",
+        "12",
+        "--mtp",
+        "off",
+        "--read-only",
+    ]
+    retained = {
+        "dflash": "dflash: off, accept 62.5% (10/16)",
+        "mtp": "mtp: auto/off, accept 50.0% (4/8)",
+        "think": "think budget 99 tokens, bias 8.0, close bias, until first write off",
+    }
+    reset = {
+        "dflash": "dflash: on, accept — (0/0)",
+        "mtp": "mtp: off, accept — (0/0)",
+        "think": "think budget 12 tokens, bias 2.0, close bias, until first write off",
+    }
+
+    with running_pax(command, cwd=project, env=env, artifact=tmp_path / "satyrn-lifecycle.raw") as terminal:
+        terminal.expect("pydantic-ai-pax")
+        terminal.expect("Plugin ds4:")
+        terminal.expect("ds4:current")
+        for control, marker in (
+            ("/dflash off\r", retained["dflash"]),
+            ("/mtp auto\r", retained["mtp"]),
+            ("/think-budget 99 8\r", retained["think"]),
+        ):
+            start = len(terminal.transcript)
+            terminal.send(control)
+            done = terminal.expect(marker, after=start)
+            terminal.expect_idle("ready", after=done)
+
+        def lifecycle(operation: str) -> None:
+            start = len(terminal.transcript)
+            terminal.send(f"/satyrn-test {operation}\r")
+            done = terminal.expect(f"lifecycle {operation.split(maxsplit=1)[0]}", after=start)
+            terminal.expect_idle("ready", after=done)
+
+        def prompt(text: str) -> None:
+            start = len(terminal.transcript)
+            terminal.send(f"{text}\r")
+            answer = terminal.expect("pax child answer", after=start)
+            terminal.expect_idle("ready", after=answer)
+
+        lifecycle("fork-full")  # Empty full fork: adoption must not behave like clear.
+        prompt("first")  # First save publishes title mid-turn.
+        lifecycle("fork-full")  # Non-empty full fork keeps native transcript and controls.
+        prompt("second")
+        lifecycle("fork-truncated 2")
+        prompt("third")
+        saved = next(
+            event for event in reversed(_child_events(events_path)) if event.get("operation") == "fork-truncated"
+        )
+        lifecycle("clear")
+        lifecycle(f"resume {saved['conversation_id']}")
+        terminal.send("/exit\r")
+        terminal.expect("Goodbye.")
+        assert terminal.wait_exit() == 0
+
+    events = _child_events(events_path)
+    lifecycle_events = [event for event in events if event["event"] == "lifecycle"]
+    assert [event["operation"] for event in lifecycle_events] == [
+        "fork-full",
+        "fork-full",
+        "fork-truncated",
+        "clear",
+        "resume",
+    ]
+    assert [event["message_count"] for event in lifecycle_events] == [0, 2, 2, 0, 4]
+    for event in lifecycle_events[:3]:
+        assert {key: event[key] for key in retained} == retained
+    for event in lifecycle_events[3:]:
+        assert {key: event[key] for key in reset} == reset
+
+    turns = [event for event in events if event["event"] == "turn"]
+    assert len(turns) == 3
+    assert [event["message_count"] for event in turns] == [2, 4, 4]
+    for event in turns:
+        assert {key: event[key] for key in retained} == retained
+
+    identity = [event for event in events if event["event"] in {"before-identity", "after-identity"}]
+    assert [event["event"] for event in identity] == ["before-identity", "after-identity"] * 3
+    after_identity = identity[1::2]
+    assert after_identity[0]["dflash"] == "dflash: on, accept 62.5% (10/16)"
+    assert after_identity[0]["think"] == reset["think"]
+    for event in after_identity[1:]:
+        assert event["dflash"] == reset["dflash"]
+        assert event["think"] == reset["think"]
