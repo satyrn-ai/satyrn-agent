@@ -11,8 +11,8 @@ suggestive. ADR 0001 remains accepted and controlling.
 
 A human developer or reviewer can consult a frontier-lab model as a last
 resort. The human must discuss the idea with an open-weight model first.
-Coding agents must not consult a frontier-lab model, directly or through
-subagents.
+Coding agent sessions that work directly with the repository must not consult a
+frontier-lab model, directly or through subagents.
 
 Frontier output can inform ideas, spotted flaws, and design direction. Do not
 copy text, code, patches, tests, review findings, or wording. Do not commit,
@@ -70,8 +70,8 @@ requires.
 - ADR 0001 remains accepted and controlling.
 - A human can consult a frontier-lab model only as a last resort, after an
   open-weight model review.
-- Coding agents must not consult frontier-lab models, directly or through
-  subagents.
+- Coding agent sessions that work directly with the repository must not consult
+  frontier-lab models, directly or through subagents.
 - No frontier text, code, patches, tests, review findings, or wording enters
   the repository or the review record.
 - A human or the frontier model writes the Markdown file, and a human must
