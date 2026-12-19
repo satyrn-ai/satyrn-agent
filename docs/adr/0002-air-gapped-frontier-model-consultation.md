@@ -18,14 +18,15 @@ Frontier output can inform ideas, spotted flaws, and design direction. Do not
 copy text, code, patches, tests, review findings, or wording. Do not commit,
 post, or rely on frontier output directly.
 
-When a human consults a frontier-lab model, the human writes the conclusions
-in a Markdown file. The file names the model and provider. Include the file in
-the pull request review evidence for full disclosure.
+When a human consults a frontier-lab model, the human or the model writes the
+conclusions in a Markdown file. A human must review the file. The file names the
+model and provider. Include the file in the pull request review evidence for
+full disclosure.
 
-After the consultation, the human starts a new session with an open-weight
-model. The human uses Superpowers brainstorming with the Markdown file as
-input. A human or an open-weight model must derive each finding again and make
-sure that it is sound before a commit or post.
+The human decides how to bring the conclusions into the open-weight workflow.
+The human can add the Markdown file as material in the current session or in a
+new session. A human or an open-weight model must derive each finding again and
+make sure that it is sound before a commit or post.
 
 ## Context and rationale
 
@@ -73,8 +74,8 @@ requires.
   subagents.
 - No frontier text, code, patches, tests, review findings, or wording enters
   the repository or the review record.
-- The human discloses each consultation in a Markdown file in the PR review
-  evidence. The file names the model and provider.
-- The human restarts in an open-weight model and uses Superpowers brainstorming
-  with that file. A human or an open-weight model derives each finding again
-  before a commit or post.
+- A human or the frontier model writes the Markdown file, and a human must
+  review it. The file names the model and provider. The human includes the file
+  in the PR review evidence.
+- The human brings the Markdown file into the open-weight workflow. A human or
+  an open-weight model derives each finding again before a commit or post.
