@@ -37,6 +37,7 @@ class OpenEngine(Protocol):
         threads: int = 0,
         lib: str | Path | None = None,
         interactive: bool = False,
+        embedded_mtp: bool = False,
     ) -> SatyrnEngine: ...
 
 
@@ -72,10 +73,21 @@ class SatyrnAgentExtension:
             threads=options.threads,
             lib=options.lib,
             interactive=options.interactive,
+            embedded_mtp=options.mtp,
         )
         self._wrapper = wrapper
-        session = wrapper.session()
-        return ConfiguredSession(session=session, sampling=wrapper.sampling_defaults, close=wrapper.close)
+        try:
+            wrapper.configure_sampling(options)
+            session = wrapper.session()
+        except BaseException:
+            wrapper.close()
+            raise
+        return ConfiguredSession(
+            session=session,
+            sampling=wrapper.sampling_defaults,
+            close=wrapper.close,
+            sampling_provider=lambda: wrapper.sampling_defaults,
+        )
 
     def configure_commands(self, registry: SlashCommandRegistry, runtime: AgentRuntime) -> None:
         if self._wrapper is not None:

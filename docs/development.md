@@ -93,11 +93,10 @@ git diff --check
 ## Patch builds and live models
 
 The current pin is `f9d70f7b2b962523c4d93624d1ff1651153031df`. Build the
-reconstructed native tree with an external ds4-py checkout that contains the
-profiled Qwen4 ABI migration. The permanent old Python dependency is not
-expected to load the new native layout before the ds4-py adoption PR. Record
-the external checkout commit and library identity separately from live-model
-evidence.
+reconstructed native tree with the permanent ds4-py dependency at
+`783b5c0327dab3a1f7d9268e9f3787908e35d75b`, which contains the profiled Qwen4
+ABI migration. When using a separate ds4-py checkout for development, record
+its commit and library identity separately from live-model evidence.
 
 The README remains the canonical guide for patch-series work and native builds:
 
@@ -178,7 +177,7 @@ unzip -l dist/*.whl | grep 'satyrn_agent/'
 ```
 
 The package pins ds4-py companion commit
-`6406374872065cc167b7bac79128a90daba096b3` with the `agent` extra,
+`783b5c0327dab3a1f7d9268e9f3787908e35d75b` with the `agent` extra,
 including generic harness composition, file-payload guards, tentative decode
 transactions, and fatal-state poisoning. Rebuild the ds4 ABI manifest after
 installing or updating `satyrn_agent`; optional symbols still need a fresh probe
