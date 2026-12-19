@@ -10,7 +10,7 @@ from ds4py.engine.logits import LogitsView
 from ds4py.engine.sampling import Rng, SamplingPolicy
 from ds4py.engine.transcript import Transcript
 
-from satyrn_agent._native import NativeSampling
+from satyrn_agent._native import NativeMTPMetrics, NativeSampling
 
 
 class FakeEngine:
@@ -39,6 +39,7 @@ class FakeSession:
         self.samples = list(samples)
         self.sampled: list[int] = []
         self.evaluated: list[int] = []
+        self.noted: list[int] = []
         self.position = 0
         self.sampling_calls: list[tuple[float, int, float, float]] = []
         self.eval_error: Exception | None = None
@@ -55,7 +56,7 @@ class FakeSession:
         self.position += 1
 
     def note_output(self, token: int) -> None:
-        """Accept the retained-output notification used by current ds4-py."""
+        self.noted.append(token)
 
     def sample(self, temperature: float, top_k: int, top_p: float, min_p: float, rng: C.c_uint64) -> int:
         self.sampling_calls.append((temperature, top_k, top_p, min_p))
@@ -123,6 +124,26 @@ class FakeDFlashNative:
         return None
 
 
+class FakeMTPNative(FakeDFlashNative):
+    def mtp_configure(self, session_raw: int, mode: int, draft_tokens: int, p_min: float) -> None:
+        self.calls.append(("mtp_configure", mode))
+
+    def mtp_draft(self, session_raw: int, anchor: int, maximum: int) -> list[int]:
+        return self.draft(session_raw, anchor, maximum)
+
+    def mtp_verify(self, session_raw: int, anchor: int, drafts: Sequence[int]) -> None:
+        self.verify(session_raw, anchor, drafts)
+
+    def mtp_select(self, session_raw: int, row: int) -> None:
+        self.select(session_raw, row)
+
+    def mtp_commit(self, session_raw: int, rows: int) -> None:
+        self.commit(session_raw, rows)
+
+    def mtp_metrics(self, session_raw: int) -> NativeMTPMetrics:
+        return NativeMTPMetrics(0, 0, 0, 0)
+
+
 @dataclass
 class DecodeFixture:
     ctx: DecodeContext
@@ -140,6 +161,7 @@ def make_decode(
     cancelled: Callable[[], bool] = lambda: False,
     logits_hooks: Sequence[Callable[[LogitsView], None]] = (),
     poisoned: list[BaseException] | None = None,
+    presence_penalty: float = 0.0,
 ) -> DecodeFixture:
     engine = FakeEngine(stops)
     session = FakeSession(samples)
@@ -147,7 +169,14 @@ def make_decode(
     events: list[Event] = []
     rng = Rng(1)
     job = GenerateJob(
-        sampling=SamplingPolicy(temperature=0.0, top_k=0, top_p=1.0, min_p=0.0, seed=1),
+        sampling=SamplingPolicy(
+            temperature=0.0,
+            top_k=0,
+            top_p=1.0,
+            min_p=0.0,
+            seed=1,
+            presence_penalty=presence_penalty,
+        ),
         rng=rng,
         max_tokens=max_tokens,
         transcript=transcript,
