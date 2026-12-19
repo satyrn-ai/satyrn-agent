@@ -15,8 +15,9 @@ Coding agent sessions that work directly with the repository must not consult a
 frontier-lab model, directly or through subagents.
 
 Frontier output can inform ideas, spotted flaws, and design direction. Do not
-copy text, code, patches, tests, review findings, or wording. Do not commit,
-post, or rely on frontier output directly.
+copy text, code, patches, tests, review findings, or wording. Do not commit or
+post frontier output directly, except the disclosed Markdown file described
+below. Do not rely on frontier output directly.
 
 When a human consults a frontier-lab model, the human or the model writes the
 conclusions in a Markdown file. A human must review the file. The file names the
@@ -35,15 +36,16 @@ model-assisted development and review. That ban addresses terms-of-service
 risk and the risk of output use or competing-model training.
 
 A human can still explore a large idea with a frontier-lab model before work
-starts. This practice is useful when a problem is large or when a second
-opinion exposes a flaw or a better design direction. The air gap keeps
-frontier output out of the repository and the review record. Disclosure makes
-the practice visible in the PR review evidence.
+starts or during a session. This practice is useful when a problem is large or
+when a second opinion exposes a flaw or a better design direction. The air gap
+keeps frontier output out of the repository and the review record, except the
+disclosed Markdown file. Disclosure makes the practice visible in the PR review
+evidence.
 
 This practice has an inbound concern only. Frontier output must not enter the
-Satyrn repository, the review record, or the model-training workflow. Sending
-Satyrn material to a frontier provider for consultation is not the concern of
-this ADR.
+Satyrn repository, the review record, or the model-training workflow, except
+the disclosed Markdown file in the PR review evidence. Sending Satyrn material
+to a frontier provider for consultation is not the concern of this ADR.
 
 Starting with an open-weight model shows that the project derived the big idea
 before it consulted a frontier lab. This order protects against a claim that
@@ -73,7 +75,7 @@ requires.
 - Coding agent sessions that work directly with the repository must not consult
   frontier-lab models, directly or through subagents.
 - No frontier text, code, patches, tests, review findings, or wording enters
-  the repository or the review record.
+  the repository or the review record, except the disclosed Markdown file.
 - A human or the frontier model writes the Markdown file, and a human must
   review it. The file names the model and provider. The human includes the file
   in the PR review evidence.
