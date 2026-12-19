@@ -10,16 +10,19 @@ Satyrn Agent uses open-weight models for production inference and for
 model-assisted development and review. This ADR supersedes
 [ADR 0001](0001-use-open-weight-models.md).
 
+Frontier-lab models come from OpenAI, Anthropic, or Google Gemini. An
+open-weight model has weights that anyone can download.
+
 A human developer or reviewer can consult a frontier-lab model as a last
 resort. The human must first get an open-weight model review. Coding agent
 sessions that work directly with the repository must not consult a
 frontier-lab model, directly or through subagents.
 
 Frontier output can point at ideas, suspected flaws, and design direction. Do
-not copy the model's review findings, analysis text, or wording. Do not copy
-text, code, patches, or tests. Do not commit or post frontier output directly,
-except the disclosed Markdown file described below. Do not rely on frontier
-output directly.
+not copy the frontier model's review findings, analysis text, or wording. Do
+not copy text, code, patches, or tests. Do not commit or post frontier output
+directly, except the disclosed Markdown file described below. Do not rely on
+frontier output directly.
 
 When a human consults a frontier-lab model, the human or the model writes the
 conclusions in a Markdown file. A human must review the file. The file names the
@@ -34,7 +37,7 @@ make sure that it is sound before a commit or post.
 
 ## Context and rationale
 
-ADR 0001 bans frontier-lab models from production inference and from
+ADR 0001 banned frontier-lab models from production inference and from
 model-assisted development and review. That ban addresses terms-of-service
 risk and the risk of output use or competing-model training.
 
@@ -46,34 +49,38 @@ the disclosed Markdown file. Disclosure makes the practice visible in the PR
 review evidence.
 
 This practice has an inbound concern only. Frontier output must not enter the
-Satyrn repository, the review record, or the model-training workflow, except
-the disclosed Markdown file in the PR review evidence. Sending Satyrn material
-to a frontier provider for consultation is not the concern of this ADR.
+Satyrn repository, the review record, or the model-training workflow. The one
+exception is the disclosed Markdown file in the PR review evidence. Sending
+Satyrn material to a frontier provider for consultation is not the concern of
+this ADR.
 
-Starting with an open-weight model shows that the project derived the big idea
-before it consulted a frontier lab. This order protects against a claim that
-the frontier model supplied the design.
+The project first gets an open-weight model review. This order shows that the
+project derived the big idea before it consulted a frontier lab. The order also
+protects against a claim that the frontier model supplied the design.
 
 The current review providers are DeepSeek and Kimi. A change to a review
-provider or model requires the license and terms review that ADR 0001
-requires.
+provider or model requires the license and terms review that ADR 0001 requires.
 
 Satyrn ADR numbering is independent of ds4-py ADR numbering. For example,
 ds4-py ADR 0002 is its tool-approval policy.
 
 ## Options considered
 
-- Strict ban (ADR 0001). No frontier consultation in any form.
-- Frontier consultation without disclosure. Easy to follow, but uncheckable
-  and leaves no record.
-- Frontier consultation with disclosure (chosen). Keeps frontier output out
-  of the project and records each consultation.
-- Terms-compliance policy with disclosure and no provider ban. Requires
-  provider-by-provider terms review and weakens the open-weight policy.
-- Default ban with recorded exceptions. Keeps a clean default, but turns the
-  practice into a recurring judgment call.
+Satyrn considered these options:
+
+- Strict ban (ADR 0001): No frontier consultation in any form.
+- Frontier consultation without disclosure: This option is easy to follow, but
+  it is uncheckable and leaves no record.
+- Frontier consultation with disclosure (chosen): This option keeps frontier
+  output out of the project and records each consultation.
+- Terms-compliance policy with disclosure and no provider ban: This option
+  requires a terms review for each provider and weakens the open-weight policy.
+- Default ban with recorded exceptions: This option keeps a clean default, but
+  it turns the practice into a recurring judgment call.
 
 ## Consequences
+
+This ADR has these consequences:
 
 - ADR 0001 is superseded by this ADR.
 - A human can consult a frontier-lab model only as a last resort, after an
