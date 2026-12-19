@@ -175,7 +175,8 @@ reset these controls and counters to startup values; fork retains them.
 Standard `/save`, `/compact`, and other ds4-py commands use the same runtime.
 
 There is no `--yolo` or tool-approval option. Tools execute under ds4-py's
-unchanged ADR 0002 policy, with `--read-only` available as a workspace limit.
+unchanged tool-approval policy (ds4-py ADR 0002), with `--read-only` available
+as a workspace limit.
 
 Download both files with the Hugging Face CLI. The `--revision` option selects
 the exact repository commit.

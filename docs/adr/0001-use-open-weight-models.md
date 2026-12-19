@@ -1,5 +1,5 @@
 ---
-status: accepted
+status: superseded by ADR 0002
 date: 2026-11-30
 deciders: Project owner, with production and development/review scope approved in PR #47
 ---
