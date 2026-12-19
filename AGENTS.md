@@ -143,10 +143,6 @@ reviews the PR.
 - Before each run, confirm the reviewer models to use from the developer's
   current setup. Use a fresh reviewer for each round. Alternating between two
   models is recommended when the setup supports it, but is not required.
-- Follow [ADR 0002](docs/adr/0002-air-gapped-frontier-model-consultation.md):
-  a frontier-lab model may be consulted only as an air-gapped second opinion.
-  Do not use any of its output directly, and disclose the consultation in the
-  PR's review evidence.
 - We strongly recommend that human reviewers do not run agents for
   correctness reviews or post agent-written reviews. The author's loop
   already covers correctness, and agent reviews on the PR bring back the
