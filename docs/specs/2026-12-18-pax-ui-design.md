@@ -2,7 +2,8 @@
 
 Date: 2026-12-18
 Issue: #60
-Upstream: rochecompaan/ds4-py#58, rochecompaan/ds4-py#69, and pydantic/pydantic-ai#18635
+Upstream contract: pydantic/pydantic-ai#18627
+Implementation: rochecompaan/ds4-py#58, rochecompaan/ds4-py#69, and pydantic/pydantic-ai#18635
 Status: Implemented; portable verification passed. Live native acceptance not run
 
 ## Intent
