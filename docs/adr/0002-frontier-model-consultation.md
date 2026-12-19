@@ -11,12 +11,19 @@ model-assisted development and review. This ADR supersedes
 [ADR 0001](0001-use-open-weight-models.md).
 
 Frontier-lab models come from OpenAI, Anthropic, or Google Gemini. An
-open-weight model has weights that anyone can download.
+open-weight model has weights that anyone can download. Its current license and
+service terms must permit Satyrn's intended harness development and
+fine-tuning use.
+
+Production inference and model-assisted development and review must use
+open-weight models. Production configuration must not depend on OpenAI,
+Anthropic, or Gemini models.
 
 A human developer or reviewer can consult a frontier-lab model as a last
 resort. The human must first get an open-weight model review. Coding agent
 sessions that work directly with the repository must not consult a
-frontier-lab model, directly or through subagents.
+frontier-lab model, directly or through subagents. This human consultation is
+the only exception to the open-weight requirement.
 
 Frontier output can point at ideas, suspected flaws, and design direction. Do
 not copy the frontier model's review findings, analysis text, or wording. Do
@@ -83,6 +90,12 @@ Satyrn considered these options:
 This ADR has these consequences:
 
 - ADR 0001 is superseded by this ADR.
+- Production inference and model-assisted development and review must use
+  open-weight models. Production configuration must not depend on OpenAI,
+  Anthropic, or Gemini models.
+- Self-hosted and hosted inference are allowed for an open-weight model. Its
+  current license and service terms must permit Satyrn's intended harness
+  development and fine-tuning use. Record that review with the model choice.
 - A human can consult a frontier-lab model only as a last resort, after an
   open-weight model review.
 - Coding agent sessions that work directly with the repository must not consult
