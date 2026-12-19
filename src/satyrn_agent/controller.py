@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING, Never
 
 from ds4py.engine.decode import PlainStep
 from ds4py.tui_commands import CommandError
-from pydantic_ai.messages import FunctionToolResultEvent, ToolReturnPart
+from pydantic_ai.messages import FunctionToolResultEvent
 
 from .capabilities.think_budget import ThinkBudgetHook
 from .config import DFlashMode, ModelFamily, MTPMode, ThinkBudgetConfig, ThinkCloseMode
@@ -343,11 +343,7 @@ class RuntimeController:
         if not isinstance(inner, FunctionToolResultEvent):
             return
         part = inner.part
-        if (
-            isinstance(part, ToolReturnPart)
-            and part.outcome == "success"
-            and part.tool_name in {"write_file", "edit_file"}
-        ):
+        if part.outcome == "success" and part.tool_name in {"write_file", "edit_file"}:
             self.think_hook.suppress_thinking()
 
     def _session_start(self, event: SessionEvent) -> None:
@@ -374,6 +370,11 @@ class RuntimeController:
         metrics = state.mtp_recorder.snapshot()
         acceptance = _acceptance(metrics.drafts_accepted, metrics.drafts_offered)
         return f"mtp: {mode}, {acceptance}"
+
+    @property
+    def mtp_visible(self) -> bool:
+        """Whether the current model and requested policy expose MTP status."""
+        return self._mtp_visible(self.state)
 
     def _mtp_visible(self, state: RuntimeState) -> bool:
         return (
