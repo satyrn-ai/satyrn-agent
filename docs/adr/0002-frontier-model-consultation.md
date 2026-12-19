@@ -2,7 +2,7 @@
 status: proposed
 ---
 
-# Allow air-gapped frontier-model consultation
+# Allow frontier-model consultation
 
 Satyrn Agent uses open-weight models for production inference and for
 model-assisted development and review, as
@@ -37,10 +37,10 @@ risk and the risk of output use or competing-model training.
 
 A human can still explore a large idea with a frontier-lab model before work
 starts or during a session. This practice is useful when a problem is large or
-when a second opinion exposes a flaw or a better design direction. The air gap
-keeps frontier output out of the repository and the review record, except the
-disclosed Markdown file. Disclosure makes the practice visible in the PR review
-evidence.
+when a second opinion exposes a flaw or a better design direction. The rules
+below keep frontier output out of the repository and the review record, except
+the disclosed Markdown file. Disclosure makes the practice visible in the PR
+review evidence.
 
 This practice has an inbound concern only. Frontier output must not enter the
 Satyrn repository, the review record, or the model-training workflow, except
@@ -58,9 +58,9 @@ requires.
 ## Options considered
 
 - Strict ban (ADR 0001). No frontier consultation in any form.
-- Air-gapped consultation without disclosure. Easy to follow, but uncheckable
+- Frontier consultation without disclosure. Easy to follow, but uncheckable
   and leaves no record.
-- Air-gapped consultation with disclosure (chosen). Keeps frontier output out
+- Frontier consultation with disclosure (chosen). Keeps frontier output out
   of the project and records each consultation.
 - Terms-compliance policy with disclosure and no provider ban. Requires
   provider-by-provider terms review and weakens the open-weight policy.
