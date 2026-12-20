@@ -40,7 +40,7 @@ def open_fake(model: str | Path = "ds4flash.gguf", **kwargs: Any) -> Any:
         interactive=kwargs["interactive"],
         config={
             "dflash": config.dflash.value,
-            "drafter_path": str(config.drafter_path),
+            "drafter_path": None if config.drafter_path is None else str(config.drafter_path),
             "draft_tokens": config.draft_tokens,
             "think_budget": None
             if budget is None

@@ -301,7 +301,7 @@ def test_real_pax_child_uses_domain_defaults(tmp_path: Path) -> None:
     opened = next(event for event in events if event["event"] == "open")
     assert opened["config"] == {
         "dflash": "auto",
-        "drafter_path": "None",
+        "drafter_path": None,
         "draft_tokens": 0,
         "think_budget": None,
         "mtp": "auto",
