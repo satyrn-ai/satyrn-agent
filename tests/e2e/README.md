@@ -195,11 +195,12 @@ worst log-prob deltas was 0.009 and the maximum was 0.24. Median prefill was
 about 1.96x faster.
 
 In satyrn-agent, the `prefill_numerics` config field selects the mode:
-`"rounded"` or `"compensated"`. `null`, the default, leaves the native default
-and the environment variable in charge. The engine applies the setting on its
-worker before the first prefill. The native state is process-wide. Opening the
-engine raises `ConfigurationError` if the loaded `libds4` lacks the setter or
-the model is not Bonsai 2.5 on Metal.
+`"rounded"` or `"compensated"`. `null`, the default, resets any process-wide
+override to the native default and leaves the environment variable in charge
+(it tolerates a library without the setter or a non-Metal backend). The engine
+applies the setting on its worker before the first prefill. Opening the engine
+raises `ConfigurationError` if a non-null value needs a setter the loaded
+`libds4` lacks or the model is not Bonsai 2.5 on Metal.
 
 ### Bonsai PQ2_0 Metal decode and transform kernels
 

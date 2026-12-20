@@ -64,6 +64,7 @@ class ScenarioFakeNative(FakeNative):
         self.verify_mode = 0
         self.mtp_configures: list[tuple[int, int, float]] = []
         self.mpp_rounded_calls: list[int] = []
+        self.mpp_rounded_override: int | None = None
         self.mpp_rounded_refused = False
         self.payload_load_error: Exception | None = None
         super().__init__(
@@ -248,7 +249,13 @@ class ScenarioFakeNative(FakeNative):
 
     def _set_mpp_rounded(self, raw: int, mode: int) -> int:
         self.mpp_rounded_calls.append(mode)
-        return -1 if self.mpp_rounded_refused else mode
+        if self.mpp_rounded_refused:
+            return -1
+        if mode < 0:
+            self.mpp_rounded_override = None
+            return 0
+        self.mpp_rounded_override = mode
+        return mode
 
     def _has_builtin_mtp(self, raw: int) -> bool:
         call = self._response("has_builtin_mtp")

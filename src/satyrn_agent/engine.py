@@ -67,10 +67,10 @@ class SatyrnEngine:
                 self._seed,
             )
             model_family = self._model_family(session, native)
-            # Process-wide native state; apply before the first prefill.
-            if (numerics := self._config.prefill_numerics) is not None:
-                rounded = numerics is PrefillNumerics.ROUNDED
-                session.on_worker(lambda handles: native.set_prefill_rounded(handles.engine, rounded=rounded)).result()
+            # Process-wide native state; apply or reset it before the first prefill.
+            numerics = self._config.prefill_numerics
+            rounded = None if numerics is None else numerics is PrefillNumerics.ROUNDED
+            session.on_worker(lambda handles: native.set_prefill_rounded(handles.engine, rounded=rounded)).result()
             supports_effort = session.on_worker(lambda handles: native.has_reasoning_effort(handles.engine)).result()
             think = resolve_think_mode(self._config, think=self._think, supports_effort=supports_effort)
             validate_bonsai_sampling(

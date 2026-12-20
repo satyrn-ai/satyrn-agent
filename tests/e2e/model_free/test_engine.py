@@ -650,7 +650,17 @@ def test_prefill_numerics_is_applied_before_the_session_is_returned(numerics: Pr
     wrapper.close()
 
 
-def test_unset_prefill_numerics_leaves_the_native_default_alone() -> None:
+def test_unset_prefill_numerics_restores_the_native_default() -> None:
+    native = bonsai_native()
+    wrapper = satyrn_agent.open("scenario.gguf", config=SatyrnConfig(), native=native)
+
+    wrapper.session()
+
+    assert native.mpp_rounded_calls == [-1]
+    wrapper.close()
+
+
+def test_unset_prefill_numerics_tolerates_the_missing_setter() -> None:
     native = bonsai_native()
     native.absent.add("ds4_engine_set_bonsai25_mpp_rounded")
     wrapper = satyrn_agent.open("scenario.gguf", config=SatyrnConfig(), native=native)
@@ -659,6 +669,32 @@ def test_unset_prefill_numerics_leaves_the_native_default_alone() -> None:
 
     assert native.mpp_rounded_calls == []
     wrapper.close()
+
+
+def test_unset_prefill_numerics_ignores_an_unsupported_backend() -> None:
+    native = bonsai_native(backend="cuda")
+    native.mpp_rounded_refused = True
+    wrapper = satyrn_agent.open("scenario.gguf", config=SatyrnConfig(), native=native)
+
+    wrapper.session()
+
+    assert native.mpp_rounded_calls == [-1]
+    wrapper.close()
+
+
+def test_unset_prefill_numerics_after_rounded_restores_the_default() -> None:
+    native = bonsai_native()
+    first = satyrn_agent.open(
+        "scenario.gguf", config=SatyrnConfig(prefill_numerics=PrefillNumerics.ROUNDED), native=native
+    )
+    first.session()
+    second = satyrn_agent.open("scenario.gguf", config=SatyrnConfig(), native=native)
+    second.session()
+
+    assert native.mpp_rounded_calls == [1, -1]
+    assert native.mpp_rounded_override is None
+    first.close()
+    second.close()
 
 
 def test_prefill_numerics_requires_the_native_setter() -> None:
