@@ -1,0 +1,73 @@
+From Mon Sep 17 00:00:00 2001
+From: pauleveritt <pauleveritt@me.com>
+Date: Sun, 20 Dec 2026 08:47:01 -0500
+Subject: [PATCH 127] test(ds4): guard Bonsai TensorOps tail stores
+
+Check 40- and 150-token TensorOps products against the reference and assert that sentinel values after the final token stay untouched.
+
+Upstream: not offered, fork only
+Native-change: tests/test_bonsai25_metal.c
+Retire-when: upstream supports compensated PQ2_0 TensorOps prefill
+Carried-commits: none (authored here)
+---
+ tests/test_bonsai25_metal.c | 40 +++++++++++++++++++++++++++++++++++++
+ 1 file changed, 40 insertions(+)
+
+diff --git a/tests/test_bonsai25_metal.c b/tests/test_bonsai25_metal.c
+index aa1b6462..eca09e74 100644
+--- a/tests/test_bonsai25_metal.c
++++ b/tests/test_bonsai25_metal.c
+@@ -573,6 +573,44 @@ static int check_mpp_entry(ds4_gpu_tensor *out, const ds4_gpu_tensor *x,
+     return ds4_gpu_bonsai25_pq2_0_mpp_tensor(out, x, map, size, off, T, K, M, fits);
+ }
+ 
++/* A token tail leaves some SIMD groups of the last tile without columns.
++ * Require the product to match the reference and stay inside its output. */
++static void check_mpp_tail_guard(uint32_t tokens) {
++    const uint32_t cols = 256u, rows = 64u, guard = 128u * 64u;
++    const float sentinel = 12345.0f;
++    const uint64_t n = (uint64_t)tokens * rows;
++    pack_pq2(q2_weight_map, rows, cols, 0);
++    double *x = allocate((uint64_t)tokens * cols * sizeof(double));
++    double *want = allocate(n * sizeof(double));
++    float *xf = allocate((uint64_t)tokens * cols * sizeof(float));
++    float *got = allocate((n + guard) * sizeof(float));
++    for (uint64_t i = 0; i < (uint64_t)tokens * cols; i++) {
++        x[i] = random_float();
++        xf[i] = (float)x[i];
++    }
++    for (uint64_t i = 0; i < n + guard; i++) got[i] = sentinel;
++    ds4_gpu_tensor *gx = upload(xf, (uint64_t)tokens * cols);
++    ds4_gpu_tensor *go = upload(got, n + guard);
++    require(check_mpp_entry(go, gx, q2_weight_map, q2_weight_map_bytes, 0, tokens, cols, rows),
++            "PQ2_0 TensorOps tail guard dispatch");
++    require(ds4_gpu_tensor_read(go, 0, got, (n + guard) * sizeof(float)) != 0, "PQ2_0 tail guard readback");
++    for (uint32_t t = 0; t < tokens; t++) {
++        require(bonsai25_pq2_0_product_ref(q2_weight_map, x + (uint64_t)t * cols,
++                                           want + (uint64_t)t * rows, rows, cols),
++                "independent PQ2_0 reference");
++    }
++    check_close(got, want, n, 3e-4, "PQ2_0 TensorOps tail before guard");
++    for (uint64_t i = n; i < n + guard; i++) {
++        require(got[i] == sentinel, "PQ2_0 TensorOps tail store stays within the tokens");
++    }
++    ds4_gpu_tensor_free(go);
++    ds4_gpu_tensor_free(gx);
++    free(got);
++    free(xf);
++    free(want);
++    free(x);
++}
++
+ static void check_mpp_split_cancellation(uint32_t tokens, uint32_t k) {
+     enum { K = 256, M = 64, ROW_BYTES = K / 128 * 34 };
+     memset(q2_weight_map, 0, M * ROW_BYTES);
+@@ -664,6 +702,8 @@ int main(void) {
+             check_pq2_product_with_entry(508u, 256u, 0, 64u,
+                 check_mpp_entry, "PQ2_0 TensorOps 508-token tail");
+             check_mpp_split_cancellation(129u, 127u);
++            check_mpp_tail_guard(40u);
++            check_mpp_tail_guard(150u);
+         }
+         check_mpp_split_cancellation(32u, 31u);
+         check_mpp_split_cancellation(128u, 127u);
