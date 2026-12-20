@@ -1,0 +1,42 @@
+{
+  "version": 1,
+  "id": "qwen4-dflash-on",
+  "description": "Explicit DFlash on upstream Qwen4 is rejected instead of using dense qwen35 selection.",
+  "backend": "metal",
+  "native": {
+    "script": [
+      10
+    ],
+    "calls": [],
+    "model_family": "qwen4_35b"
+  },
+  "config": {
+    "dflash": "on",
+    "drafter_path": "drafter.gguf"
+  },
+  "rounds": [
+    {
+      "prompt": "scenario",
+      "mode": "raw",
+      "max_tokens": 1,
+      "expect": {
+        "reason": "DFlashUnavailable: Qwen4-35B does not support DFlash",
+        "token_ids": [],
+        "native_position": 0,
+        "rng": 1,
+        "metrics": {
+          "committed_blocks": 0,
+          "drafts_offered": 0,
+          "drafts_accepted": 0,
+          "replacement_anchors": 0,
+          "discarded_tails": 0
+        },
+        "metadata": [],
+        "event_types": []
+      }
+    }
+  ],
+  "expected_branches": [
+    "policy-error"
+  ]
+}

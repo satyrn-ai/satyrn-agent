@@ -233,6 +233,8 @@ class RuntimeController:
         requested_mtp: MTPMode,
         state: RuntimeState,
     ) -> tuple[DecodeStep, int | None, ResolvedMTPPolicy]:
+        if self._family is ModelFamily.QWEN4_35B and requested is DFlashMode.ON:
+            raise DFlashUnavailable("Qwen4-35B does not support DFlash")
         if self._family is ModelFamily.BONSAI25:
             policy = self._resolve_mtp(engine_raw, requested_mtp)
             if requested is DFlashMode.ON:
@@ -257,9 +259,13 @@ class RuntimeController:
         policy = resolve_mtp_policy(
             replace(self._config, mtp=requested_mtp),
             backend=self._backend,
-            model_family=ModelFamily.QWEN35,
+            model_family=self._family,
             has_builtin_mtp=False,
         )
+        if self._family is ModelFamily.QWEN4_35B:
+            return PlainStep(), _verify_off(self._native), policy
+        if self._family is not ModelFamily.QWEN35:
+            raise ConfigurationError(f"unsupported model family {self._family}")
         step, verify = select_step(
             self._native,
             self._config,
@@ -343,7 +349,7 @@ class RuntimeController:
         if not isinstance(inner, FunctionToolResultEvent):
             return
         part = inner.part
-        if part.outcome == "success" and part.tool_name in {"write_file", "edit_file"}:
+        if part.outcome == "success" and part.tool_name in {"write_file", "edit_file", "write", "edit"}:
             self.think_hook.suppress_thinking()
 
     def _session_start(self, event: SessionEvent) -> None:

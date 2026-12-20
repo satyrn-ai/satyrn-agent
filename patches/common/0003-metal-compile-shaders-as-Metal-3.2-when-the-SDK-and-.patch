@@ -13,10 +13,10 @@ Retire-when: upstream sets the language version itself
  1 file changed, 9 insertions(+), 2 deletions(-)
 
 diff --git a/ds4_metal.m b/ds4_metal.m
-index 03e2c2e5..b86815c4 100644
+index 472e66f5..190a1193 100644
 --- a/ds4_metal.m
 +++ b/ds4_metal.m
-@@ -2814,9 +2814,16 @@ static bool ds4_gpu_ported_m5_decode_feature_enabled(
+@@ -2900,9 +2900,16 @@ static bool ds4_gpu_ported_m5_decode_feature_enabled(
  static MTLCompileOptions *ds4_gpu_compile_options(void) {
      /* The default language version follows the SDK the host executable was
       * linked against, not this library's: under a Python built on an older

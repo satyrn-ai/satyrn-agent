@@ -4,7 +4,7 @@ Date: 2026-12-18
 Issue: #60
 Upstream contract: pydantic/pydantic-ai#18627
 Implementation: rochecompaan/ds4-py#58, rochecompaan/ds4-py#69, and pydantic/pydantic-ai#18635
-Status: Implemented; portable verification and Bonsai live Pax PTY acceptance passed. Full Qwen CUDA DFlash acceptance remains unavailable
+Status: Implemented; portable verification and live Bonsai 100K/Qwen 16K Pax PTY acceptance passed
 
 ## Intent
 
@@ -15,7 +15,7 @@ semantics.
 
 ## Current contract
 
-Ds4-py `b51d86e44d072b89467724032d18a84ce2c07063` accepts an importable
+Ds4-py `a11c7aed3e857dfaafd416baa23b5ba456b062e2` accepts an importable
 `AgentExtension` for Pax. The parent passes the extension class and original
 argument list to the child. The child constructs the extension without
 arguments, resolves its project and CLI configuration, and calls the existing
