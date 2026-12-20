@@ -1,0 +1,539 @@
+From Mon Sep 17 00:00:00 2001
+From: pauleveritt <pauleveritt@me.com>
+Date: Sun, 20 Dec 2026 08:04:06 -0500
+Subject: [PATCH 129] perf(ds4): add opt-in rounded Bonsai TensorOps
+ prefill numerics
+
+DS4_BONSAI25_MPP_ROUNDED=1, or ds4_engine_set_bonsai25_mpp_rounded(e, 1), replaces the compensated two-product PQ2_0 TensorOps kernel with one product on activations rounded once to the nearest 10-mantissa-bit value (kernel_bonsai25_tf32_round, then kernel_bonsai25_pq2_0_mpp_round_n32/_n128, one body for full and bounded tiles). The default stays compensated; mode -1 restores the environment default. The setter refuses non-Bonsai and non-Metal engines and unknown modes.
+
+Launch counters per numerics mode, tile width and boundedness, plus pre-pass counts, are exposed through ds4_gpu_bonsai25_mpp_stats and printed by test_bonsai25_live, so a run proves which kernel ran. The Metal oracle asserts the counters on every TensorOps check, covers the gate/up pair and the native override, and in rounded mode keeps the 3e-4 bound on random-input products; the sparse cancellation case, whose worst case for any one-product kernel is 2^-11, gets its own 5e-4 bound in rounded mode only. The compensated default is unchanged.
+
+Upstream: not offered, fork only
+Native-change: ds4.c, ds4.h, ds4_gpu.h, ds4_metal.m, metal/bonsai25.metal, tests/test_bonsai25_host.c, tests/test_bonsai25_live.c, tests/test_bonsai25_metal.c
+Retire-when: upstream supports compensated PQ2_0 TensorOps prefill
+Carried-commits: none (authored here)
+---
+ ds4.c                       |  10 +++
+ ds4.h                       |   7 ++
+ ds4_gpu.h                   |  20 ++++++
+ ds4_metal.m                 |  55 +++++++++++++--
+ metal/bonsai25.metal        |  92 +++++++++++++++++++++++++
+ tests/test_bonsai25_host.c  |  16 +++++
+ tests/test_bonsai25_live.c  |  13 ++++
+ tests/test_bonsai25_metal.c | 129 +++++++++++++++++++++++++++++++++++-
+ 8 files changed, 333 insertions(+), 9 deletions(-)
+
+diff --git a/ds4.c b/ds4.c
+index 2432f2e1..dcaa4996 100644
+--- a/ds4.c
++++ b/ds4.c
+@@ -77320,6 +77320,16 @@ bool ds4_engine_has_builtin_mtp(ds4_engine *e) {
+            DS4_N_NEXTN_PREDICT == 1u;
+ }
+ 
++int ds4_engine_set_bonsai25_mpp_rounded(ds4_engine *e, int mode) {
++    if (!e || mode < -1 || mode > 1 || e->backend != DS4_BACKEND_METAL) return -1;
++#if defined(__APPLE__) && defined(DS4_HAS_QWEN4_GPU)
++    if (!ds4_model_is_qwen35() || DS4_MODEL_VARIANT != DS4_VARIANT_BONSAI25) return -1;
++    return ds4_gpu_bonsai25_mpp_set_rounded(mode);
++#else
++    return -1;
++#endif
++}
++
+ int ds4_engine_builtin_mtp_verify_rows(ds4_engine *e) {
+     return ds4_engine_has_builtin_mtp(e) ? (int)DS4_BUILTIN_MTP_ROWS : 0;
+ }
+diff --git a/ds4.h b/ds4.h
+index 28f8923a..ebbba4a2 100644
+--- a/ds4.h
++++ b/ds4.h
+@@ -338,6 +338,13 @@ int ds4_engine_model_variant(const ds4_engine *e);
+ /* The opened CUDA device's compute capability as major * 10 + minor (86 for
+  * sm_86), or -1 when the backend has no CUDA device identity. */
+ int ds4_engine_device_compute_capability(ds4_engine *e);
++/* Bonsai 2.5 PQ2_0 TensorOps prefill numerics on Metal. mode -1 follows
++ * DS4_BONSAI25_MPP_ROUNDED (the default source), 0 selects the compensated
++ * two-product kernel, 1 the faster rounded single product, whose activations
++ * carry up to 2^-11 relative rounding. The choice is process-wide and applies
++ * to later prefills. Returns the effective mode (0 or 1), or -1 when the
++ * engine is not a Bonsai 2.5 Metal engine or the mode is unknown. */
++int ds4_engine_set_bonsai25_mpp_rounded(ds4_engine *e, int mode);
+ /* Whether the loaded chat template exposes reasoning_effort. This is the
+  * capability, not the rendered text: medium is a supported effort whose
+  * template text is empty. */
+diff --git a/ds4_gpu.h b/ds4_gpu.h
+index 83dfa9a7..ca1f3052 100644
+--- a/ds4_gpu.h
++++ b/ds4_gpu.h
+@@ -3993,6 +3993,26 @@ int ds4_gpu_bonsai25_pq2_0_mpp_pair(
+         const void *model_map, uint64_t model_size, uint64_t gate_offset, uint64_t up_offset,
+         uint32_t n_tokens, uint32_t in_dim, uint32_t out_rows);
+ 
++/* PQ2_0 TensorOps prefill numerics. The default compensated mode runs two
++ * products per K tile (x and its TF32 residual). The opt-in rounded mode
++ * (DS4_BONSAI25_MPP_ROUNDED=1) rounds each activation to the nearest
++ * 10-mantissa-bit value once and runs a single product: faster, with a
++ * 2^-11 relative worst case on cancelling inputs.
++ *
++ * mode -1 follows the environment, 0 forces compensated, 1 forces rounded.
++ * The setting is process-wide. Returns the effective mode, or -1 for an
++ * unknown mode (which changes nothing). */
++int ds4_gpu_bonsai25_mpp_set_rounded(int mode);
++
++/* Launches encoded since process start. products[rounded][n128][bounded]
++ * counts the matmul kernels; prepasses[0] the residual and prepasses[1] the
++ * rounding pre-pass (the gate/up pair encodes one for both products). */
++typedef struct {
++    uint64_t products[2][2][2];
++    uint64_t prepasses[2];
++} ds4_bonsai25_mpp_stats;
++void ds4_gpu_bonsai25_mpp_stats(ds4_bonsai25_mpp_stats *stats);
++
+ /* Bonsai 2.5 PTQ1_0 projection over the group-128 ternary rows at
+  * weight_offset: out[t][row] = sum_k w[row][k] * x[t][k], where a block
+  * stores an fp16 magnitude, five base-3 trits per byte in 24 bytes and four
+diff --git a/ds4_metal.m b/ds4_metal.m
+index 5e5a4e9f..578a2f1e 100644
+--- a/ds4_metal.m
++++ b/ds4_metal.m
+@@ -681,6 +681,10 @@ static id<MTLBuffer> g_indexer_topk_buffer;
+ static id<MTLBuffer> g_indexed_topk_buffer;
+ static id<MTLBuffer> g_bonsai25_residual_scratch;
+ static NSUInteger g_bonsai25_residual_capacity;
++/* -1 follows DS4_BONSAI25_MPP_ROUNDED; see ds4_gpu_bonsai25_mpp_set_rounded. */
++static int g_bonsai25_mpp_rounded_override = -1;
++static ds4_bonsai25_mpp_stats g_bonsai25_mpp_launches;
++static int ds4_gpu_bonsai25_mpp_env_rounded(void);
+ static id<MTLBuffer> g_f16_round_scratch_buffer;
+ static id<MTLBuffer> g_q8_prefill_scratch_buffer;
+ static id<MTLBuffer> g_qwen4_conv_halo_buffer;
+@@ -6944,6 +6948,10 @@ int ds4_gpu_init(void) {
+             macros[@"DS4_METAL_HAS_TENSOR"] = @"1";
+             fprintf(stderr, "ds4: Metal 4 tensor API enabled for Tensor kernels\n");
+         }
++        if (ds4_gpu_bonsai25_mpp_env_rounded()) {
++            fprintf(stderr, "ds4: Bonsai PQ2_0 TensorOps prefill uses the rounded single product"
++                            " (DS4_BONSAI25_MPP_ROUNDED=1)\n");
++        }
+ 
+         const int drift_hc_stable        = ds4_gpu_env_bool("DS4_METAL_HC_STABLE")          != 0; // default ON
+         const int drift_norm_unify       = ds4_gpu_env_bool("DS4_METAL_NORM_RSQRT_DISABLE") != 0; // default ON
+@@ -51687,7 +51695,7 @@ int ds4_gpu_bonsai25_pq2_0_mm_tensor(ds4_gpu_tensor *out, const ds4_gpu_tensor *
+ static int ds4_gpu_bonsai25_q2x_0_tiled_tensor(ds4_gpu_tensor *out, const ds4_gpu_tensor *x,
+         const void *map, uint64_t size, uint64_t off, uint32_t T, uint32_t K, uint32_t M,
+         uint32_t block_elems, uint32_t block_bytes, const char *name,
+-        uint32_t tile_tokens, uint32_t shared_bytes, bool compensate, bool reuse_residual) {
++        uint32_t tile_tokens, uint32_t shared_bytes, bool compensate, bool reuse_residual, bool rounded) {
+     if (!g_initialized && !ds4_gpu_init()) return 0;
+     if (T <= 8u) return 0;
+     ds4_bonsai25_product_shape shape;
+@@ -51709,7 +51717,8 @@ static int ds4_gpu_bonsai25_q2x_0_tiled_tensor(ds4_gpu_tensor *out, const ds4_gp
+                               shape.x_floats * sizeof(float) > g_bonsai25_residual_capacity)) return 0;
+         if (compensate && !reuse_residual) {
+             if (vectors > UINT32_MAX || ds4_gpu_tensor_offset(x) % 16u) return 0;
+-            residue_pipeline = ds4_gpu_get_pipeline("kernel_bonsai25_tf32_residual");
++            residue_pipeline = ds4_gpu_get_pipeline(rounded ? "kernel_bonsai25_tf32_round"
++                                                            : "kernel_bonsai25_tf32_residual");
+             if (!residue_pipeline) return 0;
+             // Keep any buffer already encoded into pending command buffers
+             // alive if the next projection needs a larger allocation.
+@@ -51757,13 +51766,18 @@ static int ds4_gpu_bonsai25_q2x_0_tiled_tensor(ds4_gpu_tensor *out, const ds4_gp
+ int ds4_gpu_bonsai25_q2_0_tiled_tensor(ds4_gpu_tensor *out, const ds4_gpu_tensor *x,
+         const void *map, uint64_t size, uint64_t off, uint32_t T, uint32_t K, uint32_t M) {
+     return ds4_gpu_bonsai25_q2x_0_tiled_tensor(out, x, map, size, off, T, K, M, 64u, 18u,
+-                                               "kernel_bonsai25_q2_0_tiled_mm", 32u, 12288u, false, false);
++                                               "kernel_bonsai25_q2_0_tiled_mm", 32u, 12288u, false, false, false);
+ }
+ 
+ int ds4_gpu_bonsai25_pq2_0_tiled_tensor(ds4_gpu_tensor *out, const ds4_gpu_tensor *x,
+         const void *map, uint64_t size, uint64_t off, uint32_t T, uint32_t K, uint32_t M) {
+     return ds4_gpu_bonsai25_q2x_0_tiled_tensor(out, x, map, size, off, T, K, M, 128u, 34u,
+-                                               "kernel_bonsai25_pq2_0_tiled_mm", 32u, 12288u, false, false);
++                                               "kernel_bonsai25_pq2_0_tiled_mm", 32u, 12288u, false, false, false);
++}
++
++static int ds4_gpu_bonsai25_mpp_env_rounded(void) {
++    const char *value = getenv("DS4_BONSAI25_MPP_ROUNDED");
++    return value && strcmp(value, "1") == 0;
+ }
+ 
+ static int ds4_gpu_bonsai25_pq2_0_mpp_product(ds4_gpu_tensor *out, const ds4_gpu_tensor *x,
+@@ -51777,14 +51791,41 @@ static int ds4_gpu_bonsai25_pq2_0_mpp_product(ds4_gpu_tensor *out, const ds4_gpu
+         !g_metal4_m5_neural_accelerators_hint) return 0;
+     const uint32_t tile_tokens = T % 128u == 0u || (allow_tails && T >= 128u) ? 128u : 32u;
+     const bool bounded = T % tile_tokens != 0u;
++    // The rounded kernel clamps its token columns itself, so one variant per
++    // tile width serves full and bounded tiles. Either way the up product of
++    // a gate/up pair reuses the pre-pass of the gate product just before it.
++    const bool rounded = g_bonsai25_mpp_rounded_override >= 0 ? g_bonsai25_mpp_rounded_override != 0
++                                                              : ds4_gpu_bonsai25_mpp_env_rounded();
+     const char *name;
+-    if (tile_tokens == 128u) {
++    if (rounded) {
++        name = tile_tokens == 128u ? "kernel_bonsai25_pq2_0_mpp_round_n128" : "kernel_bonsai25_pq2_0_mpp_round_n32";
++    } else if (tile_tokens == 128u) {
+         name = bounded ? "kernel_bonsai25_pq2_0_mpp_split_bounded_n128" : "kernel_bonsai25_pq2_0_mpp_split_n128";
+     } else {
+         name = bounded ? "kernel_bonsai25_pq2_0_mpp_split_bounded_n32" : "kernel_bonsai25_pq2_0_mpp_split_n32";
+     }
+-    return ds4_gpu_bonsai25_q2x_0_tiled_tensor(out, x, map, size, off, T, K, M, 128u, 34u,
+-                                              name, tile_tokens, 2u * 64u * 32u * sizeof(uint16_t), true, reuse_residual);
++    if (!ds4_gpu_bonsai25_q2x_0_tiled_tensor(out, x, map, size, off, T, K, M, 128u, 34u,
++                                            name, tile_tokens, 2u * 64u * 32u * sizeof(uint16_t), true,
++                                            reuse_residual, rounded)) return 0;
++    g_bonsai25_mpp_launches.products[rounded][tile_tokens == 128u][bounded]++;
++    if (!reuse_residual) g_bonsai25_mpp_launches.prepasses[rounded]++;
++    return 1;
++}
++
++int ds4_gpu_bonsai25_mpp_set_rounded(int mode) {
++    if (mode < -1 || mode > 1) return -1;
++    const int effective = mode >= 0 ? mode : ds4_gpu_bonsai25_mpp_env_rounded();
++    if (mode != g_bonsai25_mpp_rounded_override) {
++        fprintf(stderr, "ds4: Bonsai PQ2_0 TensorOps prefill numerics %s (%s)\n",
++                effective ? "rounded single product" : "compensated two products",
++                mode < 0 ? "DS4_BONSAI25_MPP_ROUNDED default" : "native override");
++    }
++    g_bonsai25_mpp_rounded_override = mode;
++    return effective;
++}
++
++void ds4_gpu_bonsai25_mpp_stats(ds4_bonsai25_mpp_stats *stats) {
++    if (stats) *stats = g_bonsai25_mpp_launches;
+ }
+ 
+ int ds4_gpu_bonsai25_pq2_0_mpp_tensor(ds4_gpu_tensor *out, const ds4_gpu_tensor *x,
+diff --git a/metal/bonsai25.metal b/metal/bonsai25.metal
+index fe05e8fb..a4fb89b0 100644
+--- a/metal/bonsai25.metal
++++ b/metal/bonsai25.metal
+@@ -245,6 +245,98 @@ template [[host_name("kernel_bonsai25_pq2_0_mpp_split_bounded_n32")]]
+ kernel bonsai25_mpp_split_t kernel_bonsai25_pq2_0_mpp_split<32, true>;
+ template [[host_name("kernel_bonsai25_pq2_0_mpp_split_bounded_n128")]]
+ kernel bonsai25_mpp_split_t kernel_bonsai25_pq2_0_mpp_split<128, true>;
++
++// Opt-in rounded numerics (DS4_BONSAI25_MPP_ROUNDED=1). Instead of splitting
++// each activation into a truncated part and a residual, round it once to the
++// nearest value with 10 mantissa bits (ties away from zero in magnitude). The
++// tensor unit then consumes it exactly, so one product per K tile suffices.
++// The relative error per activation is at most 2^-11 instead of ~2^-21.
++kernel void kernel_bonsai25_tf32_round(
++        constant uint &count [[buffer(0)]],
++        device const float4 *x [[buffer(1)]],
++        device float4 *rounded [[buffer(2)]],
++        uint index [[thread_position_in_grid]]) {
++    if (index >= count) return;
++    const float4 v = x[index];
++    rounded[index] = as_type<float4>((as_type<uint4>(v) + uint4(0x1000u)) & uint4(0xffffe000u));
++}
++
++// One product per K tile on the rounded activations. Each of the four SIMD
++// groups owns NR1 / 4 token columns and clamps them to N, so the same code
++// serves full and bounded (tail) token tiles; weight staging is unchanged.
++template<short NR1>
++kernel void kernel_bonsai25_pq2_0_mpp_round(
++        constant ds4_metal_args_mul_mm &args [[buffer(0)]],
++        device const uchar *weights [[buffer(1)]],
++        device float *out [[buffer(3)]],
++        device const float *rounded [[buffer(4)]],
++        threadgroup half *stage [[threadgroup(0)]],
++        uint3 group [[threadgroup_position_in_grid]],
++        ushort tid [[thread_index_in_threadgroup]],
++        ushort sg [[simdgroup_index_in_threadgroup]]) {
++    constexpr int NR0 = 64;
++    constexpr int NK = 32;
++    constexpr int tokens_per_simd = NR1 / 4;
++    const int K = args.ne00;
++    const int M = args.ne0;
++    const int N = args.ne1;
++    const int row = group.y * NR0;
++    const int token = group.x * NR1 + sg * tokens_per_simd;
++    const int token_base = min(N - 1, token);
++    const int columns = min(N - token_base, tokens_per_simd);
++
++    auto a0 = tensor(stage, dextents<int32_t, 2>(NK, NR0));
++    auto a1 = tensor(stage + NR0 * NK, dextents<int32_t, 2>(NK, NR0));
++    auto b = tensor((device float *)rounded + (ulong)token_base * K, dextents<int32_t, 2>(K, columns),
++                    array<int, 2>({1, K}));
++    matmul2d<matmul2d_descriptor(tokens_per_simd, NR0, NK, false, true, true,
++                 matmul2d_descriptor::mode::multiply_accumulate), execution_simdgroup> mm;
++    auto sum = mm.template get_destination_cooperative_tensor<decltype(b), decltype(a0), float>();
++
++    FOR_UNROLL (uint16_t i = 0; i < sum.get_capacity(); i++) {
++        if (sum.is_valid_element(i)) sum[i] = 0.0f;
++    }
++
++    auto stage_weights = [&](const int k, threadgroup half *tile) {
++        const int k0 = k + (tid % 2) * 16;
++        device const uchar *packed = weights + (ulong)(row + tid / 2) * args.nb01;
++        device const bonsai25_pq2_0_block128 *block =
++            (device const bonsai25_pq2_0_block128 *)packed + k0 / 128;
++        half4x4 values;
++        bonsai25_dequantize_pq2_0_half(block, (k0 % 128) / 16, values);
++        threadgroup half4 *dst = (threadgroup half4 *)(tile + tid * 16);
++        FOR_UNROLL (int i = 0; i < 4; i++) dst[i] = values[i];
++    };
++
++    stage_weights(0, stage);
++    threadgroup_barrier(mem_flags::mem_threadgroup);
++    uint next = 0;
++    for (int k = 0; k < K; k += NK) {
++        // Inactive SIMD groups still stage weights and join the barriers.
++        if (token < N) {
++            auto a = (next ? a1 : a0).slice(0, 0);
++            auto tile = b.slice(k, 0);
++            mm.run(tile, a, sum);
++        }
++        if (k + NK < K) {
++            next ^= 1u;
++            stage_weights(k + NK, next ? stage + NR0 * NK : stage);
++        }
++        threadgroup_barrier(mem_flags::mem_threadgroup);
++    }
++
++    if (token < N) {
++        auto dst = tensor(out + (ulong)token * M + row, dextents<int32_t, 2>(NR0, columns),
++                          array<int, 2>({1, M}));
++        sum.store(dst);
++    }
++}
++
++typedef decltype(kernel_bonsai25_pq2_0_mpp_round<32>) bonsai25_mpp_round_t;
++template [[host_name("kernel_bonsai25_pq2_0_mpp_round_n32")]]
++kernel bonsai25_mpp_round_t kernel_bonsai25_pq2_0_mpp_round<32>;
++template [[host_name("kernel_bonsai25_pq2_0_mpp_round_n128")]]
++kernel bonsai25_mpp_round_t kernel_bonsai25_pq2_0_mpp_round<128>;
+ #endif
+ 
+ // Four output rows and eight token columns per threadgroup. The scalar and
+diff --git a/tests/test_bonsai25_host.c b/tests/test_bonsai25_host.c
+index 52b85460..c4041b64 100644
+--- a/tests/test_bonsai25_host.c
++++ b/tests/test_bonsai25_host.c
+@@ -2145,6 +2145,21 @@ static void check_real_ptq1_0_metadata(void) {
+     printf("bonsai25 host test: real PTQ1_0 metadata/fingerprint/template check passed\n");
+ }
+ 
++/* The rounded TensorOps prefill setter is a Metal kernel choice. A host
++ * build has no Metal device, so it refuses every request, as it does for a
++ * missing engine, a non-Metal backend or an unknown mode. The Metal choice
++ * itself is checked by tests/test_bonsai25_metal.c. */
++static void check_mpp_rounded_setter(void) {
++    ds4_engine e;
++    memset(&e, 0, sizeof(e));
++    expect(ds4_engine_set_bonsai25_mpp_rounded(NULL, 1) == -1, "the rounded setter refuses a missing engine");
++    e.backend = DS4_BACKEND_CPU;
++    expect(ds4_engine_set_bonsai25_mpp_rounded(&e, 1) == -1, "the rounded setter refuses the CPU backend");
++    e.backend = DS4_BACKEND_METAL;
++    expect(ds4_engine_set_bonsai25_mpp_rounded(&e, 2) == -1, "the rounded setter refuses an unknown mode");
++    expect(ds4_engine_set_bonsai25_mpp_rounded(&e, 1) == -1, "a host build has no Metal TensorOps to configure");
++}
++
+ int main(void) {
+     check_fwht();
+     check_signs();
+@@ -2176,6 +2191,7 @@ int main(void) {
+     check_real_q2_0_metadata();
+     check_real_pq2_0_metadata();
+     check_real_ptq1_0_metadata();
++    check_mpp_rounded_setter();
+     printf("all Bonsai 2.5 host tests passed\n");
+     return 0;
+ }
+\ No newline at end of file
+diff --git a/tests/test_bonsai25_live.c b/tests/test_bonsai25_live.c
+index c232f036..34e455c8 100644
+--- a/tests/test_bonsai25_live.c
++++ b/tests/test_bonsai25_live.c
+@@ -1377,6 +1377,19 @@ int main(int argc, char **argv) {
+         free(tokens.v);
+     }
+ 
++#if defined(__APPLE__)
++    /* Which PQ2_0 TensorOps prefill numerics actually ran, counted at the
++     * launch site: DS4_BONSAI25_MPP_ROUNDED alone proves nothing. */
++    ds4_bonsai25_mpp_stats mpp;
++    ds4_gpu_bonsai25_mpp_stats(&mpp);
++    for (int r = 0; r < 2; r++) {
++        fprintf(stderr, "bonsai25 mpp %s launches: n32 %llu bounded_n32 %llu n128 %llu bounded_n128 %llu,"
++                " %s pre-passes %llu\n", r ? "rounded" : "compensated",
++                (unsigned long long)mpp.products[r][0][0], (unsigned long long)mpp.products[r][0][1],
++                (unsigned long long)mpp.products[r][1][0], (unsigned long long)mpp.products[r][1][1],
++                r ? "rounding" : "residual", (unsigned long long)mpp.prepasses[r]);
++    }
++#endif
+     printf("{\"harness\":\"bonsai25-live\",\"backend\":\"%s\",\"device\":\"%s\",\"packing\":\"%s\","
+            "\"mtp_mode\":\"%s\",\"resolved_draft_tokens\":%d,\"resolved_p_min\":%.6f,"
+            "\"prompts\":%d,\"passed\":%d,"
+diff --git a/tests/test_bonsai25_metal.c b/tests/test_bonsai25_metal.c
+index ab30755c..912013df 100644
+--- a/tests/test_bonsai25_metal.c
++++ b/tests/test_bonsai25_metal.c
+@@ -565,12 +565,124 @@ static void check_tiled_products(void) {
+     check_tiled_refusals();
+ }
+ 
++/* The TensorOps numerics this run expects: DS4_BONSAI25_MPP_ROUNDED=1 selects
++ * the rounded single-product kernel, anything else the compensated default.
++ * The override check below changes it together with the native setter. */
++static int mpp_expect_rounded;
++
++static int mpp_env_rounded(void) {
++    const char *value = getenv("DS4_BONSAI25_MPP_ROUNDED");
++    return value && strcmp(value, "1") == 0;
++}
++
++/* Exactly `products` launches of the one kernel variant the host must pick for
++ * T tokens, in the expected numerics, and `prepasses` matching pre-passes.
++ * Every other counter must stay unchanged, so a rounded run that silently
++ * fell back to the compensated kernel (or the reverse) fails here. */
++static void require_mpp_launches(const ds4_bonsai25_mpp_stats *before, const ds4_bonsai25_mpp_stats *after,
++                                 uint32_t T, uint64_t products, uint64_t prepasses, const char *what) {
++    const char *tails = getenv("DS4_BONSAI25_MPP_TAILS");
++    const int allow_tails = tails && strcmp(tails, "1") == 0;
++    const int wide = T % 128u == 0u || (allow_tails && T >= 128u);
++    const int bounded = T % (wide ? 128u : 32u) != 0u;
++    for (int r = 0; r < 2; r++) {
++        for (int w = 0; w < 2; w++) {
++            for (int b = 0; b < 2; b++) {
++                const uint64_t want = r == mpp_expect_rounded && w == wide && b == bounded ? products : 0u;
++                if (after->products[r][w][b] - before->products[r][w][b] != want) {
++                    fprintf(stderr, "bonsai metal: %s launched %llu %s %s%s products, expected %llu\n", what,
++                            (unsigned long long)(after->products[r][w][b] - before->products[r][w][b]),
++                            r ? "rounded" : "compensated", b ? "bounded_" : "", w ? "n128" : "n32",
++                            (unsigned long long)want);
++                    exit(1);
++                }
++            }
++        }
++        const uint64_t want = r == mpp_expect_rounded ? prepasses : 0u;
++        if (after->prepasses[r] - before->prepasses[r] != want) {
++            fprintf(stderr, "bonsai metal: %s launched %llu %s pre-passes, expected %llu\n", what,
++                    (unsigned long long)(after->prepasses[r] - before->prepasses[r]),
++                    r ? "rounding" : "residual", (unsigned long long)want);
++            exit(1);
++        }
++    }
++}
++
+ static int check_mpp_entry(ds4_gpu_tensor *out, const ds4_gpu_tensor *x,
+         const void *map, uint64_t size, uint64_t off, uint32_t T, uint32_t K, uint32_t M) {
+     const uint64_t bytes = (uint64_t)(K / 128u) * 34u * M;
+     require(map && off <= size && bytes <= size - off, "TensorOps test weight range");
+     const bool fits = ds4_bonsai25_pq2_0_half_weights_fit((const uint8_t *)map + off, bytes);
+-    return ds4_gpu_bonsai25_pq2_0_mpp_tensor(out, x, map, size, off, T, K, M, fits);
++    ds4_bonsai25_mpp_stats before, after;
++    ds4_gpu_bonsai25_mpp_stats(&before);
++    const int ok = ds4_gpu_bonsai25_pq2_0_mpp_tensor(out, x, map, size, off, T, K, M, fits);
++    ds4_gpu_bonsai25_mpp_stats(&after);
++    require_mpp_launches(&before, &after, T, ok ? 1u : 0u, ok ? 1u : 0u, "PQ2_0 TensorOps product");
++    return ok;
++}
++
++/* The gate/up pair writes the pre-pass once and the up product reuses it, in
++ * either numerics mode. Both outputs face the random-input 3e-4 bound. */
++static void check_mpp_pair(uint32_t tokens) {
++    enum { K = 5120, M = 64 };
++    const uint64_t row_bytes = (uint64_t)(K / 128u) * 34u;
++    require(q2_weight_map_bytes >= 2u * M * row_bytes, "gate/up pair weight capacity");
++    pack_pq2(q2_weight_map, 2u * M, K, 0);
++    // pack_pq2 rows 64 apart are near-permutations of each other; scramble
++    // the up codes so swapped gate/up offsets cannot pass.
++    for (uint64_t i = 0; i < M * row_bytes; i++) {
++        if (i % 34u >= 2u) q2_weight_map[M * row_bytes + i] ^= (uint8_t)(0xa5u ^ (i * 7u));
++    }
++    const uint64_t nx = (uint64_t)tokens * K, ny = (uint64_t)tokens * M;
++    double *x = allocate(nx * sizeof(double));
++    double *want = allocate(2u * ny * sizeof(double));
++    float *xf = allocate(nx * sizeof(float));
++    float *got = allocate(2u * ny * sizeof(float));
++    for (uint64_t i = 0; i < nx; i++) {
++        x[i] = random_float();
++        xf[i] = (float)x[i];
++    }
++    for (uint32_t half = 0; half < 2u; half++) {
++        for (uint32_t t = 0; t < tokens; t++) {
++            require(bonsai25_pq2_0_product_ref(q2_weight_map + half * M * row_bytes, x + (uint64_t)t * K,
++                                               want + half * ny + (uint64_t)t * M, M, K),
++                    "independent gate/up reference");
++        }
++    }
++    ds4_gpu_tensor *gx = upload(xf, nx);
++    ds4_gpu_tensor *gate = ds4_gpu_tensor_alloc(ny * sizeof(float));
++    ds4_gpu_tensor *up = ds4_gpu_tensor_alloc(ny * sizeof(float));
++    require(gate && up, "gate/up pair outputs");
++    ds4_bonsai25_mpp_stats before, after;
++    ds4_gpu_bonsai25_mpp_stats(&before);
++    require(ds4_gpu_bonsai25_pq2_0_mpp_pair(gate, up, gx, q2_weight_map, q2_weight_map_bytes,
++                                            0, M * row_bytes, tokens, K, M), "gate/up pair dispatch");
++    ds4_gpu_bonsai25_mpp_stats(&after);
++    require_mpp_launches(&before, &after, tokens, 2u, 1u, "PQ2_0 TensorOps gate/up pair");
++    require(ds4_gpu_tensor_read(gate, 0, got, ny * sizeof(float)) &&
++            ds4_gpu_tensor_read(up, 0, got + ny, ny * sizeof(float)), "gate/up pair readback");
++    check_close(got, want, ny, 3e-4, "PQ2_0 TensorOps gate/up pair gate");
++    check_close(got + ny, want + ny, ny, 3e-4, "PQ2_0 TensorOps gate/up pair up");
++    ds4_gpu_tensor_free(up);
++    ds4_gpu_tensor_free(gate);
++    ds4_gpu_tensor_free(gx);
++    free(got);
++    free(xf);
++    free(want);
++    free(x);
++}
++
++/* The explicit native setter overrides the environment, and -1 restores it. */
++static void check_mpp_rounded_override(void) {
++    const int env_mode = mpp_env_rounded();
++    require(ds4_gpu_bonsai25_mpp_set_rounded(2) == -1, "rounded setter refuses an unknown mode");
++    require(ds4_gpu_bonsai25_mpp_set_rounded(-1) == env_mode, "rounded setter reports the environment default");
++    require(ds4_gpu_bonsai25_mpp_set_rounded(!env_mode) == !env_mode, "rounded setter override");
++    mpp_expect_rounded = !env_mode;
++    check_pq2_product_with_entry(32u, 5120u, 0, 64u, check_mpp_entry, "PQ2_0 TensorOps explicit numerics override");
++    require(ds4_gpu_bonsai25_mpp_set_rounded(-1) == env_mode, "rounded setter restores the environment");
++    mpp_expect_rounded = env_mode;
++    check_pq2_product_with_entry(32u, 5120u, 0, 64u, check_mpp_entry, "PQ2_0 TensorOps restored numerics");
+ }
+ 
+ /* A token tail leaves some SIMD groups of the last tile without columns. The
+@@ -645,7 +757,14 @@ static void check_split_cancellation(uint32_t tokens, uint32_t k) {
+     require(check_mpp_entry(gy, gx, q2_weight_map, q2_weight_map_bytes,
+                                            0, tokens, K, M), "cancellation dispatch");
+     require(ds4_gpu_tensor_read(gy, 0, y, (uint64_t)tokens * M * sizeof(float)), "cancellation readback");
+-    check_close(y, want, (uint64_t)tokens * M, 3e-4, "PQ2_0 TensorOps sparse cancellation");
++    /* The compensated default recovers the bits the tensor unit drops and
++     * keeps 3e-4. The rounded single product feeds each activation as its
++     * nearest 11-significant-bit value: 1 + 2^-11 is a tie and rounds to
++     * 1 + 2^-10, so the expected difference of 2^-11 comes out as 2^-10.
++     * That 2^-11 = 4.88e-4 error (at scale 1) is the documented worst case
++     * of any one-product kernel on this input, hence its own 5e-4 bound. */
++    const double tolerance = mpp_expect_rounded ? 5e-4 : 3e-4;
++    check_close(y, want, (uint64_t)tokens * M, tolerance, "PQ2_0 TensorOps sparse cancellation");
+     ds4_gpu_tensor_free(gy);
+     ds4_gpu_tensor_free(gx);
+     free(want);
+@@ -697,6 +816,9 @@ int main(void) {
+     }
+     check_tiled_products();
+     if (getenv("DS4_TEST_BONSAI25_MPP")) {
++        mpp_expect_rounded = mpp_env_rounded();
++        fprintf(stderr, "oracle TensorOps numerics: %s\n",
++                mpp_expect_rounded ? "rounded single product" : "compensated two products");
+         check_pq2_product_with_entry(32u, 5120u, 0, 64u,
+             check_mpp_entry, "PQ2_0 TensorOps at FFN input width");
+         check_pq2_product_with_entry(128u, 17408u, 0, 64u,
+@@ -708,11 +830,14 @@ int main(void) {
+             check_pq2_product_with_entry(508u, 256u, 0, 64u,
+                 check_mpp_entry, "PQ2_0 TensorOps 508-token tail");
+             check_split_cancellation(129u, 127u);
++            check_mpp_pair(200u);
+             check_mpp_tail_guard(40u);
+             check_mpp_tail_guard(150u);
+         }
+         check_split_cancellation(32u, 31u);
+         check_split_cancellation(128u, 127u);
++        check_mpp_pair(128u);
++        check_mpp_rounded_override();
+         for (uint32_t seed = 1; seed <= 4; seed++) {
+             rng_state = seed * 0x9e3779b9u;
+             check_pq2_product_with_entry(128u, 5120u, 0, 128u,

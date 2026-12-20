@@ -3903,7 +3903,10 @@ The current 117-patch series maps `0031`-`0033` to `0114`-`0116`, with shared
 validation in `0117`; the original `0034` fp16 experiment was removed during
 review rather than relaxing the recorded tolerance. The older 31 and 33 patch
 counts below refer to the pre-merge tree. The shipped Q2_0 and PQ2_0 paths keep
-their existing `2e-4` and `3e-4` synthetic oracles respectively. Throughput and
+their existing `2e-4` and `3e-4` synthetic oracles respectively. The opt-in
+rounded TensorOps mode from patch `0129` is off by default. In that mode only,
+the sparse cancellation case is checked against `5e-4`, a `2^-11` worst case;
+its acceptance is pending human review (see `tests/e2e/README.md`). Throughput and
 live parity were recorded on the
 pre-merge 34-patch tree.*
 

@@ -230,6 +230,14 @@ is made. The fp16 experiment was removed during review rather than relaxing the
 recorded tolerance. The shipped Q2_0 and PQ2_0 paths keep their existing
 `2e-4` and `3e-4` synthetic oracles respectively.
 
+Patch `0129` adds an opt-in rounded PQ2_0 TensorOps prefill mode
+(`DS4_BONSAI25_MPP_ROUNDED=1`). It is off by default. It meets `3e-4` on the
+random-input product cases. In rounded mode only, the sparse cancellation case
+is checked against `5e-4`, because a single product can be off by `2^-11`
+there. The compensated default keeps `3e-4`. Whether this mode's tolerance is
+acceptable is pending human review; see `tests/e2e/README.md` for the measured
+drift.
+
 ## 3. Goals, non-goals, anti-goals
 
 ### Goals
