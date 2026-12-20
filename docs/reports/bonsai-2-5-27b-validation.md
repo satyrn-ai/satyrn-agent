@@ -3983,6 +3983,13 @@ stay fp32; no fp16 rounding is introduced.
 `DS4_BONSAI25_COEFF_OFF=1` restores the scalar kernel for A/B comparison.
 Prefill routing from patch 0031 is untouched.
 
+Patch `0130` adds a single-token PQ2_0 kernel with four weight rows per SIMD
+group, on by default; `DS4_BONSAI25_PQ2_SINGLE_OFF=1` restores the coefficient
+kernel. On the M5 Max, MTP-off decode rose from 11.6 to about 41.6 tok/s. The
+live corpus keeps the same tokens and 53 of 59 drafts. Its worst absolute
+log-prob delta is 0.003175, against 0.003176 before, because log-probs differ
+from the coefficient kernel by about 1e-6 to 1e-5. See `tests/e2e/README.md`.
+
 ### Measured decode throughput
 
 Same M6 Mac mini, 16 GiB, `ctx=8192`, 128 generated tokens, fresh processes:

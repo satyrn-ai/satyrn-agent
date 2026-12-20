@@ -238,6 +238,12 @@ there. The compensated default keeps `3e-4`. Whether this mode's tolerance is
 acceptable is pending human review; see `tests/e2e/README.md` for the measured
 drift.
 
+Patch `0130` makes a four-row single-token PQ2_0 decode kernel the default
+(`DS4_BONSAI25_PQ2_SINGLE_OFF=1` restores the coefficient kernel). It equals its
+one-row variant bit for bit. Against the coefficient kernel it keeps the live
+tokens and drafts, with log-probs about 1e-6 to 1e-5 apart. The live tolerance
+and reference are unchanged.
+
 ## 3. Goals, non-goals, anti-goals
 
 ### Goals
