@@ -186,6 +186,25 @@ worker before the first prefill. The native state is process-wide. Opening the
 engine raises `ConfigurationError` if the loaded `libds4` lacks the setter or
 the model is not Bonsai 2.5 on Metal.
 
+### Bonsai PQ2_0 Metal decode kernels
+
+Patch `0130` routes single-token PQ2_0 products to a dedicated kernel that
+computes four weight rows per SIMD group from one shared activation-coefficient
+vector. `DS4_BONSAI25_PQ2_SINGLE_OFF=1` returns to the generic coefficient
+kernel, and `DS4_BONSAI25_PQ2_SINGLE_ROWS=1` selects the one-row variant. The
+engine reads both variables once. The Metal oracle checks every variant against
+the reference and requires the four-row result to equal the one-row result bit
+for bit.
+
+The four-row and one-row kernels give identical live output. Against the
+generic kernel they give the same tokens and drafts, but log-probs differ by
+about 1e-6 to 1e-5. The pinned live corpus passes unchanged, with MTP off and
+auto: 0 token mismatches, 53 of 59 drafts, worst absolute log-prob delta
+0.003175 (0.003176 before). With `DS4_BONSAI25_PQ2_SINGLE_OFF=1` the corpus
+reproduces the previous output exactly. MTP-off decode of 160 tokens from a
+512-token prompt measured about 41.3 to 41.9 tok/s, against 11.6 tok/s with the
+switch off.
+
 ### Bonsai 2.5 CUDA MTP fixture
 
 `test_bonsai25_mtp.py` is the dedicated CUDA live fixture. It requires:

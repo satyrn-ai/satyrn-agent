@@ -1,0 +1,362 @@
+From Mon Sep 17 00:00:00 2001
+From: pauleveritt <pauleveritt@me.com>
+Date: Sun, 20 Dec 2026 08:04:06 -0500
+Subject: [PATCH 130] perf(ds4): add four-row single-token Bonsai PQ2_0
+ decode kernel
+
+Single-token PQ2_0 products now run kernel_bonsai25_pq2_0_coeff_single_r4: each SIMD group computes four weight rows from one shared activation-coefficient vector, two SIMD groups per threadgroup. kernel_bonsai25_pq2_0_coeff_single keeps one row per SIMD group. Both share bonsai25_q2_coeff_input with the generic coefficient kernel. DS4_BONSAI25_PQ2_SINGLE_OFF=1 restores the generic coefficient kernel and DS4_BONSAI25_PQ2_SINGLE_ROWS=1 selects the one-row kernel; the environment is read once. ds4_gpu_bonsai25_pq2_single_set_rows overrides it, and per-kernel launch counters show which kernel ran.
+
+The Metal oracle checks the one-row, four-row, generic and default routes against the reference at 64, 13, 6, 5 and 3 rows. It requires the four-row result to equal the one-row result bit for bit, on inputs with full-width significands so that a change in accumulation order shows, and checks that no store lands past the last row. It passes with default flags, with TensorOps tails, and in rounded mode, with the switch on and off. On the live corpus the four-row and one-row kernels give identical output. Against the generic kernel they keep the same tokens and 53/59 drafts, but log-probs differ by about 1e-6 to 1e-5, and the worst abs log-prob delta is 0.003175 instead of 0.003176 (MTP off and auto, tolerance and reference unchanged). With the switch off the live output is unchanged. Paired MTP-off decode in one process, 160 tokens, 3 reps: 41.9 and 41.3 tok/s against 11.6 with the switch off, same tokens.
+
+Upstream: not offered, fork only
+Native-change: ds4_gpu.h, ds4_metal.m, metal/bonsai25.metal, tests/test_bonsai25_metal.c
+Retire-when: upstream supports a multi-row single-token PQ2_0 decode kernel
+Carried-commits: none (authored here)
+---
+ ds4_gpu.h                   |  15 +++++
+ ds4_metal.m                 |  48 +++++++++++++++-
+ metal/bonsai25.metal        |  92 +++++++++++++++++++++++++++----
+ tests/test_bonsai25_metal.c | 107 ++++++++++++++++++++++++++++++++++++
+ 4 files changed, 249 insertions(+), 13 deletions(-)
+
+diff --git a/ds4_gpu.h b/ds4_gpu.h
+index ca1f3052..05a70373 100644
+--- a/ds4_gpu.h
++++ b/ds4_gpu.h
+@@ -4013,6 +4013,21 @@ typedef struct {
+ } ds4_bonsai25_mpp_stats;
+ void ds4_gpu_bonsai25_mpp_stats(ds4_bonsai25_mpp_stats *stats);
+ 
++/* Single-token PQ2_0 decode kernel. By default four weight rows per SIMD
++ * group share one activation-coefficient vector; every row keeps the lane
++ * layout and arithmetic of the one-row kernel, so both give the same bits.
++ * DS4_BONSAI25_PQ2_SINGLE_OFF=1 returns to the generic coefficient kernel and
++ * DS4_BONSAI25_PQ2_SINGLE_ROWS=1 selects the one-row kernel; the environment
++ * is read once.
++ *
++ * rows -1 follows the environment, 0 forces the generic kernel, 1 or 4
++ * forces that many rows per SIMD group. The setting is process-wide. Returns
++ * the effective setting, or -1 for an unknown value (which changes nothing). */
++int ds4_gpu_bonsai25_pq2_single_set_rows(int rows);
++
++/* Single-token kernel launches since process start for rows 1 or 4. */
++uint64_t ds4_gpu_bonsai25_pq2_single_launches(int rows);
++
+ /* Bonsai 2.5 PTQ1_0 projection over the group-128 ternary rows at
+  * weight_offset: out[t][row] = sum_k w[row][k] * x[t][k], where a block
+  * stores an fp16 magnitude, five base-3 trits per byte in 24 bytes and four
+diff --git a/ds4_metal.m b/ds4_metal.m
+index 578a2f1e..16a82238 100644
+--- a/ds4_metal.m
++++ b/ds4_metal.m
+@@ -51635,6 +51635,33 @@ static bool ds4_gpu_bonsai25_product_shape_valid(ds4_gpu_tensor *out, const ds4_
+            ds4_gpu_tensor_bytes(out) >= shape->out_floats * sizeof(float);
+ }
+ 
++/* Single-token PQ2_0 rows per SIMD group: -1 follows the environment (read
++ * once), 0 is the generic kernel; see ds4_gpu_bonsai25_pq2_single_set_rows. */
++static int g_bonsai25_pq2_single_env_rows = -1;
++static int g_bonsai25_pq2_single_override = -1;
++static uint64_t g_bonsai25_pq2_single_launches[2];
++
++static int ds4_gpu_bonsai25_pq2_single_rows(void) {
++    if (g_bonsai25_pq2_single_override >= 0) return g_bonsai25_pq2_single_override;
++    if (g_bonsai25_pq2_single_env_rows < 0) {
++        const char *off = getenv("DS4_BONSAI25_PQ2_SINGLE_OFF");
++        const char *rows = getenv("DS4_BONSAI25_PQ2_SINGLE_ROWS");
++        g_bonsai25_pq2_single_env_rows = off && strcmp(off, "1") == 0 ? 0
++                                       : rows && strcmp(rows, "1") == 0 ? 1 : 4;
++    }
++    return g_bonsai25_pq2_single_env_rows;
++}
++
++int ds4_gpu_bonsai25_pq2_single_set_rows(int rows) {
++    if (rows != -1 && rows != 0 && rows != 1 && rows != 4) return -1;
++    g_bonsai25_pq2_single_override = rows;
++    return ds4_gpu_bonsai25_pq2_single_rows();
++}
++
++uint64_t ds4_gpu_bonsai25_pq2_single_launches(int rows) {
++    return rows == 1 ? g_bonsai25_pq2_single_launches[0] : rows == 4 ? g_bonsai25_pq2_single_launches[1] : 0u;
++}
++
+ static int ds4_gpu_bonsai25_q2x_0_mm_tensor(ds4_gpu_tensor *out, const ds4_gpu_tensor *x,
+         const void *map, uint64_t size, uint64_t off, uint32_t T, uint32_t K, uint32_t M,
+         uint32_t block_elems, uint32_t block_bytes) {
+@@ -51659,6 +51686,19 @@ static int ds4_gpu_bonsai25_q2x_0_mm_tensor(ds4_gpu_tensor *out, const ds4_gpu_t
+      * original scalar kernel stays available for A/B comparison. */
+     const bool scalar = getenv("DS4_BONSAI25_COEFF_OFF") != NULL;
+     const char *name = scalar ? "kernel_bonsai25_q2_0" : "kernel_bonsai25_q2_0_coeff";
++    /* Single-token PQ2_0 decode: four weight rows per SIMD group, two SIMD
++     * groups per threadgroup, by default; the one-row kernel keeps the
++     * generic kernel's four SIMD groups of one row each. */
++    const int single_rows = !scalar && T == 1u && block_elems == 128u ? ds4_gpu_bonsai25_pq2_single_rows() : 0;
++    if (single_rows == 4) {
++        if (!ds4_gpu_named_dispatch("kernel_bonsai25_pq2_0_coeff_single_r4", &args, sizeof(args), b, 3,
++                                    MTLSizeMake(((NSUInteger)M + 7u) / 8u, 1, 1), MTLSizeMake(64, 1, 1), 0u)) {
++            return 0;
++        }
++        g_bonsai25_pq2_single_launches[1]++;
++        return 1;
++    }
++    if (single_rows == 1) name = "kernel_bonsai25_pq2_0_coeff_single";
+     const char *verify_rows = getenv("DS4_BONSAI25_VERIFY2_ROWS");
+     if (T == 2u && block_elems == 128u && !scalar && verify_rows) {
+         const bool two = strcmp(verify_rows, "2") == 0;
+@@ -51671,8 +51711,12 @@ static int ds4_gpu_bonsai25_q2x_0_mm_tensor(ds4_gpu_tensor *out, const ds4_gpu_t
+                     MTLSizeMake(64, 1, 1), 0u);
+         }
+     }
+-    return ds4_gpu_named_dispatch(name, &args, sizeof(args), b, 3,
+-                                     MTLSizeMake((uint32_t)groups, 1, 1), MTLSizeMake(128, 1, 1), 0u);
++    if (!ds4_gpu_named_dispatch(name, &args, sizeof(args), b, 3,
++                                MTLSizeMake((uint32_t)groups, 1, 1), MTLSizeMake(128, 1, 1), 0u)) {
++        return 0;
++    }
++    if (single_rows == 1) g_bonsai25_pq2_single_launches[0]++;
++    return 1;
+ }
+ 
+ int ds4_gpu_bonsai25_q2_0_mm_tensor(ds4_gpu_tensor *out, const ds4_gpu_tensor *x,
+diff --git a/metal/bonsai25.metal b/metal/bonsai25.metal
+index a4fb89b0..dbc4abd7 100644
+--- a/metal/bonsai25.metal
++++ b/metal/bonsai25.metal
+@@ -408,6 +408,23 @@ static inline float bonsai25_q2_coeff_dot(device const uchar * block, float sumy
+     return bonsai25_q2_scale(block) * (acc - sumy);
+ }
+ 
++/* One 16-activation group as its sum and the sixteen base-4 coefficients. */
++static inline float bonsai25_q2_coeff_input(device const float * x, thread float * coeff) {
++    float sum = 0.0f;
++    for (uint j = 0; j < 4u; j++) {
++        const float y0 = x[4u * j + 0];
++        const float y1 = x[4u * j + 1];
++        const float y2 = x[4u * j + 2];
++        const float y3 = x[4u * j + 3];
++        sum += (y0 + y1) + (y2 + y3);
++        coeff[4u * j + 0] = y3 - 4.0f * y2;
++        coeff[4u * j + 1] = y2 - 4.0f * y1;
++        coeff[4u * j + 2] = y1 - 4.0f * y0;
++        coeff[4u * j + 3] = y0;
++    }
++    return sum;
++}
++
+ kernel void kernel_bonsai25_q2_0_coeff(
+         constant bonsai25_q2_0_args & args [[buffer(0)]],
+         device float * out [[buffer(1)]],
+@@ -432,17 +449,7 @@ kernel void kernel_bonsai25_q2_0_coeff(
+             sumy[t] = 0.0f;
+             if (token0 + t >= args.tokens) continue;
+             device const float * yb = x + (ulong)(token0 + t) * args.cols + k0;
+-            for (uint j = 0; j < 4u; j++) {
+-                const float y0 = yb[4u * j + 0];
+-                const float y1 = yb[4u * j + 1];
+-                const float y2 = yb[4u * j + 2];
+-                const float y3 = yb[4u * j + 3];
+-                sumy[t] += (y0 + y1) + (y2 + y3);
+-                yl[t][4u * j + 0] = y3 - 4.0f * y2;
+-                yl[t][4u * j + 1] = y2 - 4.0f * y1;
+-                yl[t][4u * j + 2] = y1 - 4.0f * y0;
+-                yl[t][4u * j + 3] = y0;
+-            }
++            sumy[t] = bonsai25_q2_coeff_input(yb, yl[t]);
+         }
+         for (uint t = 0; t < 8u && token0 + t < args.tokens; t++) {
+             sumf[t] += bonsai25_q2_coeff_dot(block, sumy[t], yl[t], il);
+@@ -451,6 +458,69 @@ kernel void kernel_bonsai25_q2_0_coeff(
+     bonsai25_store_sum(out, args, row, token0, lane, sumf);
+ }
+ 
++/* Single-token PQ2_0 decode with one weight row per SIMD group (four per
++ * threadgroup): each lane keeps one coefficient vector and one accumulator. */
++kernel void kernel_bonsai25_pq2_0_coeff_single(
++        constant bonsai25_q2_0_args & args [[buffer(0)]],
++        device float * out [[buffer(1)]],
++        device const float * x [[buffer(2)]],
++        device const uchar * weights [[buffer(3)]],
++        uint group [[threadgroup_position_in_grid]],
++        uint lane [[thread_index_in_simdgroup]],
++        uint simdgroup [[simdgroup_index_in_threadgroup]]) {
++    const uint row = group * 4u + simdgroup;
++    if (row >= args.rows) return;
++    device const uchar * weight_row = weights + (ulong)row * args.row_bytes;
++    float acc = 0.0f;
++    for (uint g = lane; g < args.cols / 16u; g += 32u) {
++        const uint k0 = g * 16u;
++        device const uchar * block = weight_row + (k0 / 128u) * 34ul;
++        float coeff[16];
++        const float sum = bonsai25_q2_coeff_input(x + k0, coeff);
++        acc += bonsai25_q2_coeff_dot(block, sum, coeff, k0 % 128u);
++    }
++    const float sum = simd_sum(acc);
++    if (lane == 0) out[row] = sum;
++}
++
++/* Single-token PQ2_0 decode with NR weight rows per SIMD group (two SIMD
++ * groups per threadgroup) sharing one coefficient vector. Per row the lane
++ * layout and arithmetic equal kernel_bonsai25_pq2_0_coeff_single exactly, so
++ * the result is the same bits. */
++template<uint NR>
++kernel void kernel_bonsai25_pq2_0_coeff_single_rows(
++        constant bonsai25_q2_0_args & args [[buffer(0)]],
++        device float * out [[buffer(1)]],
++        device const float * x [[buffer(2)]],
++        device const uchar * weights [[buffer(3)]],
++        uint group [[threadgroup_position_in_grid]],
++        uint lane [[thread_index_in_simdgroup]],
++        uint simdgroup [[simdgroup_index_in_threadgroup]]) {
++    const uint first_row = (group * 2u + simdgroup) * NR;
++    if (first_row >= args.rows) return;
++    float acc[NR] = {};
++    for (uint g = lane; g < args.cols / 16u; g += 32u) {
++        const uint k0 = g * 16u;
++        float coeff[16];
++        const float sum = bonsai25_q2_coeff_input(x + k0, coeff);
++        FOR_UNROLL (uint r = 0; r < NR; r++) {
++            const uint row = first_row + r;
++            if (row >= args.rows) continue;
++            device const uchar * block = weights + (ulong)row * args.row_bytes + (k0 / 128u) * 34ul;
++            acc[r] += bonsai25_q2_coeff_dot(block, sum, coeff, k0 % 128u);
++        }
++    }
++    FOR_UNROLL (uint r = 0; r < NR; r++) {
++        if (first_row + r >= args.rows) continue;
++        const float total = simd_sum(acc[r]);
++        if (lane == 0u) out[first_row + r] = total;
++    }
++}
++
++typedef decltype(kernel_bonsai25_pq2_0_coeff_single_rows<4>) bonsai25_single_rows_t;
++template [[host_name("kernel_bonsai25_pq2_0_coeff_single_r4")]]
++kernel bonsai25_single_rows_t kernel_bonsai25_pq2_0_coeff_single_rows<4>;
++
+ /* Two-token PQ2_0 verify. Reuse the activation coefficients across weight
+  * rows and unpack each weight byte once for both token columns. */
+ template<uint NR>
+diff --git a/tests/test_bonsai25_metal.c b/tests/test_bonsai25_metal.c
+index 912013df..af1de471 100644
+--- a/tests/test_bonsai25_metal.c
++++ b/tests/test_bonsai25_metal.c
+@@ -394,6 +394,112 @@ static void check_pq2_refusals(void) {
+     ds4_gpu_tensor_free(gx);
+ }
+ 
++/* The single-token setting this run expects from the environment. */
++static int pq2_single_env_rows(void) {
++    const char *off = getenv("DS4_BONSAI25_PQ2_SINGLE_OFF");
++    const char *rows = getenv("DS4_BONSAI25_PQ2_SINGLE_ROWS");
++    if (off && strcmp(off, "1") == 0) return 0;
++    return rows && strcmp(rows, "1") == 0 ? 1 : 4;
++}
++
++/* One single-token product into `got` (rows values, then `guard` sentinels).
++ * Exactly one launch of the kernel for `expect_rows` must be counted; 0 means
++ * the generic coefficient kernel, so no single-token launch at all. */
++static void run_pq2_single(const float *xf, uint32_t cols, uint32_t rows, uint32_t guard, float sentinel,
++                           int expect_rows, float *got, const char *label) {
++    for (uint32_t i = 0; i < rows + guard; i++) got[i] = sentinel;
++    ds4_gpu_tensor *gx = upload(xf, cols);
++    ds4_gpu_tensor *go = upload(got, rows + guard);
++    const uint64_t one = ds4_gpu_bonsai25_pq2_single_launches(1);
++    const uint64_t four = ds4_gpu_bonsai25_pq2_single_launches(4);
++    require(ds4_gpu_bonsai25_pq2_0_mm_tensor(go, gx, q2_weight_map, q2_weight_map_bytes, 0, 1u, cols, rows),
++            label);
++    if (ds4_gpu_bonsai25_pq2_single_launches(1) - one != (expect_rows == 1) ||
++        ds4_gpu_bonsai25_pq2_single_launches(4) - four != (expect_rows == 4)) {
++        fprintf(stderr, "bonsai metal: %s launched %llu one-row and %llu four-row kernels, expected rows=%d\n",
++                label, (unsigned long long)(ds4_gpu_bonsai25_pq2_single_launches(1) - one),
++                (unsigned long long)(ds4_gpu_bonsai25_pq2_single_launches(4) - four), expect_rows);
++        exit(1);
++    }
++    require(ds4_gpu_tensor_read(go, 0, got, (uint64_t)(rows + guard) * sizeof(float)) != 0, label);
++    for (uint32_t i = rows; i < rows + guard; i++) {
++        require(got[i] == sentinel, "PQ2_0 single-token store stays within the rows");
++    }
++    ds4_gpu_tensor_free(go);
++    ds4_gpu_tensor_free(gx);
++}
++
++/* Single-token PQ2_0 decode: the default four-row kernel (two SIMD groups of
++ * four rows, eight rows per threadgroup), the one-row kernel and the generic
++ * coefficient kernel all face the reference; the four-row result must equal
++ * the one-row result bit for bit. */
++static void check_pq2_single(uint32_t cols, uint32_t rows, int recorded) {
++    const uint32_t guard = 16u;
++    const float sentinel = 12345.0f;
++    char label[128];
++    require(q2_weight_map != NULL && q2_weight_map_bytes >= (uint64_t)(cols / 128u) * 34u * rows,
++            "PQ2_0 single-token weight capacity");
++    pack_pq2(q2_weight_map, rows, cols, recorded);
++    double *x = allocate((uint64_t)cols * sizeof(double));
++    double *want = allocate((uint64_t)rows * sizeof(double));
++    float *xf = allocate((uint64_t)cols * sizeof(float));
++    float *one = allocate((uint64_t)(rows + guard) * sizeof(float));
++    float *four = allocate((uint64_t)(rows + guard) * sizeof(float));
++    float *got = allocate((uint64_t)(rows + guard) * sizeof(float));
++    /* random_float() has 16 significant bits, which hides rounding order;
++     * scale by an irrational factor so the bitwise comparison can see it. */
++    for (uint32_t i = 0; i < cols; i++) {
++        xf[i] = (float)(random_float() * 2.718281828459045);
++        x[i] = xf[i];
++    }
++    require(bonsai25_pq2_0_product_ref(q2_weight_map, x, want, rows, cols), "independent PQ2_0 reference");
++
++    require(ds4_gpu_bonsai25_pq2_single_set_rows(1) == 1, "single-token setter selects one row");
++    snprintf(label, sizeof(label), "PQ2_0 single-token one row cols=%u rows=%u", cols, rows);
++    run_pq2_single(xf, cols, rows, guard, sentinel, 1, one, label);
++    check_close(one, want, rows, 3e-4, label);
++
++    require(ds4_gpu_bonsai25_pq2_single_set_rows(4) == 4, "single-token setter selects four rows");
++    snprintf(label, sizeof(label), "PQ2_0 single-token four rows cols=%u rows=%u", cols, rows);
++    run_pq2_single(xf, cols, rows, guard, sentinel, 4, four, label);
++    check_close(four, want, rows, 3e-4, label);
++    require(memcmp(one, four, (size_t)rows * sizeof(float)) == 0,
++            "PQ2_0 four-row single-token kernel equals the one-row kernel bit for bit");
++
++    require(ds4_gpu_bonsai25_pq2_single_set_rows(0) == 0, "single-token setter selects the generic kernel");
++    snprintf(label, sizeof(label), "PQ2_0 single-token generic fallback cols=%u rows=%u", cols, rows);
++    run_pq2_single(xf, cols, rows, guard, sentinel, 0, got, label);
++    check_close(got, want, rows, 3e-4, label);
++
++    const int env_rows = pq2_single_env_rows();
++    require(ds4_gpu_bonsai25_pq2_single_set_rows(-1) == env_rows, "single-token setter restores the environment");
++    snprintf(label, sizeof(label), "PQ2_0 single-token default cols=%u rows=%u", cols, rows);
++    run_pq2_single(xf, cols, rows, guard, sentinel, env_rows, got, label);
++    check_close(got, want, rows, 3e-4, label);
++    if (env_rows) require(memcmp(got, one, (size_t)rows * sizeof(float)) == 0, "PQ2_0 single-token default bits");
++    free(got);
++    free(four);
++    free(one);
++    free(xf);
++    free(want);
++    free(x);
++}
++
++static void check_pq2_single_products(void) {
++    require(ds4_gpu_bonsai25_pq2_single_set_rows(-1) == pq2_single_env_rows(),
++            "single-token default follows the environment");
++    require(ds4_gpu_bonsai25_pq2_single_set_rows(2) == -1, "single-token setter refuses two rows");
++    require(ds4_gpu_bonsai25_pq2_single_set_rows(8) == -1, "single-token setter refuses eight rows");
++    require(ds4_gpu_bonsai25_pq2_single_set_rows(-2) == -1, "single-token setter refuses -2");
++    require(ds4_gpu_bonsai25_pq2_single_set_rows(-1) == pq2_single_env_rows(),
++            "single-token refusals change nothing");
++    check_pq2_single(5120u, 64u, 0);    /* whole threadgroups */
++    check_pq2_single(5120u, 13u, 0);    /* not a multiple of four, partial last threadgroup */
++    check_pq2_single(17408u, 6u, 0);    /* fewer rows than one threadgroup, second SIMD group partial */
++    check_pq2_single(128u, 3u, 1);      /* fewer rows than one SIMD group, recorded row */
++    check_pq2_single(5120u, 5u, 0);
++}
++
+ static void check_pq2_products(void) {
+     const uint32_t counts[] = {1, 2, 4, 8, 31, 32, 33};
+     const uint32_t widths[] = {128, 5120, 17408};
+@@ -402,6 +508,7 @@ static void check_pq2_products(void) {
+             check_pq2_product(counts[c], widths[w], widths[w] == 128);
+         }
+     }
++    check_pq2_single_products();
+     check_pq2_refusals();
+ }
+ 
