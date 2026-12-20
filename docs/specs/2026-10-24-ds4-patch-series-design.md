@@ -217,7 +217,7 @@ Blackwell CUDA AUTO `3/0.1` live gate remains pending on matching hardware, so
 the Bonsai design status must not become `Implemented` yet. Patch `0106` folds
 the native contract documentation correction and accepted-draft cache-position
 fix into the final Metal patch and carries the standard trailers. The generated
-series now contains 117 qwen35 patches; export refreshes generated `From` and
+series now contains 136 qwen35 patches; export refreshes generated `From` and
 stable `[PATCH n]` headers without hand-editing or renumbering earlier work.
 
 ### 2.5 Bonsai Metal performance
@@ -229,6 +229,22 @@ improve prefill and decode while remaining behind llama.cpp, so no parity claim
 is made. The fp16 experiment was removed during review rather than relaxing the
 recorded tolerance. The shipped Q2_0 and PQ2_0 paths keep their existing
 `2e-4` and `3e-4` synthetic oracles respectively.
+
+Patches `0118`–`0128` build and route the opt-in TensorOps and MTP work.
+`0118` adds compensated PQ2_0 TensorOps prefill for FFN projections (opt-in
+`DS4_BONSAI25_FFN_MPP=1`); `0119` reports accepted drafts and discarded tails in
+the Bonsai live parity harness; `0120` preserves PQ2 weight range in TensorOps
+and adds the FFN route script; `0121` validates PQ2 half staging once at model
+load; `0122` bounds TensorOps token tails under `DS4_BONSAI25_MPP_TAILS=1`;
+`0123` routes fused QKV, recurrent gate/output and full-attention projections
+through TensorOps under `DS4_BONSAI25_QKV_MPP=1`,
+`DS4_BONSAI25_RECURRENT_MPP=1` and `DS4_BONSAI25_FULL_ATTN_MPP=1`; `0124`
+shares the FFN gate/up residual under `DS4_BONSAI25_FFN_MPP_REUSE=1`; `0125`
+adds the opt-in two-token PQ2_0 verify kernels (`DS4_BONSAI25_VERIFY2_ROWS=2`
+or `4`); `0126` drains Metal autoreleases for C callers; `0127` guards
+TensorOps tail stores; and `0128` splits compensated TensorOps tiles by token.
+The `0128` token-tile split makes no bit-identity claim: the oracle keeps the
+unchanged `3e-4` bound and the live corpus tokens are unchanged.
 
 Patch `0129` adds an opt-in rounded PQ2_0 TensorOps prefill mode
 (`DS4_BONSAI25_MPP_ROUNDED=1`). It is off by default. It meets `3e-4` on the
@@ -257,8 +273,15 @@ unchanged.
 Patch `0133` splits an unaligned TensorOps prefill product above 128 tokens
 into an aligned head and a small-tile remainder
 (`DS4_BONSAI25_MPP_TAIL_SPLIT_OFF=1` restores the single product). It keeps
-the top token and is not bit-identical when the remainder has eight rows or
-fewer. The live tolerance and reference are unchanged.
+the top token, is byte-identical above eight remainder rows (pinned by the
+oracle), and is not bit-identical when the remainder has eight rows or fewer.
+The live tolerance and reference are unchanged.
+
+Patches `0134`–`0136` are the PR 90 review fixes: `0134` pins the split/unsplit
+byte identity for remainders above eight rows; `0135` removes the dead bounded
+TensorOps kernel specialization and reduces the launch counters to
+`[rounded][n128]`; `0136` clears inherited Metal switches in the route scripts
+and wires Makefile targets for the route set and the live verify2 route.
 
 ## 3. Goals, non-goals, anti-goals
 

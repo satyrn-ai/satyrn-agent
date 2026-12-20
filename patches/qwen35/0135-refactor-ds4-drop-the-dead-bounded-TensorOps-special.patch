@@ -1,0 +1,166 @@
+From Mon Sep 17 00:00:00 2001
+From: pauleveritt <pauleveritt@me.com>
+Date: Sun, 20 Dec 2026 16:32:47 -0500
+Subject: [PATCH 135] refactor(ds4): drop the dead bounded TensorOps
+ specialization (R1-3)
+
+The compensated TensorOps kernel already clamps each SIMD group to the
+live token count, so the bounded template parameter instantiated two
+identical pipelines only for launch accounting. Remove the parameter
+and the duplicate host names, name the kernel by tile width only, and
+reduce ds4_bonsai25_mpp_stats.products to [rounded][n128]. Update the
+oracle launch accounting and live harness print to match.
+
+The Metal oracle passes default, verify2=0/2, and TensorOps/tails with
+compensated and rounded numerics.
+
+Upstream: not offered, fork only
+Native-change: ds4_gpu.h, ds4_metal.m, metal/bonsai25.metal, tests/test_bonsai25_metal.c, tests/test_bonsai25_live.c
+Retire-when: upstream sizes TensorOps tiles to the token remainder
+Carried-commits: none (authored here)
+---
+ ds4_gpu.h                   |  2 +-
+ ds4_metal.m                 |  7 ++-----
+ metal/bonsai25.metal        |  9 ++-------
+ tests/test_bonsai25_live.c  |  5 ++---
+ tests/test_bonsai25_metal.c | 25 +++++++++++--------------
+ 5 files changed, 18 insertions(+), 30 deletions(-)
+
+diff --git a/ds4_gpu.h b/ds4_gpu.h
+index a97e85e0..e3033aa4 100644
+--- a/ds4_gpu.h
++++ b/ds4_gpu.h
+@@ -4003,7 +4003,7 @@ int ds4_gpu_bonsai25_pq2_0_mpp_pair(
+ int ds4_gpu_bonsai25_mpp_set_rounded(int mode);
+ 
+ typedef struct {
+-    uint64_t products[2][2][2];
++    uint64_t products[2][2]; /* [rounded][n128] */
+     uint64_t prepasses[2];
+ } ds4_bonsai25_mpp_stats;
+ void ds4_gpu_bonsai25_mpp_stats(ds4_bonsai25_mpp_stats *stats);
+diff --git a/ds4_metal.m b/ds4_metal.m
+index d8366b04..457c66e5 100644
+--- a/ds4_metal.m
++++ b/ds4_metal.m
+@@ -51946,21 +51946,18 @@ static int ds4_gpu_bonsai25_pq2_0_mpp_product(ds4_gpu_tensor *out, const ds4_gpu
+ static int ds4_gpu_bonsai25_pq2_0_mpp_tiles(ds4_gpu_tensor *out, const ds4_gpu_tensor *x,
+         const void *map, uint64_t size, uint64_t off, uint32_t T, uint32_t K, uint32_t M,
+         bool reuse_residual, uint32_t tile_tokens) {
+-    const bool bounded = T % tile_tokens != 0u;
+     const bool rounded = g_bonsai25_mpp_rounded_override >= 0 ? g_bonsai25_mpp_rounded_override != 0
+                                                               : ds4_gpu_bonsai25_mpp_env_rounded();
+     const char *name;
+     if (rounded) {
+         name = tile_tokens == 128u ? "kernel_bonsai25_pq2_0_mpp_round_n128" : "kernel_bonsai25_pq2_0_mpp_round_n32";
+-    } else if (tile_tokens == 128u) {
+-        name = bounded ? "kernel_bonsai25_pq2_0_mpp_split_bounded_n128" : "kernel_bonsai25_pq2_0_mpp_split_n128";
+     } else {
+-        name = bounded ? "kernel_bonsai25_pq2_0_mpp_split_bounded_n32" : "kernel_bonsai25_pq2_0_mpp_split_n32";
++        name = tile_tokens == 128u ? "kernel_bonsai25_pq2_0_mpp_split_n128" : "kernel_bonsai25_pq2_0_mpp_split_n32";
+     }
+     if (!ds4_gpu_bonsai25_q2x_0_tiled_tensor(out, x, map, size, off, T, K, M, 128u, 34u,
+                                             name, tile_tokens, 2u * 64u * 32u * sizeof(uint16_t), true,
+                                             reuse_residual, rounded)) return 0;
+-    g_bonsai25_mpp_launches.products[rounded][tile_tokens == 128u][bounded]++;
++    g_bonsai25_mpp_launches.products[rounded][tile_tokens == 128u]++;
+     if (!reuse_residual) g_bonsai25_mpp_launches.prepasses[rounded]++;
+     return 1;
+ }
+diff --git a/metal/bonsai25.metal b/metal/bonsai25.metal
+index 21e0f379..6f67b4f6 100644
+--- a/metal/bonsai25.metal
++++ b/metal/bonsai25.metal
+@@ -249,9 +249,8 @@ void bonsai25_dequantize_pq2_0_half(device const bonsai25_pq2_0_block128 *block,
+ 
+ // Each of the four SIMD groups owns NR1 / 4 token columns across all NR0 rows
+ // and clamps them to N, so one body serves full and bounded (tail) token
+-// tiles. The bounded instantiations keep their own pipeline names for launch
+-// accounting. Weight staging is shared by the whole threadgroup.
+-template<short NR1, bool bounded = false>
++// tiles. Weight staging is shared by the whole threadgroup.
++template<short NR1>
+ kernel void kernel_bonsai25_pq2_0_mpp_split(
+         constant ds4_metal_args_mul_mm &args,
+         device const uchar *weights,
+@@ -328,10 +327,6 @@ template [[host_name("kernel_bonsai25_pq2_0_mpp_split_n32")]]
+ kernel bonsai25_mpp_split_t kernel_bonsai25_pq2_0_mpp_split<32>;
+ template [[host_name("kernel_bonsai25_pq2_0_mpp_split_n128")]]
+ kernel bonsai25_mpp_split_t kernel_bonsai25_pq2_0_mpp_split<128>;
+-template [[host_name("kernel_bonsai25_pq2_0_mpp_split_bounded_n32")]]
+-kernel bonsai25_mpp_split_t kernel_bonsai25_pq2_0_mpp_split<32, true>;
+-template [[host_name("kernel_bonsai25_pq2_0_mpp_split_bounded_n128")]]
+-kernel bonsai25_mpp_split_t kernel_bonsai25_pq2_0_mpp_split<128, true>;
+ 
+ // Opt-in rounded numerics (DS4_BONSAI25_MPP_ROUNDED=1): round each activation
+ // once to 10 mantissa bits and run one tensor product per K tile.
+diff --git a/tests/test_bonsai25_live.c b/tests/test_bonsai25_live.c
+index 0e0f73b0..38b33efe 100644
+--- a/tests/test_bonsai25_live.c
++++ b/tests/test_bonsai25_live.c
+@@ -1381,10 +1381,9 @@ int main(int argc, char **argv) {
+     ds4_bonsai25_mpp_stats mpp;
+     ds4_gpu_bonsai25_mpp_stats(&mpp);
+     for (int r = 0; r < 2; r++) {
+-        fprintf(stderr, "bonsai25 mpp %s launches: n32 %llu bounded_n32 %llu n128 %llu bounded_n128 %llu,"
++        fprintf(stderr, "bonsai25 mpp %s launches: n32 %llu n128 %llu,"
+                 " %s pre-passes %llu\n", r ? "rounded" : "compensated",
+-                (unsigned long long)mpp.products[r][0][0], (unsigned long long)mpp.products[r][0][1],
+-                (unsigned long long)mpp.products[r][1][0], (unsigned long long)mpp.products[r][1][1],
++                (unsigned long long)mpp.products[r][0], (unsigned long long)mpp.products[r][1],
+                 r ? "rounding" : "residual", (unsigned long long)mpp.prepasses[r]);
+     }
+     fprintf(stderr, "bonsai25 mpp tail split products %llu\n",
+diff --git a/tests/test_bonsai25_metal.c b/tests/test_bonsai25_metal.c
+index 669bbef3..6ec1b517 100644
+--- a/tests/test_bonsai25_metal.c
++++ b/tests/test_bonsai25_metal.c
+@@ -852,21 +852,20 @@ static void require_mpp_launches(const ds4_bonsai25_mpp_stats *before, const ds4
+     const char *tails = getenv("DS4_BONSAI25_MPP_TAILS");
+     const int allow_tails = tails && strcmp(tails, "1") == 0;
+     const int split = mpp_expect_split && allow_tails && T > 128u && T % 128u != 0u;
+-    uint64_t want_products[2][2][2] = {{{0}}};
++    uint64_t want_products[2][2] = {{0}};
+     uint64_t want_prepasses[2] = {0};
+     if (split) {
+         const uint32_t rest = T % 128u;
+-        want_products[mpp_expect_rounded][1][0] = products;
++        want_products[mpp_expect_rounded][1] = products;
+         if (rest > 8u) {
+-            want_products[mpp_expect_rounded][0][rest % 32u != 0u] = products;
++            want_products[mpp_expect_rounded][0] = products;
+             want_prepasses[mpp_expect_rounded] = products * 2u;
+         } else {
+             want_prepasses[mpp_expect_rounded] = products;
+         }
+     } else {
+         const int wide = T % 128u == 0u || (allow_tails && T >= 128u);
+-        const int bounded = T % (wide ? 128u : 32u) != 0u;
+-        want_products[mpp_expect_rounded][wide][bounded] = products;
++        want_products[mpp_expect_rounded][wide] = products;
+         want_prepasses[mpp_expect_rounded] = prepasses;
+     }
+     const uint64_t splits = ds4_gpu_bonsai25_mpp_tail_split_launches() - splits_before;
+@@ -877,15 +876,13 @@ static void require_mpp_launches(const ds4_bonsai25_mpp_stats *before, const ds4
+     }
+     for (int r = 0; r < 2; r++) {
+         for (int w = 0; w < 2; w++) {
+-            for (int b = 0; b < 2; b++) {
+-                const uint64_t want = want_products[r][w][b];
+-                if (after->products[r][w][b] - before->products[r][w][b] != want) {
+-                    fprintf(stderr, "bonsai metal: %s launched %llu %s %s%s products, expected %llu\n", what,
+-                            (unsigned long long)(after->products[r][w][b] - before->products[r][w][b]),
+-                            r ? "rounded" : "compensated", b ? "bounded_" : "", w ? "n128" : "n32",
+-                            (unsigned long long)want);
+-                    exit(1);
+-                }
++            const uint64_t want = want_products[r][w];
++            if (after->products[r][w] - before->products[r][w] != want) {
++                fprintf(stderr, "bonsai metal: %s launched %llu %s %s products, expected %llu\n", what,
++                        (unsigned long long)(after->products[r][w] - before->products[r][w]),
++                        r ? "rounded" : "compensated", w ? "n128" : "n32",
++                        (unsigned long long)want);
++                exit(1);
+             }
+         }
+         const uint64_t want = want_prepasses[r];

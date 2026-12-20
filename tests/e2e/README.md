@@ -127,20 +127,35 @@ DS4_TEST_MODEL="$BONSAI25_MODEL" make test-metal-session-leak
 ### Bonsai PQ2_0 TensorOps parity on Apple M5
 
 Build the native tools and shared library with Xcode and a macOS SDK that
-provides Metal 4. The runtime log must report `tensor_matmul=on`. Set
-`DS4_BONSAI25_FFN_MPP=1` before loading the model to enable compensated
-TensorOps for aligned PQ2_0 feed-forward projections. The dispatch requires
-at least 32 tokens, a token count divisible by 32, and output rows divisible
-by 64. At load time, the engine checks that each eligible weight tensor fits
-binary16 after dequantization. Wider weights use the FP32 path.
+provides Metal 4. The runtime log must report `tensor_matmul=on`. Set these
+environment switches before loading the model to enable compensated TensorOps:
+
+- `DS4_BONSAI25_FFN_MPP=1`: feed-forward gate, up and down projections;
+- `DS4_BONSAI25_QKV_MPP=1`: fused QKV projection;
+- `DS4_BONSAI25_RECURRENT_MPP=1`: recurrent gate and output projections;
+- `DS4_BONSAI25_FULL_ATTN_MPP=1`: full-attention Q/K/V/output projections;
+- `DS4_BONSAI25_FFN_MPP_REUSE=1`: share the FFN gate/up residual pre-pass (also
+  needs `DS4_BONSAI25_FFN_MPP=1`);
+- `DS4_BONSAI25_MPP_TAILS=1`: admit token counts not divisible by 32 and split
+  unaligned products above 128 tokens into a 128-token-tile head and a 32-token
+  remainder (or the decode coefficient kernels for remainders of eight rows or
+  fewer); `DS4_BONSAI25_MPP_TAIL_SPLIT_OFF=1` keeps the single bounded tile.
+
+Without `DS4_BONSAI25_MPP_TAILS=1`, a TensorOps product requires at least 32
+tokens, a token count divisible by 32, and output rows divisible by 64. At load
+time, the engine checks that each eligible weight tensor for an enabled route
+fits binary16 after dequantization. Wider weights use the FP32 path.
 
 Set `DS4_TEST_BONSAI25_MPP=1` when running `test-bonsai25-metal` to check both
 tensor tile sizes against the same double-precision oracle. With
 `BONSAI25_MODEL` set to the pinned Metal fixture, run
-`make test-bonsai25-ffn-mpp-metal` from the native tree to check the graph
-dispatch at both tile widths and the disabled and unaligned cases. For the
-pinned live corpus, set `DS4_QWEN4_PREFILL_CHUNK=32` so each prompt includes an aligned
-batch. Run `test_bonsai25_live` with `BONSAI25_MTP_MODE=off` and again with
+`make test-bonsai25-mpp-routes-metal` from the native tree to check the
+FFN/FFN-reuse/QKV/recurrent/full-attention route scripts with inherited
+switches cleared. With `BONSAI25_REFERENCE` also set,
+`make test-bonsai25-verify2-route-metal` checks the verify2 kernel routing
+(`test-bonsai25-routes-metal` runs both targets). For the pinned live corpus,
+set `DS4_QWEN4_PREFILL_CHUNK=32` so each prompt includes an aligned batch. Run
+`test_bonsai25_live` with `BONSAI25_MTP_MODE=off` and again with
 `BONSAI25_MTP_MODE=auto`.
 
 #### Opt-in rounded TensorOps numerics
@@ -236,7 +251,15 @@ mismatches, 53 of 59 drafts). Paired M5 Max prefill medians: 129 tokens
 526.3 -> 377.5 ms compensated and 320.1 -> 249.0 ms rounded; 257 tokens
 672.3 -> 590.1 ms and 408.8 -> 373.1 ms; 513 tokens 1248.6 -> 1136.8 ms and
 740.4 -> 702.0 ms. The split is not bit-identical for remainders of eight rows
-or fewer; remainders above eight rows were unchanged in the oracle.
+or fewer; for remainders above eight rows the oracle now checks split and
+unsplit outputs byte for byte (`0134`).
+
+Patch `0135` removes the dead bounded template parameter and duplicate
+pipeline names from the compensated TensorOps kernel, and reduces the launch
+statistics to `[rounded][n128]`. Patch `0136` makes all six route scripts clear
+inherited Metal switches, replaces the undefined decode-harness interface in
+the verify2 route script with the pinned live harness, and adds the route
+Makefile targets.
 
 ### Bonsai 2.5 CUDA MTP fixture
 

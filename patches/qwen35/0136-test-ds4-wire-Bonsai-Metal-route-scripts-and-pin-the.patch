@@ -1,0 +1,190 @@
+From Mon Sep 17 00:00:00 2001
+From: pauleveritt <pauleveritt@me.com>
+Date: Sun, 20 Dec 2026 16:33:41 -0500
+Subject: [PATCH 136] test(ds4): wire Bonsai Metal route scripts and pin
+ their environment (R1-5)
+
+Each route script now clears inherited Bonsai Metal switches before
+setting the route under test, so ambient TensorOps, rounded, coefficient
+or verify flags cannot change the expected kernel names or counts. Add
+Makefile targets for the FFN/FFN-reuse/QKV/recurrent/attention route set
+and for the verify2 route.
+
+test_bonsai25_verify2_route.sh no longer depends on undefined
+DECODE_BENCH/DECODE_PROMPT variables: it drives the pinned live harness
+with MTP auto and checks the traced verify2 kernel for unset, 0, 2 and 4.
+All six route scripts passed on the M5 Max with the pinned PQ2_0 model.
+
+Upstream: not offered, fork only
+Native-change: Makefile, tests/test_bonsai25_attention_mpp_route.sh, tests/test_bonsai25_ffn_mpp_route.sh, tests/test_bonsai25_ffn_reuse_route.sh, tests/test_bonsai25_qkv_mpp_route.sh, tests/test_bonsai25_recurrent_mpp_route.sh, tests/test_bonsai25_verify2_route.sh
+Retire-when: upstream routes these Bonsai projections without test scripts
+Carried-commits: none (authored here)
+---
+ Makefile                                   | 15 ++++++++++++-
+ tests/test_bonsai25_attention_mpp_route.sh |  5 +++++
+ tests/test_bonsai25_ffn_mpp_route.sh       |  5 +++++
+ tests/test_bonsai25_ffn_reuse_route.sh     |  5 +++++
+ tests/test_bonsai25_qkv_mpp_route.sh       |  5 +++++
+ tests/test_bonsai25_recurrent_mpp_route.sh |  5 +++++
+ tests/test_bonsai25_verify2_route.sh       | 25 ++++++++++++++--------
+ 7 files changed, 55 insertions(+), 10 deletions(-)
+
+diff --git a/Makefile b/Makefile
+index d6065504..6bf3ae0e 100644
+--- a/Makefile
++++ b/Makefile
+@@ -830,10 +830,17 @@ tests/test_bonsai25_metal: tests/test_bonsai25_metal.o tests/bonsai25_test.o $(C
+ test-bonsai25-metal: tests/test_bonsai25_metal
+ 	./tests/test_bonsai25_metal
+ 
+-.PHONY: test-bonsai25-ffn-mpp-metal
++.PHONY: test-bonsai25-ffn-mpp-metal test-bonsai25-mpp-routes-metal test-bonsai25-verify2-route-metal test-bonsai25-routes-metal
+ test-bonsai25-ffn-mpp-metal: ds4-bench
+ 	BONSAI25_MODEL="$(BONSAI25_MODEL)" sh tests/test_bonsai25_ffn_mpp_route.sh
+ 
++test-bonsai25-mpp-routes-metal: ds4-bench
++	BONSAI25_MODEL="$(BONSAI25_MODEL)" sh tests/test_bonsai25_ffn_mpp_route.sh
++	BONSAI25_MODEL="$(BONSAI25_MODEL)" sh tests/test_bonsai25_ffn_reuse_route.sh
++	BONSAI25_MODEL="$(BONSAI25_MODEL)" sh tests/test_bonsai25_qkv_mpp_route.sh
++	BONSAI25_MODEL="$(BONSAI25_MODEL)" sh tests/test_bonsai25_recurrent_mpp_route.sh
++	BONSAI25_MODEL="$(BONSAI25_MODEL)" sh tests/test_bonsai25_attention_mpp_route.sh
++
+ tests/test_bonsai25_mtp_metal.o: tests/test_bonsai25_mtp_metal.c tests/test_bonsai25_mtp.c ds4.h ds4_gpu.h
+ 	$(CC) $(QUALITY_CFLAGS) -D_GNU_SOURCE -I. -c -o $@ $<
+ 
+@@ -844,6 +851,12 @@ tests/test_bonsai25_mtp_metal: tests/test_bonsai25_mtp_metal.o $(CORE_OBJS)
+ test-bonsai25-mtp-metal: tests/test_bonsai25_mtp_metal
+ 	BONSAI25_MTP_MODEL="$(BONSAI25_MTP_MODEL)" ./tests/test_bonsai25_mtp_metal $(BONSAI25_PLAIN_MODEL)
+ 
++test-bonsai25-verify2-route-metal: tests/test_bonsai25_live
++	BONSAI25_MODEL="$(BONSAI25_MODEL)" BONSAI25_REFERENCE="$(BONSAI25_REFERENCE)" \
++	BONSAI25_HASH_CACHE="$(BONSAI25_HASH_CACHE)" sh tests/test_bonsai25_verify2_route.sh
++
++test-bonsai25-routes-metal: test-bonsai25-mpp-routes-metal test-bonsai25-verify2-route-metal
++
+ tests/test_qwen35_host.o: tests/test_qwen35_host.c ds4.c ds4_gpu.h ds4_residency.h
+ 	$(CC) $(CFLAGS) -D_GNU_SOURCE -I. -c -o $@ $<
+ 
+diff --git a/tests/test_bonsai25_attention_mpp_route.sh b/tests/test_bonsai25_attention_mpp_route.sh
+index fd2bb6b2..3a58438d 100644
+--- a/tests/test_bonsai25_attention_mpp_route.sh
++++ b/tests/test_bonsai25_attention_mpp_route.sh
+@@ -1,5 +1,10 @@
+ #!/bin/sh
+ set -eu
++unset DS4_BONSAI25_FFN_MPP DS4_BONSAI25_QKV_MPP DS4_BONSAI25_RECURRENT_MPP \
++      DS4_BONSAI25_FULL_ATTN_MPP DS4_BONSAI25_FFN_MPP_REUSE DS4_BONSAI25_MPP_TAILS \
++      DS4_BONSAI25_MPP_ROUNDED DS4_BONSAI25_MPP_TAIL_SPLIT_OFF DS4_BONSAI25_COEFF_OFF \
++      DS4_BONSAI25_PQ2_SINGLE_OFF DS4_BONSAI25_PQ2_SINGLE_ROWS DS4_BONSAI25_VERIFY2_ROWS \
++      DS4_BONSAI25_XFORM_FAST_OFF
+ : "${BONSAI25_MODEL:?set the pinned PQ2_0 model}"
+ scratch=$(mktemp -d)
+ trap 'rm -rf "$scratch"' EXIT
+diff --git a/tests/test_bonsai25_ffn_mpp_route.sh b/tests/test_bonsai25_ffn_mpp_route.sh
+index ee680b9c..6003dc3f 100644
+--- a/tests/test_bonsai25_ffn_mpp_route.sh
++++ b/tests/test_bonsai25_ffn_mpp_route.sh
+@@ -1,6 +1,11 @@
+ #!/bin/sh
+ # Verify the FFN TensorOps env switch reaches the native graph dispatch.
+ set -eu
++unset DS4_BONSAI25_FFN_MPP DS4_BONSAI25_QKV_MPP DS4_BONSAI25_RECURRENT_MPP \
++      DS4_BONSAI25_FULL_ATTN_MPP DS4_BONSAI25_FFN_MPP_REUSE DS4_BONSAI25_MPP_TAILS \
++      DS4_BONSAI25_MPP_ROUNDED DS4_BONSAI25_MPP_TAIL_SPLIT_OFF DS4_BONSAI25_COEFF_OFF \
++      DS4_BONSAI25_PQ2_SINGLE_OFF DS4_BONSAI25_PQ2_SINGLE_ROWS DS4_BONSAI25_VERIFY2_ROWS \
++      DS4_BONSAI25_XFORM_FAST_OFF
+ 
+ : "${BONSAI25_MODEL:?set BONSAI25_MODEL to the pinned Metal PQ2_0 fixture}"
+ scratch=$(mktemp -d)
+diff --git a/tests/test_bonsai25_ffn_reuse_route.sh b/tests/test_bonsai25_ffn_reuse_route.sh
+index aedfa3df..9fe06dd3 100644
+--- a/tests/test_bonsai25_ffn_reuse_route.sh
++++ b/tests/test_bonsai25_ffn_reuse_route.sh
+@@ -1,5 +1,10 @@
+ #!/bin/sh
+ set -eu
++unset DS4_BONSAI25_FFN_MPP DS4_BONSAI25_QKV_MPP DS4_BONSAI25_RECURRENT_MPP \
++      DS4_BONSAI25_FULL_ATTN_MPP DS4_BONSAI25_FFN_MPP_REUSE DS4_BONSAI25_MPP_TAILS \
++      DS4_BONSAI25_MPP_ROUNDED DS4_BONSAI25_MPP_TAIL_SPLIT_OFF DS4_BONSAI25_COEFF_OFF \
++      DS4_BONSAI25_PQ2_SINGLE_OFF DS4_BONSAI25_PQ2_SINGLE_ROWS DS4_BONSAI25_VERIFY2_ROWS \
++      DS4_BONSAI25_XFORM_FAST_OFF
+ : "${BONSAI25_MODEL:?set the pinned PQ2_0 model}"
+ scratch=$(mktemp -d)
+ trap 'rm -rf "$scratch"' EXIT
+diff --git a/tests/test_bonsai25_qkv_mpp_route.sh b/tests/test_bonsai25_qkv_mpp_route.sh
+index 813e9de6..55433211 100644
+--- a/tests/test_bonsai25_qkv_mpp_route.sh
++++ b/tests/test_bonsai25_qkv_mpp_route.sh
+@@ -1,6 +1,11 @@
+ #!/bin/sh
+ # Verify the fused QKV projection reaches TensorOps rather than FP32 fallback.
+ set -eu
++unset DS4_BONSAI25_FFN_MPP DS4_BONSAI25_QKV_MPP DS4_BONSAI25_RECURRENT_MPP \
++      DS4_BONSAI25_FULL_ATTN_MPP DS4_BONSAI25_FFN_MPP_REUSE DS4_BONSAI25_MPP_TAILS \
++      DS4_BONSAI25_MPP_ROUNDED DS4_BONSAI25_MPP_TAIL_SPLIT_OFF DS4_BONSAI25_COEFF_OFF \
++      DS4_BONSAI25_PQ2_SINGLE_OFF DS4_BONSAI25_PQ2_SINGLE_ROWS DS4_BONSAI25_VERIFY2_ROWS \
++      DS4_BONSAI25_XFORM_FAST_OFF
+ 
+ : "${BONSAI25_MODEL:?set BONSAI25_MODEL to the pinned Metal PQ2_0 fixture}"
+ scratch=$(mktemp -d)
+diff --git a/tests/test_bonsai25_recurrent_mpp_route.sh b/tests/test_bonsai25_recurrent_mpp_route.sh
+index f1aca25c..0bb7e5f6 100644
+--- a/tests/test_bonsai25_recurrent_mpp_route.sh
++++ b/tests/test_bonsai25_recurrent_mpp_route.sh
+@@ -1,6 +1,11 @@
+ #!/bin/sh
+ # The gate and output residual grids distinguish the two TensorOps routes.
+ set -eu
++unset DS4_BONSAI25_FFN_MPP DS4_BONSAI25_QKV_MPP DS4_BONSAI25_RECURRENT_MPP \
++      DS4_BONSAI25_FULL_ATTN_MPP DS4_BONSAI25_FFN_MPP_REUSE DS4_BONSAI25_MPP_TAILS \
++      DS4_BONSAI25_MPP_ROUNDED DS4_BONSAI25_MPP_TAIL_SPLIT_OFF DS4_BONSAI25_COEFF_OFF \
++      DS4_BONSAI25_PQ2_SINGLE_OFF DS4_BONSAI25_PQ2_SINGLE_ROWS DS4_BONSAI25_VERIFY2_ROWS \
++      DS4_BONSAI25_XFORM_FAST_OFF
+ 
+ : "${BONSAI25_MODEL:?set BONSAI25_MODEL to the pinned Metal PQ2_0 fixture}"
+ scratch=$(mktemp -d)
+diff --git a/tests/test_bonsai25_verify2_route.sh b/tests/test_bonsai25_verify2_route.sh
+index b6d264f6..6b5bb364 100644
+--- a/tests/test_bonsai25_verify2_route.sh
++++ b/tests/test_bonsai25_verify2_route.sh
+@@ -1,24 +1,31 @@
+ #!/bin/sh
+ set -eu
+ : "${BONSAI25_MODEL:?set the pinned PQ2_0 model}"
+-: "${DECODE_BENCH:?set the native decode harness}"
+-: "${DECODE_PROMPT:?set the native harness token fixture}"
++: "${BONSAI25_REFERENCE:?set the Bonsai live reference contract}"
++unset DS4_BONSAI25_FFN_MPP DS4_BONSAI25_QKV_MPP DS4_BONSAI25_RECURRENT_MPP \
++      DS4_BONSAI25_FULL_ATTN_MPP DS4_BONSAI25_FFN_MPP_REUSE DS4_BONSAI25_MPP_TAILS \
++      DS4_BONSAI25_MPP_ROUNDED DS4_BONSAI25_MPP_TAIL_SPLIT_OFF DS4_BONSAI25_COEFF_OFF \
++      DS4_BONSAI25_PQ2_SINGLE_OFF DS4_BONSAI25_PQ2_SINGLE_ROWS DS4_BONSAI25_VERIFY2_ROWS \
++      DS4_BONSAI25_XFORM_FAST_OFF
+ scratch=$(mktemp -d)
+ trap 'rm -rf "$scratch"' EXIT
+ # Unset means the four-row verify kernel; 0 is the generic coefficient
+-# fallback; 2 selects two rows per SIMD group.
++# fallback; 2 selects two rows per SIMD group. The live harness runs MTP auto
++# so its two-token verify dispatch reaches the traced kernel.
+ for option in default 0 2 4; do
+     trace="$scratch/$option.trace"
+     rows="$option"
+     if [ "$option" = default ]; then
+         rows=4
+-        printf '1 8 %s\n' "$DECODE_PROMPT" | \
+-            env -u DS4_BONSAI25_VERIFY2_ROWS DS4_METAL_ENCODER_TIMELINE="$trace" \
+-            "$DECODE_BENCH" "$BONSAI25_MODEL"
++        env -u DS4_BONSAI25_VERIFY2_ROWS DS4_METAL_ENCODER_TIMELINE="$trace" \
++            BONSAI25_MODEL="$BONSAI25_MODEL" BONSAI25_REFERENCE="$BONSAI25_REFERENCE" \
++            BONSAI25_HASH_CACHE="${BONSAI25_HASH_CACHE:-}" BONSAI25_MTP_MODE=auto \
++            ./tests/test_bonsai25_live --prompt ordinary >/dev/null 2>&1
+     else
+-        printf '1 8 %s\n' "$DECODE_PROMPT" | \
+-            DS4_BONSAI25_VERIFY2_ROWS="$option" DS4_METAL_ENCODER_TIMELINE="$trace" \
+-            "$DECODE_BENCH" "$BONSAI25_MODEL"
++        DS4_BONSAI25_VERIFY2_ROWS="$option" DS4_METAL_ENCODER_TIMELINE="$trace" \
++            BONSAI25_MODEL="$BONSAI25_MODEL" BONSAI25_REFERENCE="$BONSAI25_REFERENCE" \
++            BONSAI25_HASH_CACHE="${BONSAI25_HASH_CACHE:-}" BONSAI25_MTP_MODE=auto \
++            ./tests/test_bonsai25_live --prompt ordinary >/dev/null 2>&1
+     fi
+     awk -v option="$option" -v rows="$rows" '
+         $1 == "E" && $NF ~ /kernel_bonsai25_pq2_verify2_r[24]/ {
