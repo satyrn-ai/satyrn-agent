@@ -1,0 +1,175 @@
+From Mon Sep 17 00:00:00 2001
+From: pauleveritt <pauleveritt@me.com>
+Date: Sun, 20 Dec 2026 08:46:30 -0500
+Subject: [PATCH 125] perf(ds4): add opt-in two-token Bonsai PQ2_0 verify
+ kernels
+
+Under DS4_BONSAI25_VERIFY2_ROWS=2 or 4, run the two-token PQ2_0 verify product with shared activation coefficients across 2 or 4 rows per simdgroup and one weight-byte unpack per pair. Add oracle cases and a route script.
+
+Upstream: not offered, fork only
+Native-change: ds4_metal.m, metal/bonsai25.metal, tests/test_bonsai25_metal.c, tests/test_bonsai25_verify2_route.sh
+Retire-when: upstream supports a fused Bonsai two-row verify product
+Carried-commits: none (authored here)
+---
+ ds4_metal.m                          | 15 +++++-
+ metal/bonsai25.metal                 | 72 ++++++++++++++++++++++++++++
+ tests/test_bonsai25_metal.c          |  6 +++
+ tests/test_bonsai25_verify2_route.sh | 23 +++++++++
+ 4 files changed, 115 insertions(+), 1 deletion(-)
+ create mode 100644 tests/test_bonsai25_verify2_route.sh
+
+diff --git a/ds4_metal.m b/ds4_metal.m
+index 4e0b655a..97819f67 100644
+--- a/ds4_metal.m
++++ b/ds4_metal.m
+@@ -51602,7 +51602,20 @@ static int ds4_gpu_bonsai25_q2x_0_mm_tensor(ds4_gpu_tensor *out, const ds4_gpu_t
+     if (groups > UINT32_MAX) return 0;
+     /* The coefficient kernel is the default for decode-sized batches; the
+      * original scalar kernel stays available for A/B comparison. */
+-    const char *name = getenv("DS4_BONSAI25_COEFF_OFF") ? "kernel_bonsai25_q2_0" : "kernel_bonsai25_q2_0_coeff";
++    const bool scalar = getenv("DS4_BONSAI25_COEFF_OFF") != NULL;
++    const char *name = scalar ? "kernel_bonsai25_q2_0" : "kernel_bonsai25_q2_0_coeff";
++    const char *verify_rows = getenv("DS4_BONSAI25_VERIFY2_ROWS");
++    if (T == 2u && block_elems == 128u && !scalar && verify_rows) {
++        const bool two = strcmp(verify_rows, "2") == 0;
++        const bool four = strcmp(verify_rows, "4") == 0;
++        if (two || four) {
++            const uint32_t rows_per_group = two ? 4u : 8u;
++            const uint64_t verify_groups = ((uint64_t)M + rows_per_group - 1u) / rows_per_group;
++            return ds4_gpu_named_dispatch(two ? "kernel_bonsai25_pq2_verify2_r2" : "kernel_bonsai25_pq2_verify2_r4",
++                    &args, sizeof(args), b, 3, MTLSizeMake((NSUInteger)verify_groups, 1, 1),
++                    MTLSizeMake(64, 1, 1), 0u);
++        }
++    }
+     return ds4_gpu_named_dispatch(name, &args, sizeof(args), b, 3,
+                                      MTLSizeMake((uint32_t)groups, 1, 1), MTLSizeMake(128, 1, 1), 0u);
+ }
+diff --git a/metal/bonsai25.metal b/metal/bonsai25.metal
+index 3fc0b4e0..e6c49e8a 100644
+--- a/metal/bonsai25.metal
++++ b/metal/bonsai25.metal
+@@ -355,6 +355,78 @@ kernel void kernel_bonsai25_q2_0_coeff(
+     bonsai25_store_sum(out, args, row, token0, lane, sumf);
+ }
+ 
++/* Two-token PQ2_0 verify product. Each simdgroup shares activation
++ * coefficients across NR weight rows and unpacks each weight byte once. */
++template<uint NR>
++kernel void kernel_bonsai25_pq2_verify2(
++        constant bonsai25_q2_0_args & args [[buffer(0)]],
++        device float * out [[buffer(1)]],
++        device const float * x [[buffer(2)]],
++        device const uchar * weights [[buffer(3)]],
++        uint group [[threadgroup_position_in_grid]],
++        uint lane [[thread_index_in_simdgroup]],
++        uint simdgroup [[simdgroup_index_in_threadgroup]]) {
++    const uint first_row = (group * 2u + simdgroup) * NR;
++    if (first_row >= args.rows) return;
++    float sums[NR][2] = {};
++
++    for (uint g = lane; g < args.cols / 16u; g += 32u) {
++        float coeff[2][16];
++        float input_sum[2] = {};
++        FOR_UNROLL (uint t = 0; t < 2u; t++) {
++            device const float * y = x + (ulong)t * args.cols + g * 16u;
++            FOR_UNROLL (uint j = 0; j < 4u; j++) {
++                const float y0 = y[4u * j];
++                const float y1 = y[4u * j + 1u];
++                const float y2 = y[4u * j + 2u];
++                const float y3 = y[4u * j + 3u];
++                input_sum[t] += (y0 + y1) + (y2 + y3);
++                coeff[t][4u * j] = y3 - 4.0f * y2;
++                coeff[t][4u * j + 1u] = y2 - 4.0f * y1;
++                coeff[t][4u * j + 2u] = y1 - 4.0f * y0;
++                coeff[t][4u * j + 3u] = y0;
++            }
++        }
++
++        FOR_UNROLL (uint r = 0; r < NR; r++) {
++            const uint row = first_row + r;
++            if (row >= args.rows) continue;
++            device const uchar * block = weights + (ulong)row * args.row_bytes + (g / 8u) * 34u;
++            device const uchar * qs = block + 2u + (g % 8u) * 4u;
++            float acc[2] = {};
++            FOR_UNROLL (uint j = 0; j < 4u; j++) {
++                const float b = (float)qs[j];
++                const float u = b * (1.0f / 256.0f);
++                const float d0 = floor(4.0f * u);
++                const float d1 = floor(16.0f * u);
++                const float d2 = floor(64.0f * u);
++                FOR_UNROLL (uint t = 0; t < 2u; t++) {
++                    acc[t] += d0 * coeff[t][4u * j];
++                    acc[t] += d1 * coeff[t][4u * j + 1u];
++                    acc[t] += d2 * coeff[t][4u * j + 2u];
++                    acc[t] += b * coeff[t][4u * j + 3u];
++                }
++            }
++            const float scale = bonsai25_q2_scale(block);
++            FOR_UNROLL (uint t = 0; t < 2u; t++) sums[r][t] += scale * (acc[t] - input_sum[t]);
++        }
++    }
++
++    FOR_UNROLL (uint r = 0; r < NR; r++) {
++        if (first_row + r >= args.rows) continue;
++        FOR_UNROLL (uint t = 0; t < 2u; t++) {
++            const float result = simd_sum(sums[r][t]);
++            if (lane == 0u) out[(ulong)t * args.rows + first_row + r] = result;
++        }
++    }
++}
++
++typedef decltype(kernel_bonsai25_pq2_verify2<2>) bonsai25_pq2_verify2_t;
++template [[host_name("kernel_bonsai25_pq2_verify2_r2")]]
++kernel bonsai25_pq2_verify2_t kernel_bonsai25_pq2_verify2<2>;
++template [[host_name("kernel_bonsai25_pq2_verify2_r4")]]
++kernel bonsai25_pq2_verify2_t kernel_bonsai25_pq2_verify2<4>;
++
+ struct bonsai25_mtp_stage_args {
+     uint rows;
+     uint width;
+diff --git a/tests/test_bonsai25_metal.c b/tests/test_bonsai25_metal.c
+index 2c091e6d..aa1b6462 100644
+--- a/tests/test_bonsai25_metal.c
++++ b/tests/test_bonsai25_metal.c
+@@ -645,6 +645,12 @@ int main(void) {
+     check_refusals();
+     check_q2_products();
+     check_pq2_products();
++    if (getenv("DS4_BONSAI25_VERIFY2_ROWS")) {
++        check_pq2_product_with_entry(2u, 5120u, 0, 5u,
++            ds4_gpu_bonsai25_pq2_0_mm_tensor, "PQ2_0 two-token verify partial weight tile");
++        check_pq2_product_with_entry(2u, 17408u, 0, 64u,
++            ds4_gpu_bonsai25_pq2_0_mm_tensor, "PQ2_0 two-token verify FFN down");
++    }
+     check_tiled_products();
+     if (getenv("DS4_TEST_BONSAI25_MPP")) {
+         check_pq2_product_with_entry(32u, 5120u, 0, 64u,
+diff --git a/tests/test_bonsai25_verify2_route.sh b/tests/test_bonsai25_verify2_route.sh
+new file mode 100644
+index 00000000..ac29cec6
+--- /dev/null
++++ b/tests/test_bonsai25_verify2_route.sh
+@@ -0,0 +1,23 @@
++#!/bin/sh
++set -eu
++: "${BONSAI25_MODEL:?set the pinned PQ2_0 model}"
++: "${DECODE_BENCH:?set the native decode harness}"
++: "${DECODE_PROMPT:?set the native harness token fixture}"
++scratch=$(mktemp -d)
++trap 'rm -rf "$scratch"' EXIT
++for rows in 0 2 4; do
++    trace="$scratch/$rows.trace"
++    printf '1 8 %s\n' "$DECODE_PROMPT" | \
++        DS4_BONSAI25_VERIFY2_ROWS="$rows" DS4_METAL_ENCODER_TIMELINE="$trace" \
++        "$DECODE_BENCH" "$BONSAI25_MODEL"
++    awk -v rows="$rows" '
++        $1 == "E" && $NF ~ /kernel_bonsai25_pq2_verify2_r[24]/ {
++            if ($NF ~ ("kernel_bonsai25_pq2_verify2_r" rows)) matched++
++            else unexpected++
++        }
++        END {
++            printf "Verify2 option %d: %d matching, %d unexpected launches\n", rows, matched, unexpected
++            exit (unexpected || (rows != 0 && !matched))
++        }
++    ' "$trace"
++done
