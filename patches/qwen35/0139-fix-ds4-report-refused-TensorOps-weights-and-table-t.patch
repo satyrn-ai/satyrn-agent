@@ -1,0 +1,99 @@
+From Mon Sep 17 00:00:00 2001
+From: pauleveritt <pauleveritt@me.com>
+Date: Sun, 20 Dec 2026 16:57:10 -0500
+Subject: [PATCH 139] fix(ds4): report refused TensorOps weights and table
+ the route suffixes (R2-2, R2-4)
+
+When an explicitly enabled Bonsai TensorOps route refuses an eligible
+weight range because the decoded scale exceeds binary16 fit, print one
+load-time line naming the tensor so operators see why the FP32 fallback
+runs. Replace the hand-written route/suffix condition in the fingerprint
+scan with one static table.
+
+Upstream: not offered, fork only
+Native-change: ds4.c
+Retire-when: upstream routes Bonsai TensorOps without this scan
+Carried-commits: none (authored here)
+---
+ ds4.c | 54 +++++++++++++++++++++++++++++++++++-------------------
+ 1 file changed, 35 insertions(+), 19 deletions(-)
+
+diff --git a/ds4.c b/ds4.c
+index a00ffc50..f8cac97f 100644
+--- a/ds4.c
++++ b/ds4.c
+@@ -8343,6 +8343,26 @@ static bool bonsai25_mpp_requested(const char *flag) {
+ #endif
+ #endif
+ 
++#if defined(__APPLE__) && defined(DS4_HAS_QWEN4_GPU)
++typedef struct {
++    const char *flag;
++    const char *suffix;
++} bonsai25_mpp_route_suffix;
++
++static const bonsai25_mpp_route_suffix bonsai25_mpp_route_suffixes[] = {
++    {"DS4_BONSAI25_FFN_MPP", ".ffn_gate.weight"},
++    {"DS4_BONSAI25_FFN_MPP", ".ffn_up.weight"},
++    {"DS4_BONSAI25_FFN_MPP", ".ffn_down.weight"},
++    {"DS4_BONSAI25_QKV_MPP", ".attn_qkv.weight"},
++    {"DS4_BONSAI25_RECURRENT_MPP", ".attn_gate.weight"},
++    {"DS4_BONSAI25_RECURRENT_MPP", ".ssm_out.weight"},
++    {"DS4_BONSAI25_FULL_ATTN_MPP", ".attn_q.weight"},
++    {"DS4_BONSAI25_FULL_ATTN_MPP", ".attn_k.weight"},
++    {"DS4_BONSAI25_FULL_ATTN_MPP", ".attn_v.weight"},
++    {"DS4_BONSAI25_FULL_ATTN_MPP", ".attn_output.weight"},
++};
++#endif
++
+ static ds4_tensor *bonsai25_find_mutable(const ds4_model *m, const char *name) {
+     /* The loader owns the tensor array and the fingerprint runs before any
+      * graph binds a weight, so recording a role here is the one write. */
+@@ -8365,12 +8385,6 @@ static bool bonsai25_validate_fingerprint(const ds4_model *m, const char **error
+     bool output_forward = false;
+     bool qkv_forward = false;
+     bool ffn_down_forward = false;
+-#if defined(__APPLE__) && defined(DS4_HAS_QWEN4_GPU)
+-    const bool check_ffn_mpp_weights = bonsai25_mpp_requested("DS4_BONSAI25_FFN_MPP");
+-    const bool check_qkv_mpp_weights = bonsai25_mpp_requested("DS4_BONSAI25_QKV_MPP");
+-    const bool check_recurrent_mpp_weights = bonsai25_mpp_requested("DS4_BONSAI25_RECURRENT_MPP");
+-    const bool check_full_attn_mpp_weights = bonsai25_mpp_requested("DS4_BONSAI25_FULL_ATTN_MPP");
+-#endif
+     for (uint64_t i = 0; i < names.len; i++) {
+         ds4_str name;
+         if (!cursor_string(&nc, &name)) {
+@@ -8387,19 +8401,21 @@ static bool bonsai25_validate_fingerprint(const ds4_model *m, const char **error
+         mutable_t->bonsai_transform = bonsai25_gdn_v_grouped(m) &&
+             bonsai25_name_has_suffix(name, ".ssm_out.weight") ? 3u : 1u;
+ #if defined(__APPLE__) && defined(DS4_HAS_QWEN4_GPU)
+-        if (t->type == DS4_TENSOR_PQ2_0 &&
+-            ((check_ffn_mpp_weights && (bonsai25_name_has_suffix(name, ".ffn_gate.weight") ||
+-                                       bonsai25_name_has_suffix(name, ".ffn_up.weight") ||
+-                                       bonsai25_name_has_suffix(name, ".ffn_down.weight"))) ||
+-             (check_qkv_mpp_weights && bonsai25_name_has_suffix(name, ".attn_qkv.weight")) ||
+-             (check_recurrent_mpp_weights && (bonsai25_name_has_suffix(name, ".attn_gate.weight") ||
+-                                             bonsai25_name_has_suffix(name, ".ssm_out.weight"))) ||
+-             (check_full_attn_mpp_weights && (bonsai25_name_has_suffix(name, ".attn_q.weight") ||
+-                                             bonsai25_name_has_suffix(name, ".attn_k.weight") ||
+-                                             bonsai25_name_has_suffix(name, ".attn_v.weight") ||
+-                                             bonsai25_name_has_suffix(name, ".attn_output.weight"))))) {
+-            mutable_t->bonsai_mpp_half_weights_fit =
+-                ds4_bonsai25_pq2_0_half_weights_fit(tensor_data(m, t), t->bytes);
++        bool mpp_route = false;
++        for (size_t r = 0; r < sizeof(bonsai25_mpp_route_suffixes) / sizeof(bonsai25_mpp_route_suffixes[0]); r++) {
++            if (bonsai25_name_has_suffix(name, bonsai25_mpp_route_suffixes[r].suffix) &&
++                bonsai25_mpp_requested(bonsai25_mpp_route_suffixes[r].flag)) {
++                mpp_route = true;
++                break;
++            }
++        }
++        if (t->type == DS4_TENSOR_PQ2_0 && mpp_route) {
++            const bool fits = ds4_bonsai25_pq2_0_half_weights_fit(tensor_data(m, t), t->bytes);
++            mutable_t->bonsai_mpp_half_weights_fit = fits;
++            if (!fits) {
++                fprintf(stderr, "ds4: Bonsai 2.5 TensorOps disabled for %.*s: decoded weight exceeds binary16 fit\n",
++                        (int)name.len, name.ptr);
++            }
+         }
+ #endif
+         if (ds4_streq(name, "token_embd.weight")) token_embd_forward = true;

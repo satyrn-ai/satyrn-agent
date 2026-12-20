@@ -314,6 +314,14 @@ Add a separate MTP configuration surface:
 - `/new` and `/switch` restore startup MTP settings; fork retains them, matching
   existing session-control semantics.
 
+Add `prefill_numerics = compensated|rounded`, default unset (`null`). It is
+Metal/Bonsai only, has no CLI flag, and is process-wide: a value selects
+Bonsai TensorOps prefill numerics through the native setter, while `null`
+resets any process-wide override to the `DS4_BONSAI25_MPP_ROUNDED` environment
+default (tolerating libraries without the setter or non-Metal backends). A
+non-null value on a library without the setter or an unsupported model/backend
+raises `ConfigurationError`.
+
 Add `reasoning_effort = xhigh|medium`, default unset, with project configuration,
 JSON schema, generated DTOs, and CLI `--reasoning-effort`. An explicit value maps
 to ds4-py's existing `ThinkMode.HIGH` for `xhigh` and `ThinkMode.MEDIUM` for

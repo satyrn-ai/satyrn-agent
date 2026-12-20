@@ -134,8 +134,9 @@ environment switches before loading the model to enable compensated TensorOps:
 - `DS4_BONSAI25_QKV_MPP=1`: fused QKV projection;
 - `DS4_BONSAI25_RECURRENT_MPP=1`: recurrent gate and output projections;
 - `DS4_BONSAI25_FULL_ATTN_MPP=1`: full-attention Q/K/V/output projections;
-- `DS4_BONSAI25_FFN_MPP_REUSE=1`: share the FFN gate/up residual pre-pass (also
-  needs `DS4_BONSAI25_FFN_MPP=1`);
+- `DS4_BONSAI25_FFN_MPP_REUSE=1`: share the FFN gate/up residual pre-pass on
+  unsplit products (also needs `DS4_BONSAI25_FFN_MPP=1`); a split product
+  recomputes the residual for each part;
 - `DS4_BONSAI25_MPP_TAILS=1`: admit token counts not divisible by 32 and split
   unaligned products above 128 tokens into a 128-token-tile head and a 32-token
   remainder (or the decode coefficient kernels for remainders of eight rows or
@@ -260,7 +261,11 @@ pipeline names from the compensated TensorOps kernel, and reduces the launch
 statistics to `[rounded][n128]`. Patch `0136` makes all six route scripts clear
 inherited Metal switches, replaces the undefined decode-harness interface in
 the verify2 route script with the pinned live harness, and adds the route
-Makefile targets.
+Makefile targets. Patch `0138` caches the route environment switches once per
+process and drops the unreachable verify-row clause from the full-attention
+route gates. Patch `0139` prints a load-time line naming any eligible weight
+range refused by the binary16 fit check and replaces the hand-written route
+suffix checks with one static table.
 
 ### Bonsai 2.5 CUDA MTP fixture
 

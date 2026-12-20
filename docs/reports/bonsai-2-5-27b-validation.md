@@ -3633,7 +3633,7 @@ passed all 56 tests.
 ## 20. Task 3 Q2_0 graph on Metal
 
 *Sections 20–24 preserve the original validation tree's patch numbers and
-30-patch series size. The current 137-patch series exports this Metal work as
+30-patch series size. The current 139-patch series exports this Metal work as
 `0103`-`0106`, with follow-ups in `0107`-`0117`. Packing diagnostic strings
 quoted in earlier sections predate `0111`'s rewording.*
 
@@ -3899,7 +3899,7 @@ above.
 ## 26. Bonsai Metal prefill tiling
 
 *Sections 26–27 preserve the original PR52 patch numbers and export counts.
-The current 137-patch series maps `0031`-`0033` to `0114`-`0116`, with shared
+The current 139-patch series maps `0031`-`0033` to `0114`-`0116`, with shared
 validation in `0117`; the original `0034` fp16 experiment was removed during
 review rather than relaxing the recorded tolerance. The older 31 and 33 patch
 counts below refer to the pre-merge tree. The shipped Q2_0 and PQ2_0 paths keep
@@ -4024,7 +4024,10 @@ duplicate pipeline names, and reduces the launch statistics to
 `[rounded][n128]`. Patch `0136` clears inherited Metal switches in the route
 scripts, replaces the undefined decode harness in the verify2 route script with
 the pinned live harness, and adds Makefile targets for the six route scripts;
-all six passed on the M5 Max with the pinned PQ2_0 model.
+all six passed on the M5 Max with the pinned PQ2_0 model. Patches `0138` and
+`0139` cache the route environment switches, drop the unreachable verify-row
+clause from the full-attention gates, report load-time binary16 refusals with
+the tensor name, and table the route suffixes.
 
 ### Measured decode throughput
 

@@ -217,7 +217,7 @@ Blackwell CUDA AUTO `3/0.1` live gate remains pending on matching hardware, so
 the Bonsai design status must not become `Implemented` yet. Patch `0106` folds
 the native contract documentation correction and accepted-draft cache-position
 fix into the final Metal patch and carries the standard trailers. The generated
-series now contains 137 qwen35 patches; export refreshes generated `From` and
+series now contains 139 qwen35 patches; export refreshes generated `From` and
 stable `[PATCH n]` headers without hand-editing or renumbering earlier work.
 
 ### 2.5 Bonsai Metal performance
@@ -277,13 +277,16 @@ the top token, is byte-identical above eight remainder rows (pinned by the
 oracle), and is not bit-identical when the remainder has eight rows or fewer.
 The live tolerance and reference are unchanged.
 
-Patches `0134`–`0137` are the PR 90 review fixes: `0134` pins the split/unsplit
+Patches `0134`–`0139` are the PR 90 review fixes: `0134` pins the split/unsplit
 byte identity for remainders above eight rows; `0135` removes the dead bounded
 TensorOps kernel specialization and reduces the launch counters to
 `[rounded][n128]`; `0136` clears inherited Metal switches in the route scripts
-and wires Makefile targets for the route set and the live verify2 route; and
-`0137` passes the load-time half-weight fit flags into the TensorOps pair and
-documents its refusal contract.
+and wires Makefile targets for the route set and the live verify2 route; `0137`
+passes the load-time half-weight fit flags into the TensorOps pair and
+documents its refusal contract; `0138` caches the TensorOps route switches and
+drops the unreachable verify-row clause from the full-attention gates; and
+`0139` reports a load-time diagnostic when an enabled route refuses a weight
+range and tables the route suffixes.
 
 ## 3. Goals, non-goals, anti-goals
 
