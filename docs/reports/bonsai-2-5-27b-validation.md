@@ -3658,3 +3658,34 @@ parallel projections) were reviewed but not implemented; the 24-token benchmark
 also includes the one-time graph capture phase in DS4 and PrismML server-side
 timings include their own sampling window. This section makes no Metal claim
 and no throughput claim beyond the recorded RTX 4090 corpus.
+
+
+### Follow-up recheck: MTP auto and prefill tails (2026-12-20)
+
+A fresh RunPod RTX 4090 (pod `5ltzqsk3mq6ctv`, Secure Cloud US-IL-1, CUDA 12.8,
+driver 595.112.13, image `runpod/pytorch:1.0.2-cu1281-torch280-ubuntu2404`,
+`sm_89`) rebuilt branch `f3ab548` from the patch series and rechecked the CUDA
+behaviour corresponding to the Metal MTP/tail work. `tests/test_cuda_q8_0_gemv`
+and `tests/test_bonsai25_cuda` passed.
+
+CUDA already routes MTP verify rows through the planar multi-row PTQ1_0 kernels
+(T=1..8 use `ds4_mmq_ptq1_0_dense_vec` and `ds4_ptq1_pt_switch` cases 1..8), so
+no default change was needed. `test_bonsai25_live` passed 5/5 prompts with MTP
+off and auto, 0 token mismatches, worst absolute/relative deltas
+`0.056940`/`0.037369`, and identical generated token ids. Per-prompt decode
+rates were:
+
+| MTP | Decode tok/s median (range) | Counters |
+| --- | ---: | --- |
+| off | 109.54 (101.39-109.79) | no verify calls |
+| auto | 161.51 (139.29-192.00) | 104 offered, 37 verify calls, 141 verify rows, max_rows 4, 0 serial |
+
+CUDA PTQ1_0 prefill uses adaptive MMQ tile selection. Three interleaved
+`ds4-bench` runs of the README prompt at 128/129/256/257/512/513 tokens measured
+median prefill times `257.5/269.4/281.6/301.0/365.9/394.4` ms. An experimental
+128-token head/remainder split (dense head, planar tail for remainders up to 8
+rows, dense remainder otherwise) was measured with the same three-repetition
+on/off protocol: median `on - off` deltas were `-2.1` ms at 129 tokens, `+1.0`
+ms at 257, `-4.7` ms at 513 and `+9.9` ms at 318 (remainder 62). It gave no
+consistent gain and was not kept; the CUDA MTP and prefill paths already use
+what the Metal fixes needed explicitly.
