@@ -3659,21 +3659,25 @@ also includes the one-time graph capture phase in DS4 and PrismML server-side
 timings include their own sampling window. This section makes no Metal claim
 and no throughput claim beyond the recorded RTX 4090 corpus.
 
-
 ### Follow-up recheck: MTP auto and prefill tails (2026-12-20)
 
 A fresh RunPod RTX 4090 (pod `5ltzqsk3mq6ctv`, Secure Cloud US-IL-1, CUDA 12.8,
 driver 595.112.13, image `runpod/pytorch:1.0.2-cu1281-torch280-ubuntu2404`,
 `sm_89`) rebuilt branch `f3ab548` from the patch series and rechecked the CUDA
-behaviour corresponding to the Metal MTP/tail work. `tests/test_cuda_q8_0_gemv`
-and `tests/test_bonsai25_cuda` passed.
+behaviour corresponding to the Metal MTP/tail work on PR #90 (branch
+`feat/bonsai-2-5-27b-metal-speed-v2`). `tests/test_cuda_q8_0_gemv` and
+`tests/test_bonsai25_cuda` passed.
 
 CUDA already routes MTP verify rows through the planar multi-row PTQ1_0 kernels
 (T=1..8 use `ds4_mmq_ptq1_0_dense_vec` and `ds4_ptq1_pt_switch` cases 1..8), so
 no default change was needed. `test_bonsai25_live` passed 5/5 prompts with MTP
 off and auto, 0 token mismatches, worst absolute/relative deltas
-`0.056940`/`0.037369`, and identical generated token ids. Per-prompt decode
-rates were:
+`0.056940`/`0.037369`, and identical generated token ids. These figures are
+single-pass per-prompt medians over the five 24-token decode prompts in one
+fresh process per mode, not the warmed-up five-execution corpus benchmark in
+the earlier 4090 table. AUTO resolved to three drafts and `p_min 0.1` (the
+earlier MTP-on benchmark used explicit three drafts, `p_min 0`). Per-prompt
+decode rates were:
 
 | MTP | Decode tok/s median (range) | Counters |
 | --- | ---: | --- |
@@ -3681,11 +3685,24 @@ rates were:
 | auto | 161.51 (139.29-192.00) | 104 offered, 37 verify calls, 141 verify rows, max_rows 4, 0 serial |
 
 CUDA PTQ1_0 prefill uses adaptive MMQ tile selection. Three interleaved
-`ds4-bench` runs of the README prompt at 128/129/256/257/512/513 tokens measured
-median prefill times `257.5/269.4/281.6/301.0/365.9/394.4` ms. An experimental
-128-token head/remainder split (dense head, planar tail for remainders up to 8
-rows, dense remainder otherwise) was measured with the same three-repetition
-on/off protocol: median `on - off` deltas were `-2.1` ms at 129 tokens, `+1.0`
-ms at 257, `-4.7` ms at 513 and `+9.9` ms at 318 (remainder 62). It gave no
-consistent gain and was not kept; the CUDA MTP and prefill paths already use
-what the Metal fixes needed explicitly.
+`ds4-bench` runs of the repository README cloned on the pod
+(`/workspace/satyrn-agent/README.md`) at 128/129/256/257/512/513 tokens used:
+
+```bash
+./ds4-bench --cuda -m /workspace/models/Ternary-Bonsai-2.5-27B-PTQ1_0-mtp.gguf \
+  --prompt-file /workspace/satyrn-agent/README.md \
+  --ctx-start N --ctx-max N --ctx-alloc 1024 --prefill-chunk N --gen-tokens 0
+```
+
+The single CSV row reports `prefill_tokens = N` and `prefill_tps`; each
+reported `prefill_ms` is `N / prefill_tps * 1000`. Median prefill times were
+`257.5/269.4/281.6/301.0/365.9/394.4` ms. An experimental 128-token
+head/remainder split (dense head, planar tail for remainders up to 8 rows,
+dense remainder otherwise) was a temporary uncommitted local edit to
+`ds4_bonsai25_cuda.cuh`; its off arm set
+`DS4_BONSAI25_CUDA_TAIL_SPLIT_OFF=1` and its on arm left it unset. With the
+same three-repetition protocol, median `on - off` deltas were `-2.1` ms at 129
+tokens, `+1.0` ms at 257, `-4.7` ms at 513 and `+9.9` ms at 318 (remainder 62).
+It gave no consistent gain and was reverted; no CUDA source change is in this
+PR. The CUDA MTP and prefill paths already use what the Metal fixes needed
+explicitly.
