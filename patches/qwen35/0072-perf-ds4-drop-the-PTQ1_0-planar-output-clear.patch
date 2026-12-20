@@ -58,7 +58,7 @@ index bd7085ba..e807f1bd 100644
   * The shape must satisfy ds4_mmq_ptq1_0_fwht_supported, which is the fused
   * transform geometry plus the planar product's own tile support, and nothing is
 diff --git a/tests/test_cuda_q8_0_gemv.cu b/tests/test_cuda_q8_0_gemv.cu
-index a0453abb..a0e579c0 100644
+index a0453abb..b148fb59 100644
 --- a/tests/test_cuda_q8_0_gemv.cu
 +++ b/tests/test_cuda_q8_0_gemv.cu
 @@ -78,8 +78,8 @@ static std::vector<float> result(const bufs &b, int M, int N) {
@@ -98,7 +98,7 @@ index a0453abb..a0e579c0 100644
                  exit(1);
              }
              CUDA_CHECK(cudaGraphInstantiate(&exec, graph, 0));
-+            CUDA_CHECK(cudaMemset(b.out, 0x7f, (size_t)M * N * sizeof(float)));
++            CUDA_CHECK(cudaMemsetAsync(b.out, 0x7f, (size_t)M * N * sizeof(float), s));
              CUDA_CHECK(cudaGraphLaunch(exec, s));
              CUDA_CHECK(cudaStreamSynchronize(s));
              const std::vector<float> got = result(b, M, N);
