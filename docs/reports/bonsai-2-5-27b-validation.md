@@ -3642,7 +3642,8 @@ GGML_CUDA_ARN_PRE=0`.
 
 `tests/test_cuda_q8_0_gemv` passed (planar and fused captures: 2 kernels, 0
 memsets), `tests/test_bonsai25_cuda` passed on the 4090, and `ds4-check --model
-qwen35` reconstructed the 74-patch series cleanly. MTP-off decode remains
+qwen35` reconstructed the 77-patch series (3 common and 74 qwen35) cleanly.
+MTP-off decode remains
 about 7 % behind PrismML on the same GPU; traced per-shape accounting attributes
 the remaining gap to fixed per-launch cost across the 401 PTQ1_0 product launches
 per forward (FFN shapes 850-882 GB/s, attention shapes 700-780 GB/s, output head
