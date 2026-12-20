@@ -1318,7 +1318,8 @@ is zero exactly when the removed sanitize pass would have zeroed it.
 PTQ1_0 branch was selected; every other type and the non-planar PTQ fallback keep
 it.  Quantization, dot accumulation, the non-FFMA block association, pool
 ownership, strides, dispatch, fallback, and the output layout are unchanged, and
-the activation clear stays a separate memset node.
+the activation clear stays a separate memset node. (Superseded by patch `0072`:
+the planar and fused captures now hold **2 kernels and 0 memsets**.)
 
 #### Correctness, memory, and portable gates
 
@@ -1335,7 +1336,9 @@ requires exactly **2 kernels and 1 memset**; its replay is finite and negative
 for every element.  The same test pins the non-planar fallback (`M=2`,
 `K=131072`, `N=8`) at **3 kernels**, so the sanitize launch is retained where the
 planar tile does not apply.  The graph count failed at `3 kernels and 1 memsets,
-want 2 and 1` before the fix and passes after it.
+want 2 and 1` before the fix and passes after it. (Patch `0072` later removes the
+output clear; the current planar and fused captures require 2 kernels and 0
+memsets.)
 
 Through `ds4_gpu_bonsai25_ptq1_0_mm_tensor`, six columns of one `17 x 1024`
 projection carry `+FLT_MAX`, `-FLT_MAX`, `+infinity`, `-infinity`, mixed NaN
@@ -1480,7 +1483,8 @@ is now shared by the unfused PTQ1_0 entry and the fused entry, so the activation
 clear stays one memset node and the zero-code, zero-scale, and fp16-scale
 arithmetic is the same call in both paths.  `ds4_mmq_ptq1_0_dense_vec_fwht`
 clears the output, launches the fused producer, launches that product, and does
-not retry the unfused path after a fused launch failure.
+not retry the unfused path after a fused launch failure. (Patch `0072` later
+removes the output clear, so both captures now hold 2 kernels and 0 memsets.)
 
 `ds4.c`'s `qwen4_graph_gemv` selects the fused tensor entry only for a forward
 PTQ1_0 transform whose shape both the fused grid and the planar product accept
@@ -1546,7 +1550,8 @@ each replay is finite and byte-repeatable after a new activation, and the fused
 rows differ from the untransformed product.  The unfused planar capture remains
 2 kernels and 1 memset, and the non-planar fallback (`M=2`, `K=131072`, `N=8`)
 remains 3 kernels.  Existing forward and inverse graph-transform cases continue
-to pass on the standalone path.
+to pass on the standalone path. (Patch `0072` later removes the output clear;
+the fused and unfused planar captures now hold 2 kernels and 0 memsets.)
 
 Two mutations make the contract non-vacuous.  Flipping one expected activation
 sign fails the fused forward with `differs by 5123.2 (scale 101165)`; changing
