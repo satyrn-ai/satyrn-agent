@@ -7,7 +7,14 @@ from ds4py.engine.decode import PlainStep
 
 import satyrn_agent
 from satyrn_agent._native import CtypesDFlashNative
-from satyrn_agent.config import DFlashMode, MTPMode, ReasoningEffort, SamplingOverrides, SatyrnConfig
+from satyrn_agent.config import (
+    DFlashMode,
+    MTPMode,
+    PrefillNumerics,
+    ReasoningEffort,
+    SamplingOverrides,
+    SatyrnConfig,
+)
 from satyrn_agent.dflash import DFlashMetrics, DFlashStep, Recorder
 from satyrn_agent.errors import ConfigurationError, DFlashError, DFlashUnavailable, MTPError
 from satyrn_agent.mtp import MTPMetrics, MTPStep, resolve_think_mode
@@ -629,3 +636,49 @@ def test_qwen_explicit_effort_requires_the_capability_binding() -> None:
             config=SatyrnConfig(reasoning_effort=ReasoningEffort.XHIGH),
             native=native,
         ).session()
+
+
+@pytest.mark.parametrize(("numerics", "mode"), [(PrefillNumerics.ROUNDED, 1), (PrefillNumerics.COMPENSATED, 0)])
+def test_prefill_numerics_is_applied_before_the_session_is_returned(numerics: PrefillNumerics, mode: int) -> None:
+    native = bonsai_native()
+    wrapper = satyrn_agent.open("scenario.gguf", config=SatyrnConfig(prefill_numerics=numerics), native=native)
+    assert native.mpp_rounded_calls == []
+
+    wrapper.session()
+
+    assert native.mpp_rounded_calls == [mode]
+    wrapper.close()
+
+
+def test_unset_prefill_numerics_leaves_the_native_default_alone() -> None:
+    native = bonsai_native()
+    native.absent.add("ds4_engine_set_bonsai25_mpp_rounded")
+    wrapper = satyrn_agent.open("scenario.gguf", config=SatyrnConfig(), native=native)
+
+    wrapper.session()
+
+    assert native.mpp_rounded_calls == []
+    wrapper.close()
+
+
+def test_prefill_numerics_requires_the_native_setter() -> None:
+    native = bonsai_native()
+    native.absent.add("ds4_engine_set_bonsai25_mpp_rounded")
+    wrapper = satyrn_agent.open(
+        "scenario.gguf", config=SatyrnConfig(prefill_numerics=PrefillNumerics.ROUNDED), native=native
+    )
+
+    with pytest.raises(ConfigurationError, match="prefill_numerics requires ds4_engine_set_bonsai25_mpp_rounded"):
+        wrapper.session()
+
+
+def test_prefill_numerics_fails_when_the_engine_refuses_it() -> None:
+    native = bonsai_native(backend="cuda")
+    native.mpp_rounded_refused = True
+    wrapper = satyrn_agent.open(
+        "scenario.gguf", config=SatyrnConfig(prefill_numerics=PrefillNumerics.ROUNDED), native=native
+    )
+
+    with pytest.raises(ConfigurationError, match=r"Bonsai 2\.5 on Metal"):
+        wrapper.session()
+    assert native.mpp_rounded_calls == [1]

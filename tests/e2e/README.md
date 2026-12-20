@@ -179,6 +179,13 @@ argmax changed, at a reference margin of 0.0002. The median of the per-prompt
 worst log-prob deltas was 0.009 and the maximum was 0.24. Median prefill was
 about 1.96x faster.
 
+In satyrn-agent, the `prefill_numerics` config field selects the mode:
+`"rounded"` or `"compensated"`. `null`, the default, leaves the native default
+and the environment variable in charge. The engine applies the setting on its
+worker before the first prefill. The native state is process-wide. Opening the
+engine raises `ConfigurationError` if the loaded `libds4` lacks the setter or
+the model is not Bonsai 2.5 on Metal.
+
 ### Bonsai 2.5 CUDA MTP fixture
 
 `test_bonsai25_mtp.py` is the dedicated CUDA live fixture. It requires:
