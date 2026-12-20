@@ -114,6 +114,16 @@ Run the binaries from the native directory when not using `make -C`. The live
 harness uses the resolved Metal default `1/0.6`, requires accepted drafts and
 two-row verification, and rejects the PTQ1_0 CUDA artifact on Metal.
 
+Repeated sessions must not grow process memory when the caller has no
+autorelease pool, as with a plain C program or a ds4-py worker thread. This
+check creates, syncs, evaluates, runs one built-in MTP round and frees
+sessions on the main thread and on a worker thread. It fails if the physical
+footprint grows by more than 128 MiB over three cycles after a warm-up cycle:
+
+```bash
+DS4_TEST_MODEL="$BONSAI25_MODEL" make test-metal-session-leak
+```
+
 ### Bonsai PQ2_0 TensorOps parity on Apple M5
 
 Build the native tools and shared library with Xcode and a macOS SDK that
