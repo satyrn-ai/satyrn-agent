@@ -186,7 +186,7 @@ worker before the first prefill. The native state is process-wide. Opening the
 engine raises `ConfigurationError` if the loaded `libds4` lacks the setter or
 the model is not Bonsai 2.5 on Metal.
 
-### Bonsai PQ2_0 Metal decode kernels
+### Bonsai PQ2_0 Metal decode and transform kernels
 
 Patch `0130` routes single-token PQ2_0 products to a dedicated kernel that
 computes four weight rows per SIMD group from one shared activation-coefficient
@@ -204,6 +204,14 @@ auto: 0 token mismatches, 53 of 59 drafts, worst absolute log-prob delta
 reproduces the previous output exactly. MTP-off decode of 160 tokens from a
 512-token prompt measured about 41.3 to 41.9 tok/s, against 11.6 tok/s with the
 switch off.
+
+Patch `0131` runs 1024-wide Hadamard transform blocks on a register and
+shuffle kernel by default. `DS4_BONSAI25_XFORM_FAST_OFF=1`, read once, keeps
+the generic kernel. The Metal oracle compares the two kernels byte for byte on
+forward, grouped-permutation and in-place inverse transforms. The live corpus
+output is identical with and without the patch. Paired compensated prefill was
+3.0% to 4.3% faster at the median for 255 to 4096 tokens, with byte-identical
+final logits.
 
 ### Bonsai 2.5 CUDA MTP fixture
 

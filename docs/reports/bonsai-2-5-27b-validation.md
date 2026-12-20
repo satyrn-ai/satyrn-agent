@@ -3989,6 +3989,9 @@ kernel. On the M5 Max, MTP-off decode rose from 11.6 to about 41.6 tok/s. The
 live corpus keeps the same tokens and 53 of 59 drafts. Its worst absolute
 log-prob delta is 0.003175, against 0.003176 before, because log-probs differ
 from the coefficient kernel by about 1e-6 to 1e-5. See `tests/e2e/README.md`.
+Patch `0131` moves 1024-wide transforms to a register kernel that gives the
+same bits; `DS4_BONSAI25_XFORM_FAST_OFF=1` restores the generic kernel. It made
+compensated prefill 3.0% to 4.3% faster and left live output unchanged.
 
 ### Measured decode throughput
 

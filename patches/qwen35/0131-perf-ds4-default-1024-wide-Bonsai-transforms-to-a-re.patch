@@ -1,0 +1,300 @@
+From Mon Sep 17 00:00:00 2001
+From: pauleveritt <pauleveritt@me.com>
+Date: Sun, 20 Dec 2026 08:04:06 -0500
+Subject: [PATCH 131] perf(ds4): default 1024-wide Bonsai transforms to a
+ register kernel
+
+1024-wide transform blocks now run kernel_bonsai25_transform_1024: 256 threads hold four values each, butterflies below 32 use simdgroup shuffles, 32..128 go through threadgroup memory, and 256 and 512 stay in registers. Every stage computes the same a + b / a - b pairs in the same stage order as kernel_bonsai25_transform, with sign and norm applied at the same points, so the output is the same bits. Other block sizes keep the generic kernel. DS4_BONSAI25_XFORM_FAST_OFF=1, read once, keeps the generic kernel for every block; ds4_gpu_bonsai25_transform_set_fast overrides it, and a launch counter shows which kernel ran.
+
+The Metal oracle compares the fast kernel with the generic kernel byte for byte on forward 37x5120 and 512x17408, the grouped permutation 33x6144, and in-place inverse 19x5120 and 5x1024, on inputs with full-width significands, and checks that 16-wide blocks stay generic. It passes with default flags, with TensorOps tails and in rounded mode, with the switch on and off. The live corpus output is field for field identical to the previous patch alone, MTP off and auto: worst abs log-prob delta 0.003175, 0 mismatches, 53/59 drafts. Paired compensated prefill in one process, 3 reps, final logits byte-identical: +4.3% at 512 tokens, +3.8% at 255 and +3.0% at 4096 at the median.
+
+Upstream: not offered, fork only
+Native-change: ds4_gpu.h, ds4_metal.m, metal/bonsai25.metal, tests/test_bonsai25_metal.c
+Retire-when: upstream transforms 1024-wide Bonsai blocks in registers
+Carried-commits: none (authored here)
+---
+ ds4_gpu.h                   | 13 ++++++
+ ds4_metal.m                 | 34 ++++++++++++++
+ metal/bonsai25.metal        | 89 +++++++++++++++++++++++++++++++++++++
+ tests/test_bonsai25_metal.c | 85 +++++++++++++++++++++++++++++++++++
+ 4 files changed, 221 insertions(+)
+
+diff --git a/ds4_gpu.h b/ds4_gpu.h
+index 05a70373..f2dc4e8f 100644
+--- a/ds4_gpu.h
++++ b/ds4_gpu.h
+@@ -3929,6 +3929,19 @@ int ds4_gpu_bonsai25_transform_rows_tensor(
+         uint32_t sign_offset, uint32_t rows, uint32_t width, uint32_t block,
+         uint32_t perm_hd, uint32_t perm_nk, uint32_t perm_rep, int inverse);
+ 
++/* 1024-wide transform blocks run a register/shuffle kernel with 256 threads
++ * by default. It computes the same butterfly pairs in the same stage order as
++ * the generic threadgroup kernel, so the output is the same bits.
++ * DS4_BONSAI25_XFORM_FAST_OFF=1, read once, keeps the generic kernel.
++ *
++ * mode -1 follows the environment, 0 forces the generic kernel, 1 the fast
++ * kernel. The setting is process-wide. Returns the effective mode, or -1 for
++ * an unknown mode (which changes nothing). */
++int ds4_gpu_bonsai25_transform_set_fast(int mode);
++
++/* Fast 1024-wide transform launches since process start. */
++uint64_t ds4_gpu_bonsai25_transform_fast_launches(void);
++
+ /* Bonsai 2.5 built-in MTP staging: for each row t, cat[t] =
+  * [enorm(e[t]); hnorm(h[t])] with per-row RMS norms from the mapped
+  * enorm/hnorm weights.  `e` is [rows][width] and `h` is [rows][width]; the
+diff --git a/ds4_metal.m b/ds4_metal.m
+index 16a82238..316bb89d 100644
+--- a/ds4_metal.m
++++ b/ds4_metal.m
+@@ -51567,6 +51567,31 @@ int ds4_gpu_dflash_selector_tensor(
+ /* Bonsai 2.5 kernels (metal/bonsai25.metal). Every public wrapper validates
+  * shape, buffer and model-range arithmetic before joining the active batch. */
+ 
++/* Fast 1024-wide transform: -1 follows the environment (read once); see
++ * ds4_gpu_bonsai25_transform_set_fast. */
++static int g_bonsai25_xform_fast_env = -1;
++static int g_bonsai25_xform_fast_override = -1;
++static uint64_t g_bonsai25_xform_fast_launches;
++
++static int ds4_gpu_bonsai25_xform_fast(void) {
++    if (g_bonsai25_xform_fast_override >= 0) return g_bonsai25_xform_fast_override;
++    if (g_bonsai25_xform_fast_env < 0) {
++        const char *off = getenv("DS4_BONSAI25_XFORM_FAST_OFF");
++        g_bonsai25_xform_fast_env = !(off && strcmp(off, "1") == 0);
++    }
++    return g_bonsai25_xform_fast_env;
++}
++
++int ds4_gpu_bonsai25_transform_set_fast(int mode) {
++    if (mode < -1 || mode > 1) return -1;
++    g_bonsai25_xform_fast_override = mode;
++    return ds4_gpu_bonsai25_xform_fast();
++}
++
++uint64_t ds4_gpu_bonsai25_transform_fast_launches(void) {
++    return g_bonsai25_xform_fast_launches;
++}
++
+ int ds4_gpu_bonsai25_transform_rows_tensor(ds4_gpu_tensor *out, const ds4_gpu_tensor *x,
+         const ds4_gpu_tensor *signs, uint32_t sign_offset, uint32_t rows, uint32_t width,
+         uint32_t block, uint32_t perm_hd, uint32_t perm_nk, uint32_t perm_rep, int inverse) {
+@@ -51606,6 +51631,15 @@ int ds4_gpu_bonsai25_transform_rows_tensor(ds4_gpu_tensor *out, const ds4_gpu_te
+     const uint32_t blocks_per_row = width / block;
+     if (rows > UINT32_MAX / blocks_per_row) return 0;
+     const uint32_t threads = block < 1024u ? block : 1024u;
++    if (block == 1024u && ds4_gpu_bonsai25_xform_fast()) {
++        if (!ds4_gpu_named_dispatch("kernel_bonsai25_transform_1024", &args, sizeof(args), b, 3,
++                                    MTLSizeMake(rows * blocks_per_row, 1, 1), MTLSizeMake(256, 1, 1),
++                                    block * (uint32_t)sizeof(float))) {
++            return 0;
++        }
++        g_bonsai25_xform_fast_launches++;
++        return 1;
++    }
+     return ds4_gpu_named_dispatch("kernel_bonsai25_transform", &args, sizeof(args), b, 3,
+                                      MTLSizeMake(rows * blocks_per_row, 1, 1), MTLSizeMake(threads, 1, 1),
+                                      block * (uint32_t)sizeof(float));
+diff --git a/metal/bonsai25.metal b/metal/bonsai25.metal
+index dbc4abd7..b6f7f324 100644
+--- a/metal/bonsai25.metal
++++ b/metal/bonsai25.metal
+@@ -79,6 +79,95 @@ kernel void kernel_bonsai25_transform(
+     }
+ }
+ 
++/* kernel_bonsai25_transform for 1024-wide blocks with 256 threads holding
++ * four values each. Butterflies below 32 use simdgroup shuffles, 32..128 go
++ * through threadgroup memory, 256 and 512 stay in registers. Every stage computes the
++ * same a + b / a - b pairs in the same stage order as kernel_bonsai25_transform,
++ * and sign and norm are applied at the same points, so the output is identical. */
++kernel void kernel_bonsai25_transform_1024(
++        constant bonsai25_transform_args & args [[buffer(0)]],
++        device float * out [[buffer(1)]],
++        device const float * x [[buffer(2)]],
++        device const float * signs [[buffer(3)]],
++        uint group [[threadgroup_position_in_grid]],
++        uint tid [[thread_index_in_threadgroup]],
++        threadgroup float * shared [[threadgroup(0)]]) {
++    constexpr uint N = 1024u, NT = 256u, NE = N / NT;
++    const uint blocks_per_row = args.width / N;
++    const uint row = group / blocks_per_row;
++    const uint base = (group % blocks_per_row) * N;
++    const ulong row_base = (ulong)row * args.width;
++    float reg[NE];
++    for (uint j = 0; j < NE; j++) {
++        const uint o = base + j * NT + tid;
++        uint src = o;
++        if (args.hd) {
++            const uint d = o % args.hd, q = o / args.hd;
++            src = d + args.hd * ((q % args.rep) * args.nk + q / args.rep);
++        }
++        float v = x[row_base + src];
++        if (!args.inverse) v *= signs[o];
++        reg[j] = v;
++    }
++    if (!args.inverse) {
++        for (uint len = 1u; len < 32u; len <<= 1) {
++            for (uint j = 0; j < NE; j++) {
++                const float v = reg[j], w = simd_shuffle_xor(v, (ushort)len);
++                reg[j] = (tid & len) == 0u ? w + v : w - v;
++            }
++        }
++        for (uint len = 32u; len < NT; len <<= 1) {
++            for (uint j = 0; j < NE; j++) shared[j * NT + tid] = reg[j];
++            threadgroup_barrier(mem_flags::mem_threadgroup);
++            for (uint j = 0; j < NE; j++) {
++                const float v = reg[j], w = shared[j * NT + (tid ^ len)];
++                reg[j] = (tid & len) == 0u ? w + v : w - v;
++            }
++            threadgroup_barrier(mem_flags::mem_threadgroup);
++        }
++        for (uint step = 1u; step < NE; step <<= 1) {
++            for (uint j = 0; j < NE; j += 2u * step) {
++                for (uint k = 0; k < step; k++) {
++                    const float a = reg[j + k], b = reg[j + k + step];
++                    reg[j + k] = a + b;
++                    reg[j + k + step] = a - b;
++                }
++            }
++        }
++    } else {
++        for (uint step = NE >> 1; step != 0u; step >>= 1) {
++            for (uint j = 0; j < NE; j += 2u * step) {
++                for (uint k = 0; k < step; k++) {
++                    const float a = reg[j + k], b = reg[j + k + step];
++                    reg[j + k] = a + b;
++                    reg[j + k + step] = a - b;
++                }
++            }
++        }
++        for (uint len = NT >> 1; len >= 32u; len >>= 1) {
++            for (uint j = 0; j < NE; j++) shared[j * NT + tid] = reg[j];
++            threadgroup_barrier(mem_flags::mem_threadgroup);
++            for (uint j = 0; j < NE; j++) {
++                const float v = reg[j], w = shared[j * NT + (tid ^ len)];
++                reg[j] = (tid & len) == 0u ? w + v : w - v;
++            }
++            threadgroup_barrier(mem_flags::mem_threadgroup);
++        }
++        for (uint len = 16u; len != 0u; len >>= 1) {
++            for (uint j = 0; j < NE; j++) {
++                const float v = reg[j], w = simd_shuffle_xor(v, (ushort)len);
++                reg[j] = (tid & len) == 0u ? w + v : w - v;
++            }
++        }
++    }
++    for (uint j = 0; j < NE; j++) {
++        const uint i = j * NT + tid;
++        float v = reg[j];
++        if (args.inverse) v *= signs[base + i];
++        out[row_base + base + i] = v * args.norm;
++    }
++}
++
+ static inline float bonsai25_q2_scale(device const uchar * block) {
+     const ushort bits = (ushort)block[0] | ((ushort)block[1] << 8);
+     return (float)as_type<half>(bits);
+diff --git a/tests/test_bonsai25_metal.c b/tests/test_bonsai25_metal.c
+index af1de471..88cc4b2d 100644
+--- a/tests/test_bonsai25_metal.c
++++ b/tests/test_bonsai25_metal.c
+@@ -137,6 +137,90 @@ static void check_transforms(void) {
+     check_transform(2, 1024, 1);
+ }
+ 
++/* The fast-transform setting this run expects from the environment. */
++static int transform_env_fast(void) {
++    const char *off = getenv("DS4_BONSAI25_XFORM_FAST_OFF");
++    return !(off && strcmp(off, "1") == 0);
++}
++
++/* One 1024-block transform with the fast kernel forced on or off (mode 1/0)
++ * or left to the environment (-1); exactly one fast launch is expected when
++ * the effective mode is fast. */
++static void run_transform_1024(const float *x, ds4_gpu_tensor *gs, uint32_t rows, uint32_t width,
++                               uint32_t hd, uint32_t nk, uint32_t rep, int inverse, int in_place,
++                               int mode, float *got) {
++    const uint64_t n = (uint64_t)rows * width;
++    const int effective = mode < 0 ? transform_env_fast() : mode;
++    require(ds4_gpu_bonsai25_transform_set_fast(mode) == effective, "transform setter mode");
++    ds4_gpu_tensor *gx = upload(x, n);
++    ds4_gpu_tensor *go = in_place ? gx : ds4_gpu_tensor_alloc(n * sizeof(float));
++    require(go != NULL, "fast transform output allocation");
++    const uint64_t before = ds4_gpu_bonsai25_transform_fast_launches();
++    require(ds4_gpu_bonsai25_transform_rows_tensor(go, gx, gs, 0, rows, width, 1024u, hd, nk, rep, inverse),
++            "fast transform dispatch");
++    require(ds4_gpu_bonsai25_transform_fast_launches() - before == (uint64_t)effective,
++            "fast transform launch count");
++    require(ds4_gpu_tensor_read(go, 0, got, n * sizeof(float)) != 0, "fast transform readback");
++    if (!in_place) ds4_gpu_tensor_free(go);
++    ds4_gpu_tensor_free(gx);
++}
++
++/* The fast 1024-wide kernel must reproduce the generic kernel byte for byte:
++ * forward, grouped permutation, and inverse in place. */
++static void check_transform_fast(uint32_t rows, uint32_t width, uint32_t hd, uint32_t nk, uint32_t rep,
++                                 int inverse, int in_place) {
++    const uint64_t n = (uint64_t)rows * width;
++    float *x = allocate(n * sizeof(float));
++    float *generic = allocate(n * sizeof(float));
++    float *fast = allocate(n * sizeof(float));
++    float *signs = allocate((uint64_t)width * sizeof(float));
++    /* random_float() has 16 significant bits, which keeps every butterfly
++     * exact; scale by an irrational factor so rounding order is visible. */
++    for (uint64_t i = 0; i < n; i++) x[i] = (float)(random_float() * 2.718281828459045);
++    for (uint32_t i = 0; i < width; i++) signs[i] = random_float() < 0.0f ? -1.0f : 1.0f;
++    ds4_gpu_tensor *gs = upload(signs, width);
++    char label[160];
++    snprintf(label, sizeof(label), "fast transform equals the generic kernel bit for bit: rows=%u width=%u "
++             "grouped=%d inverse=%d in_place=%d", rows, width, hd != 0, inverse, in_place);
++    run_transform_1024(x, gs, rows, width, hd, nk, rep, inverse, in_place, 0, generic);
++    run_transform_1024(x, gs, rows, width, hd, nk, rep, inverse, in_place, 1, fast);
++    require(memcmp(generic, fast, n * sizeof(float)) == 0, label);
++    run_transform_1024(x, gs, rows, width, hd, nk, rep, inverse, in_place, -1, fast);
++    require(memcmp(generic, fast, n * sizeof(float)) == 0, "default transform bits");
++    ds4_gpu_tensor_free(gs);
++    free(signs);
++    free(fast);
++    free(generic);
++    free(x);
++}
++
++static void check_transforms_fast(void) {
++    require(ds4_gpu_bonsai25_transform_set_fast(2) == -1, "transform setter refuses 2");
++    require(ds4_gpu_bonsai25_transform_set_fast(-2) == -1, "transform setter refuses -2");
++    require(ds4_gpu_bonsai25_transform_set_fast(-1) == transform_env_fast(), "transform setter default");
++    check_transform_fast(37u, 5120u, 0, 0, 0, 0, 0);
++    check_transform_fast(512u, 17408u, 0, 0, 0, 0, 0);
++    check_transform_fast(33u, 6144u, 128u, 16u, 3u, 0, 0);
++    check_transform_fast(19u, 5120u, 0, 0, 0, 1, 1);
++    check_transform_fast(5u, 1024u, 0, 0, 0, 0, 1);
++    /* Other block sizes keep the generic kernel. */
++    float x[64], signs[64];
++    for (uint32_t i = 0; i < 64; i++) {
++        x[i] = random_float();
++        signs[i] = i & 1u ? 1.0f : -1.0f;
++    }
++    ds4_gpu_tensor *gx = upload(x, 64), *gs = upload(signs, 64), *go = ds4_gpu_tensor_alloc(sizeof(x));
++    require(go != NULL, "small transform output");
++    require(ds4_gpu_bonsai25_transform_set_fast(1) == 1, "transform setter forces fast");
++    const uint64_t before = ds4_gpu_bonsai25_transform_fast_launches();
++    require(ds4_gpu_bonsai25_transform_rows_tensor(go, gx, gs, 0, 1, 64, 16, 0, 0, 0, 0), "16-block transform");
++    require(ds4_gpu_bonsai25_transform_fast_launches() == before, "16-wide blocks keep the generic kernel");
++    require(ds4_gpu_bonsai25_transform_set_fast(-1) == transform_env_fast(), "transform setter restores");
++    ds4_gpu_tensor_free(go);
++    ds4_gpu_tensor_free(gs);
++    ds4_gpu_tensor_free(gx);
++}
++
+ static void check_refusals(void) {
+     const uint32_t rows = 2, width = 64, block = 16;
+     float x[rows * width], signs[width];
+@@ -912,6 +996,7 @@ static void check_mpp_weight_range(void) {
+ 
+ int main(void) {
+     check_transforms();
++    check_transforms_fast();
+     check_refusals();
+     check_q2_products();
+     check_pq2_products();
