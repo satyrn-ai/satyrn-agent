@@ -9,6 +9,11 @@ new `if` instead and left the BF16 block open. CUDA builds then failed at
 the next `template<unsigned TYPE>` in ds4_qwen4_cuda.cuh.
 
 Restore the missing closing brace for the BF16-width block.
+
+Upstream: not offered, fork only
+Native-change: ds4_qwen4_cuda.cuh restores the closing brace of the BF16-width matvec block before the narrow Q4_K/Q6_K dispatch
+Retire-when: upstream's Qwen4 matvec dispatch no longer splits the BF16-width block across the narrow Q4_K/Q6_K insert
+Carried-commits: none (authored here)
 ---
  ds4_qwen4_cuda.cuh | 1 +
  1 file changed, 1 insertion(+)
