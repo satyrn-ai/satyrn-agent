@@ -260,7 +260,8 @@ one native session.
 
 The Pax frontend rejects `--trace`, `--prefix-file`,
 `--trust-project-settings`, and rolling context paging, including
-`--context-strategy rolling` and its token-budget options. It supports one
+`--context-strategy rolling`, `--context-token-budget`, and
+`--context-trim-to`. It supports one
 native session at a time without background execution. Pax remains experimental
 and opt-in; omit `--ui` or use `--ui stock` for the standard interface.
 
