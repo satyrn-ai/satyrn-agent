@@ -1,0 +1,27 @@
+From Mon Sep 17 00:00:00 2001
+From: Runpod Agent <runpod@satyrn.local>
+Date: Sun, 20 Dec 2026 17:41:42 +0000
+Subject: [PATCH 70] fix(ds4): close the CUDA Qwen4 decode dispatch block
+
+The Qwen4 migration rebase inserted the narrow Q4_K/Q6_K matvec dispatch
+before the closing brace of the BF16-width block, so that brace closed the
+new `if` instead and left the BF16 block open. CUDA builds then failed at
+the next `template<unsigned TYPE>` in ds4_qwen4_cuda.cuh.
+
+Restore the missing closing brace for the BF16-width block.
+---
+ ds4_qwen4_cuda.cuh | 1 +
+ 1 file changed, 1 insertion(+)
+
+diff --git a/ds4_qwen4_cuda.cuh b/ds4_qwen4_cuda.cuh
+index 5aaf5d56..4c479479 100644
+--- a/ds4_qwen4_cuda.cuh
++++ b/ds4_qwen4_cuda.cuh
+@@ -1427,6 +1427,7 @@ static int matvec_dispatch(float *out, const char *w, const float *x,
+         QWEN_BF16_WIDTH(8192);
+         }
+ #undef QWEN_BF16_WIDTH
++    }
+ #define QWEN_KQ(TYPE, N) matvec_kquant<TYPE, N><<<(M+3)/4,128,0,cuda_decode_stream()>>>(out,w,x,T,K,M,stride)
+     if (type == 12 && T <= 8 && !(K % 256) && stride % 144 == 0 &&
+         ds4_gpu_qwen4_dense_q4k_matvec(out, w, x, T, K, M, stride)) {
