@@ -224,6 +224,20 @@ on the M5 Max measured median 46.60 tok/s with MTP auto against 42.04 tok/s
 with MTP off and 17.41 tok/s with `VERIFY2_ROWS=0`; tokens matched in every
 arm.
 
+Patch `0133` splits an unaligned TensorOps prefill product above 128 tokens,
+with `DS4_BONSAI25_MPP_TAILS=1`, into an aligned 128-token-tile head and a
+32-token-tile remainder, or on the decode coefficient kernels for remainders
+of eight rows or fewer. `DS4_BONSAI25_MPP_TAIL_SPLIT_OFF=1` keeps the single
+product; the environment is read once. With every TensorOps route and tails
+enabled, the live corpus splits 400 products per run and its output is field
+for field identical to the unsplit run with MTP off and auto, in compensated
+and rounded modes (worst deltas 0.003175/0.003992 and 0.002830/0.003889, zero
+mismatches, 53 of 59 drafts). Paired M5 Max prefill medians: 129 tokens
+526.3 -> 377.5 ms compensated and 320.1 -> 249.0 ms rounded; 257 tokens
+672.3 -> 590.1 ms and 408.8 -> 373.1 ms; 513 tokens 1248.6 -> 1136.8 ms and
+740.4 -> 702.0 ms. The split is not bit-identical for remainders of eight rows
+or fewer; remainders above eight rows were unchanged in the oracle.
+
 ### Bonsai 2.5 CUDA MTP fixture
 
 `test_bonsai25_mtp.py` is the dedicated CUDA live fixture. It requires:

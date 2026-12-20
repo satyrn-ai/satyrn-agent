@@ -4002,6 +4002,22 @@ that output. Paired decode in one process on the M5 Max, 160 generated tokens
 from a 512-token prompt, three interleaved repetitions with identical tokens:
 MTP auto median 46.60 tok/s (43.81-50.52), MTP off 42.04 tok/s
 (41.17-47.40), and MTP auto with `VERIFY2_ROWS=0` 17.41 tok/s (17.13-19.24).
+Patch `0133` splits an unaligned TensorOps prefill product above 128 tokens
+(with `DS4_BONSAI25_MPP_TAILS=1`) into an aligned head on 128-token tiles and a
+remainder on 32-token tiles, or on the decode coefficient kernels for
+remainders of eight rows or fewer; `DS4_BONSAI25_MPP_TAIL_SPLIT_OFF=1` keeps
+the single bounded tile. With every TensorOps route and tails enabled, the
+live corpus splits 400 products per run and its output is field for field
+identical with and without the split, MTP off and auto: worst deltas
+0.003175/0.003992 compensated and 0.002830/0.003889 rounded, zero token
+mismatches, 53 of 59 drafts. Paired prefill on the M5 Max, four interleaved
+repetitions: 129 tokens 526.3 -> 377.5 ms compensated (+28.3%) and
+320.1 -> 249.0 ms rounded (+22.2%); 257 tokens 672.3 -> 590.1 ms (+12.2%) and
+408.8 -> 373.1 ms (+8.7%); 513 tokens 1248.6 -> 1136.8 ms (+9.0%) and
+740.4 -> 702.0 ms (+5.2%) (on/off medians). The Metal oracle passes the
+default, `VERIFY2_ROWS=0` and `=2`; and compensated and rounded TensorOps with
+the split on and off, checking reference values, store guards and launch
+counters for every remainder branch.
 
 ### Measured decode throughput
 

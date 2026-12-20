@@ -254,6 +254,12 @@ selects two rows per SIMD group). It keeps the live tokens and drafts but is
 not bit-identical to the generic kernel. The live tolerance and reference are
 unchanged.
 
+Patch `0133` splits an unaligned TensorOps prefill product above 128 tokens
+into an aligned head and a small-tile remainder
+(`DS4_BONSAI25_MPP_TAIL_SPLIT_OFF=1` restores the single product). It keeps
+the top token and is not bit-identical when the remainder has eight rows or
+fewer. The live tolerance and reference are unchanged.
+
 ## 3. Goals, non-goals, anti-goals
 
 ### Goals

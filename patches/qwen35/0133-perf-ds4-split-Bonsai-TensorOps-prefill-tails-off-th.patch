@@ -1,0 +1,349 @@
+From Mon Sep 17 00:00:00 2001
+From: pauleveritt <pauleveritt@me.com>
+Date: Sun, 20 Dec 2026 16:10:51 -0500
+Subject: [PATCH 133] perf(ds4): split Bonsai TensorOps prefill tails off
+ the 128-token tile
+
+With DS4_BONSAI25_MPP_TAILS=1, a PQ2_0 TensorOps prefill product above
+128 tokens whose count is not a multiple of 128 now runs as an aligned
+head on 128-token tiles plus a remainder on 32-token tiles, or on the
+decode coefficient kernels when the remainder has 8 rows or fewer. Each
+part runs its own pre-pass. DS4_BONSAI25_MPP_TAIL_SPLIT_OFF=1 keeps the
+single bounded tile; the environment is read once and
+ds4_gpu_bonsai25_mpp_tail_split_set / _launches override and count it.
+The live harness prints the split-product counter.
+
+The Metal oracle models the split in its launch accounting and checks
+every remainder branch (1, 2, 8, 9, 32, 44, 72 rows) with the split on
+and off against the unchanged 3e-4 bound, including store guards and
+the expected decode-kernel launches. It passes in compensated and
+rounded modes, including the flag sets and opt-out.
+
+On the M5 Max live corpus the split launches 400 products per run and
+leaves the output field for field unchanged, MTP off and auto, with
+worst deltas 0.003175 / 0.003992 compensated and 0.002830 / 0.003889
+rounded, zero token mismatches, and 53/59 drafts. Paired prefill with
+all TensorOps routes and tails enabled, four interleaved repetitions:
+129 tokens 526.3 -> 377.5 ms compensated (+28.3%) and 320.1 -> 249.0 ms
+rounded (+22.2%); 257 tokens 672.3 -> 590.1 ms (+12.2%) and 408.8 ->
+373.1 ms (+8.7%); 513 tokens 1248.6 -> 1136.8 ms (+9.0%) and 740.4 ->
+702.0 ms (+5.2%).
+
+Upstream: not offered, fork only
+Native-change: ds4_gpu.h, ds4_metal.m, tests/test_bonsai25_metal.c, tests/test_bonsai25_live.c
+Retire-when: upstream sizes TensorOps tiles to the token remainder
+Carried-commits: none (authored here)
+---
+ ds4_gpu.h                   |  10 +++
+ ds4_metal.m                 |  62 ++++++++++++++++++
+ tests/test_bonsai25_live.c  |   2 +
+ tests/test_bonsai25_metal.c | 122 +++++++++++++++++++++++++++++++++---
+ 4 files changed, 189 insertions(+), 7 deletions(-)
+
+diff --git a/ds4_gpu.h b/ds4_gpu.h
+index 149159cb..a97e85e0 100644
+--- a/ds4_gpu.h
++++ b/ds4_gpu.h
+@@ -4021,6 +4021,16 @@ uint64_t ds4_gpu_bonsai25_pq2_single_launches(int rows);
+ int ds4_gpu_bonsai25_verify2_set_rows(int rows);
+ uint64_t ds4_gpu_bonsai25_verify2_launches(int rows);
+ 
++/* PQ2_0 TensorOps tail split. With DS4_BONSAI25_MPP_TAILS=1, a product above
++ * 128 tokens whose count is not a multiple of 128 splits into an aligned
++ * 128-token-tile head and a remainder on 32-token tiles (or the decode
++ * coefficient kernels for 8 or fewer rows). Each part runs its own pre-pass.
++ * DS4_BONSAI25_MPP_TAIL_SPLIT_OFF=1 restores the single product. mode -1
++ * follows the environment (read once), 0 disables and 1 enables the split;
++ * returns the effective mode, or -1 for an unknown mode. */
++int ds4_gpu_bonsai25_mpp_tail_split_set(int mode);
++uint64_t ds4_gpu_bonsai25_mpp_tail_split_launches(void);
++
+ /* Bonsai 2.5 PTQ1_0 projection over the group-128 ternary rows at
+  * weight_offset: out[t][row] = sum_k w[row][k] * x[t][k], where a block
+  * stores an fp16 magnitude, five base-3 trits per byte in 24 bytes and four
+diff --git a/ds4_metal.m b/ds4_metal.m
+index 4c7a476b..d8366b04 100644
+--- a/ds4_metal.m
++++ b/ds4_metal.m
+@@ -51874,6 +51874,34 @@ static int ds4_gpu_bonsai25_mpp_env_rounded(void) {
+     return value && strcmp(value, "1") == 0;
+ }
+ 
++/* TensorOps tail split: -1 follows the environment (read once). */
++static int g_bonsai25_tail_split_env = -1;
++static int g_bonsai25_tail_split_override = -1;
++static uint64_t g_bonsai25_tail_split_launches;
++
++static int ds4_gpu_bonsai25_tail_split(void) {
++    if (g_bonsai25_tail_split_override >= 0) return g_bonsai25_tail_split_override;
++    if (g_bonsai25_tail_split_env < 0) {
++        const char *off = getenv("DS4_BONSAI25_MPP_TAIL_SPLIT_OFF");
++        g_bonsai25_tail_split_env = !(off && strcmp(off, "1") == 0);
++    }
++    return g_bonsai25_tail_split_env;
++}
++
++int ds4_gpu_bonsai25_mpp_tail_split_set(int mode) {
++    if (mode < -1 || mode > 1) return -1;
++    g_bonsai25_tail_split_override = mode;
++    return ds4_gpu_bonsai25_tail_split();
++}
++
++uint64_t ds4_gpu_bonsai25_mpp_tail_split_launches(void) {
++    return g_bonsai25_tail_split_launches;
++}
++
++static int ds4_gpu_bonsai25_pq2_0_mpp_tiles(ds4_gpu_tensor *out, const ds4_gpu_tensor *x,
++        const void *map, uint64_t size, uint64_t off, uint32_t T, uint32_t K, uint32_t M,
++        bool reuse_residual, uint32_t tile_tokens);
++
+ static int ds4_gpu_bonsai25_pq2_0_mpp_product(ds4_gpu_tensor *out, const ds4_gpu_tensor *x,
+         const void *map, uint64_t size, uint64_t off, uint32_t T, uint32_t K, uint32_t M,
+         bool half_weights_fit, bool reuse_residual) {
+@@ -51883,7 +51911,41 @@ static int ds4_gpu_bonsai25_pq2_0_mpp_product(ds4_gpu_tensor *out, const ds4_gpu
+     if (T % 32u && !allow_tails) return 0;
+     if ((!g_initialized && !ds4_gpu_init()) || !ds4_gpu_mpp_available() ||
+         !g_metal4_m5_neural_accelerators_hint) return 0;
++    if (allow_tails && T > 128u && T % 128u != 0u && ds4_gpu_bonsai25_tail_split()) {
++        // A bounded 128-token tile runs its full width, so one token past a
++        // multiple of 128 pays for a whole tile. Run the aligned head on full
++        // tiles and the remainder on 32-token tiles, or on the decode
++        // coefficient kernels when it has 8 rows or fewer. Each part needs its
++        // own residual pre-pass; the prior product's residual covered other rows.
++        const uint32_t head = T - T % 128u;
++        const uint32_t rest = T % 128u;
++        ds4_gpu_tensor *xh = ds4_gpu_tensor_view(x, 0, (uint64_t)head * K * sizeof(float));
++        ds4_gpu_tensor *oh = ds4_gpu_tensor_view(out, 0, (uint64_t)head * M * sizeof(float));
++        ds4_gpu_tensor *xt = ds4_gpu_tensor_view(x, (uint64_t)head * K * sizeof(float),
++                                                 (uint64_t)rest * K * sizeof(float));
++        ds4_gpu_tensor *ot = ds4_gpu_tensor_view(out, (uint64_t)head * M * sizeof(float),
++                                                 (uint64_t)rest * M * sizeof(float));
++        int ok = xh && oh && xt && ot;
++        if (ok) {
++            ok = ds4_gpu_bonsai25_pq2_0_mpp_tiles(oh, xh, map, size, off, head, K, M, false, 128u) &&
++                 (rest > 8u
++                     ? ds4_gpu_bonsai25_pq2_0_mpp_tiles(ot, xt, map, size, off, rest, K, M, false, 32u)
++                     : ds4_gpu_bonsai25_q2x_0_mm_tensor(ot, xt, map, size, off, rest, K, M, 128u, 34u));
++            if (ok) g_bonsai25_tail_split_launches++;
++        }
++        if (ot) ds4_gpu_tensor_free(ot);
++        if (xt) ds4_gpu_tensor_free(xt);
++        if (oh) ds4_gpu_tensor_free(oh);
++        if (xh) ds4_gpu_tensor_free(xh);
++        return ok;
++    }
+     const uint32_t tile_tokens = T % 128u == 0u || (allow_tails && T >= 128u) ? 128u : 32u;
++    return ds4_gpu_bonsai25_pq2_0_mpp_tiles(out, x, map, size, off, T, K, M, reuse_residual, tile_tokens);
++}
++
++static int ds4_gpu_bonsai25_pq2_0_mpp_tiles(ds4_gpu_tensor *out, const ds4_gpu_tensor *x,
++        const void *map, uint64_t size, uint64_t off, uint32_t T, uint32_t K, uint32_t M,
++        bool reuse_residual, uint32_t tile_tokens) {
+     const bool bounded = T % tile_tokens != 0u;
+     const bool rounded = g_bonsai25_mpp_rounded_override >= 0 ? g_bonsai25_mpp_rounded_override != 0
+                                                               : ds4_gpu_bonsai25_mpp_env_rounded();
+diff --git a/tests/test_bonsai25_live.c b/tests/test_bonsai25_live.c
+index 7a182304..0e0f73b0 100644
+--- a/tests/test_bonsai25_live.c
++++ b/tests/test_bonsai25_live.c
+@@ -1387,6 +1387,8 @@ int main(int argc, char **argv) {
+                 (unsigned long long)mpp.products[r][1][0], (unsigned long long)mpp.products[r][1][1],
+                 r ? "rounding" : "residual", (unsigned long long)mpp.prepasses[r]);
+     }
++    fprintf(stderr, "bonsai25 mpp tail split products %llu\n",
++            (unsigned long long)ds4_gpu_bonsai25_mpp_tail_split_launches());
+ #endif
+     printf("{\"harness\":\"bonsai25-live\",\"backend\":\"%s\",\"device\":\"%s\",\"packing\":\"%s\","
+            "\"mtp_mode\":\"%s\",\"resolved_draft_tokens\":%d,\"resolved_p_min\":%.6f,"
+diff --git a/tests/test_bonsai25_metal.c b/tests/test_bonsai25_metal.c
+index c3719ee1..a6e72e60 100644
+--- a/tests/test_bonsai25_metal.c
++++ b/tests/test_bonsai25_metal.c
+@@ -834,22 +834,51 @@ static void check_tiled_products(void) {
+ }
+ 
+ static int mpp_expect_rounded;
++static int mpp_expect_split = -1;
+ 
+ static int mpp_env_rounded(void) {
+     const char *value = getenv("DS4_BONSAI25_MPP_ROUNDED");
+     return value && strcmp(value, "1") == 0;
+ }
+ 
++static int mpp_env_split(void) {
++    const char *value = getenv("DS4_BONSAI25_MPP_TAIL_SPLIT_OFF");
++    return !(value && strcmp(value, "1") == 0);
++}
++
+ static void require_mpp_launches(const ds4_bonsai25_mpp_stats *before, const ds4_bonsai25_mpp_stats *after,
+-                                 uint32_t T, uint64_t products, uint64_t prepasses, const char *what) {
++                                 uint32_t T, uint64_t products, uint64_t prepasses,
++                                 uint64_t splits_before, const char *what) {
+     const char *tails = getenv("DS4_BONSAI25_MPP_TAILS");
+     const int allow_tails = tails && strcmp(tails, "1") == 0;
+-    const int wide = T % 128u == 0u || (allow_tails && T >= 128u);
+-    const int bounded = T % (wide ? 128u : 32u) != 0u;
++    const int split = mpp_expect_split && allow_tails && T > 128u && T % 128u != 0u;
++    uint64_t want_products[2][2][2] = {{{0}}};
++    uint64_t want_prepasses[2] = {0};
++    if (split) {
++        const uint32_t rest = T % 128u;
++        want_products[mpp_expect_rounded][1][0] = products;
++        if (rest > 8u) {
++            want_products[mpp_expect_rounded][0][rest % 32u != 0u] = products;
++            want_prepasses[mpp_expect_rounded] = products * 2u;
++        } else {
++            want_prepasses[mpp_expect_rounded] = products;
++        }
++    } else {
++        const int wide = T % 128u == 0u || (allow_tails && T >= 128u);
++        const int bounded = T % (wide ? 128u : 32u) != 0u;
++        want_products[mpp_expect_rounded][wide][bounded] = products;
++        want_prepasses[mpp_expect_rounded] = prepasses;
++    }
++    const uint64_t splits = ds4_gpu_bonsai25_mpp_tail_split_launches() - splits_before;
++    if (splits != (split ? products : 0u)) {
++        fprintf(stderr, "bonsai metal: %s split %llu products, expected %llu\n", what,
++                (unsigned long long)splits, (unsigned long long)(split ? products : 0u));
++        exit(1);
++    }
+     for (int r = 0; r < 2; r++) {
+         for (int w = 0; w < 2; w++) {
+             for (int b = 0; b < 2; b++) {
+-                const uint64_t want = r == mpp_expect_rounded && w == wide && b == bounded ? products : 0u;
++                const uint64_t want = want_products[r][w][b];
+                 if (after->products[r][w][b] - before->products[r][w][b] != want) {
+                     fprintf(stderr, "bonsai metal: %s launched %llu %s %s%s products, expected %llu\n", what,
+                             (unsigned long long)(after->products[r][w][b] - before->products[r][w][b]),
+@@ -859,7 +888,7 @@ static void require_mpp_launches(const ds4_bonsai25_mpp_stats *before, const ds4
+                 }
+             }
+         }
+-        const uint64_t want = r == mpp_expect_rounded ? prepasses : 0u;
++        const uint64_t want = want_prepasses[r];
+         if (after->prepasses[r] - before->prepasses[r] != want) {
+             fprintf(stderr, "bonsai metal: %s launched %llu %s pre-passes, expected %llu\n", what,
+                     (unsigned long long)(after->prepasses[r] - before->prepasses[r]),
+@@ -876,9 +905,11 @@ static int check_mpp_entry(ds4_gpu_tensor *out, const ds4_gpu_tensor *x,
+     const bool fits = ds4_bonsai25_pq2_0_half_weights_fit((const uint8_t *)map + off, bytes);
+     ds4_bonsai25_mpp_stats before, after;
+     ds4_gpu_bonsai25_mpp_stats(&before);
++    const uint64_t splits = ds4_gpu_bonsai25_mpp_tail_split_launches();
+     const int ok = ds4_gpu_bonsai25_pq2_0_mpp_tensor(out, x, map, size, off, T, K, M, fits);
+     ds4_gpu_bonsai25_mpp_stats(&after);
+-    require_mpp_launches(&before, &after, T, ok ? 1u : 0u, ok ? 1u : 0u, "PQ2_0 TensorOps product");
++    require_mpp_launches(&before, &after, T, ok ? 1u : 0u, ok ? 1u : 0u, splits,
++                         "PQ2_0 TensorOps product");
+     return ok;
+ }
+ 
+@@ -912,10 +943,11 @@ static void check_mpp_pair(uint32_t tokens) {
+     require(gate && up, "gate/up pair outputs");
+     ds4_bonsai25_mpp_stats before, after;
+     ds4_gpu_bonsai25_mpp_stats(&before);
++    const uint64_t splits = ds4_gpu_bonsai25_mpp_tail_split_launches();
+     require(ds4_gpu_bonsai25_pq2_0_mpp_pair(gate, up, gx, q2_weight_map, q2_weight_map_bytes,
+                                             0, M * row_bytes, tokens, K, M), "gate/up pair dispatch");
+     ds4_gpu_bonsai25_mpp_stats(&after);
+-    require_mpp_launches(&before, &after, tokens, 2u, 1u, "PQ2_0 TensorOps gate/up pair");
++    require_mpp_launches(&before, &after, tokens, 2u, 1u, splits, "PQ2_0 TensorOps gate/up pair");
+     require(ds4_gpu_tensor_read(gate, 0, got, ny * sizeof(float)) &&
+             ds4_gpu_tensor_read(up, 0, got + ny, ny * sizeof(float)), "gate/up pair readback");
+     check_close(got, want, ny, 3e-4, "PQ2_0 TensorOps gate/up pair gate");
+@@ -1047,6 +1079,80 @@ static void check_mpp_weight_range(void) {
+     ds4_gpu_tensor_free(gx);
+ }
+ 
++/* Splitting unaligned TensorOps prefill above 128 tokens: every remainder
++ * branch meets the unchanged reference, stays inside its output, and reports
++ * the expected launch counters; the forced single-product mode keeps its old
++ * counters. */
++static void check_mpp_tail_split(void) {
++    const uint32_t counts[] = {129u, 130u, 136u, 137u, 160u, 200u, 256u, 300u};
++    const uint32_t cols = 5120u, rows = 64u, guard = 128u * 64u;
++    const float sentinel = 12345.0f;
++    const uint32_t saved_rng = rng_state;
++    rng_state = 0x7a11u;
++    require(mpp_expect_split == mpp_env_split(), "tail split starts at the environment default");
++    require(ds4_gpu_bonsai25_mpp_tail_split_set(2) == -1, "tail split setter refuses an unknown mode");
++    require(ds4_gpu_bonsai25_mpp_tail_split_set(-2) == -1, "tail split setter refuses -2");
++    require(ds4_gpu_bonsai25_mpp_tail_split_set(-1) == mpp_env_split(),
++            "tail split invalid modes change nothing");
++    pack_pq2(q2_weight_map, rows, cols, 0);
++    for (size_t c = 0; c < sizeof(counts) / sizeof(counts[0]); c++) {
++        const uint32_t tokens = counts[c];
++        const uint64_t nx = (uint64_t)tokens * cols, n = (uint64_t)tokens * rows;
++        double *x = allocate(nx * sizeof(double));
++        double *want = allocate(n * sizeof(double));
++        float *xf = allocate(nx * sizeof(float));
++        float *got = allocate((n + guard) * sizeof(float));
++        for (uint64_t i = 0; i < nx; i++) {
++            x[i] = random_float();
++            xf[i] = (float)x[i];
++        }
++        for (uint32_t t = 0; t < tokens; t++) {
++            require(bonsai25_pq2_0_product_ref(q2_weight_map, x + (uint64_t)t * cols,
++                                               want + (uint64_t)t * rows, rows, cols),
++                    "independent PQ2_0 tail split reference");
++        }
++        ds4_gpu_tensor *gx = upload(xf, nx);
++        for (int mode = 1; mode >= 0; mode--) {
++            require(ds4_gpu_bonsai25_mpp_tail_split_set(mode) == mode,
++                    "tail split setter selects a mode");
++            mpp_expect_split = mode;
++            for (uint64_t i = 0; i < n + guard; i++) got[i] = sentinel;
++            ds4_gpu_tensor *go = upload(got, n + guard);
++            const uint64_t single_before = ds4_gpu_bonsai25_pq2_single_launches(4);
++            const uint64_t verify_before = ds4_gpu_bonsai25_verify2_launches(4);
++            require(check_mpp_entry(go, gx, q2_weight_map, q2_weight_map_bytes,
++                                    0, tokens, cols, rows),
++                    "PQ2_0 TensorOps tail split dispatch");
++            const uint32_t rest = tokens % 128u;
++            const int split = mode && rest != 0u;
++            const int single_default = ds4_gpu_bonsai25_pq2_single_set_rows(-1) == 4;
++            const int verify_default = ds4_gpu_bonsai25_verify2_set_rows(-1) == 4;
++            require(ds4_gpu_bonsai25_pq2_single_launches(4) - single_before ==
++                        (uint64_t)(split && rest == 1u && single_default),
++                    "tail split routes a one-row remainder to the single-token kernel");
++            require(ds4_gpu_bonsai25_verify2_launches(4) - verify_before ==
++                        (uint64_t)(split && rest == 2u && verify_default),
++                    "tail split routes a two-row remainder to the verify kernel");
++            require(ds4_gpu_tensor_read(go, 0, got, (n + guard) * sizeof(float)) != 0,
++                    "tail split readback");
++            check_close(got, want, n, 3e-4, mode ? "PQ2_0 TensorOps tail split"
++                                                  : "PQ2_0 TensorOps tail unsplit");
++            for (uint64_t i = n; i < n + guard; i++) {
++                require(got[i] == sentinel, "PQ2_0 tail split store stays within the tokens");
++            }
++            ds4_gpu_tensor_free(go);
++        }
++        ds4_gpu_tensor_free(gx);
++        free(got);
++        free(xf);
++        free(want);
++        free(x);
++    }
++    mpp_expect_split = ds4_gpu_bonsai25_mpp_tail_split_set(-1);
++    require(mpp_expect_split == mpp_env_split(), "tail split setter restores the environment");
++    rng_state = saved_rng;
++}
++
+ int main(void) {
+     check_transforms();
+     check_transforms_fast();
+@@ -1057,6 +1163,7 @@ int main(void) {
+     check_tiled_products();
+     if (getenv("DS4_TEST_BONSAI25_MPP")) {
+         mpp_expect_rounded = mpp_env_rounded();
++        mpp_expect_split = mpp_env_split();
+         fprintf(stderr, "oracle TensorOps numerics: %s\n",
+                 mpp_expect_rounded ? "rounded single product" : "compensated two products");
+         check_pq2_product_with_entry(32u, 5120u, 0, 64u,
+@@ -1073,6 +1180,7 @@ int main(void) {
+             check_mpp_pair(200u);
+             check_mpp_tail_guard(40u);
+             check_mpp_tail_guard(150u);
++            check_mpp_tail_split();
+         }
+         check_mpp_split_cancellation(32u, 31u);
+         check_mpp_split_cancellation(128u, 127u);
