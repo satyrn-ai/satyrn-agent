@@ -118,13 +118,18 @@ two-row verification, and rejects the PTQ1_0 CUDA artifact on Metal.
 
 Build the native tools and shared library with Xcode and a macOS SDK that
 provides Metal 4. The runtime log must report `tensor_matmul=on`. Set
-`DS4_BONSAI25_FFN_MPP=1` to enable the compensated TensorOps kernel for aligned
-PQ2_0 feed-forward projections. The dispatch requires at least 32 tokens, a
-token count divisible by 32, and output rows divisible by 64.
+`DS4_BONSAI25_FFN_MPP=1` before loading the model to enable compensated
+TensorOps for aligned PQ2_0 feed-forward projections. The dispatch requires
+at least 32 tokens, a token count divisible by 32, and output rows divisible
+by 64. At load time, the engine checks that each eligible weight tensor fits
+binary16 after dequantization. Wider weights use the FP32 path.
 
 Set `DS4_TEST_BONSAI25_MPP=1` when running `test-bonsai25-metal` to check both
-tensor tile sizes against the same double-precision oracle. For the pinned
-live corpus, set `DS4_QWEN4_PREFILL_CHUNK=32` so each prompt includes an aligned
+tensor tile sizes against the same double-precision oracle. With
+`BONSAI25_MODEL` set to the pinned Metal fixture, run
+`make test-bonsai25-ffn-mpp-metal` from the native tree to check the graph
+dispatch at both tile widths and the disabled and unaligned cases. For the
+pinned live corpus, set `DS4_QWEN4_PREFILL_CHUNK=32` so each prompt includes an aligned
 batch. Run `test_bonsai25_live` with `BONSAI25_MTP_MODE=off` and again with
 `BONSAI25_MTP_MODE=auto`.
 

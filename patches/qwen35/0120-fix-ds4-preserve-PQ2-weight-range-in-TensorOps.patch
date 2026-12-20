@@ -1,0 +1,189 @@
+From Mon Sep 17 00:00:00 2001
+From: pauleveritt <pauleveritt@me.com>
+Date: Sun, 20 Dec 2026 08:04:04 -0500
+Subject: [PATCH 120] fix(ds4): preserve PQ2 weight range in TensorOps
+
+Stage dequantized weights in FP32 and assert FFN TensorOps launches through the native graph. Cover disabled and unaligned routing.
+
+Upstream: not offered, fork only
+Native-change: Makefile, ds4_metal.m, metal/bonsai25.metal, tests/test_bonsai25_metal.c, tests/test_bonsai25_ffn_mpp_route.sh
+Retire-when: upstream supports compensated PQ2_0 TensorOps prefill
+Carried-commits: none (authored here)
+---
+ Makefile                             |  4 ++++
+ ds4_metal.m                          |  4 ++--
+ metal/bonsai25.metal                 | 17 +++++---------
+ tests/test_bonsai25_ffn_mpp_route.sh | 33 ++++++++++++++++++++++++++++
+ tests/test_bonsai25_metal.c          | 30 +++++++++++++++++++++++++
+ 5 files changed, 74 insertions(+), 14 deletions(-)
+ create mode 100644 tests/test_bonsai25_ffn_mpp_route.sh
+
+diff --git a/Makefile b/Makefile
+index e7daeda4..cc005756 100644
+--- a/Makefile
++++ b/Makefile
+@@ -821,6 +821,10 @@ tests/test_bonsai25_metal: tests/test_bonsai25_metal.o tests/bonsai25_test.o $(C
+ test-bonsai25-metal: tests/test_bonsai25_metal
+ 	./tests/test_bonsai25_metal
+ 
++.PHONY: test-bonsai25-ffn-mpp-metal
++test-bonsai25-ffn-mpp-metal: ds4-bench
++	BONSAI25_MODEL="$(BONSAI25_MODEL)" sh tests/test_bonsai25_ffn_mpp_route.sh
++
+ tests/test_bonsai25_mtp_metal.o: tests/test_bonsai25_mtp_metal.c tests/test_bonsai25_mtp.c ds4.h ds4_gpu.h
+ 	$(CC) $(QUALITY_CFLAGS) -D_GNU_SOURCE -I. -c -o $@ $<
+ 
+diff --git a/ds4_metal.m b/ds4_metal.m
+index b2c48a23..1ce812c3 100644
+--- a/ds4_metal.m
++++ b/ds4_metal.m
+@@ -51701,14 +51701,14 @@ int ds4_gpu_bonsai25_pq2_0_tiled_tensor(ds4_gpu_tensor *out, const ds4_gpu_tenso
+ 
+ int ds4_gpu_bonsai25_pq2_0_mpp_tensor(ds4_gpu_tensor *out, const ds4_gpu_tensor *x,
+         const void *map, uint64_t size, uint64_t off, uint32_t T, uint32_t K, uint32_t M) {
+-    if (T < 32u || T % 32u || M % 64u) return 0;
++    if (T < 32u || T % 32u || M % 64u || T > INT32_MAX || K > INT32_MAX || M > INT32_MAX) return 0;
+     if ((!g_initialized && !ds4_gpu_init()) || !ds4_gpu_mpp_available() ||
+         !g_metal4_m5_neural_accelerators_hint) return 0;
+     const uint32_t tile_tokens = T % 128u == 0u ? 128u : 32u;
+     const char *name = tile_tokens == 128u ? "kernel_bonsai25_pq2_0_mpp_split_n128"
+                                           : "kernel_bonsai25_pq2_0_mpp_split_n32";
+     return ds4_gpu_bonsai25_q2x_0_tiled_tensor(out, x, map, size, off, T, K, M, 128u, 34u,
+-                                              name, tile_tokens, 2u * 64u * 32u * sizeof(uint16_t), true);
++                                              name, tile_tokens, 2u * 64u * 32u * sizeof(float), true);
+ }
+ 
+ int ds4_gpu_bonsai25_mtp_stage_tensor(
+diff --git a/metal/bonsai25.metal b/metal/bonsai25.metal
+index 684fca5e..1d1d4ff1 100644
+--- a/metal/bonsai25.metal
++++ b/metal/bonsai25.metal
+@@ -139,13 +139,6 @@ kernel mul_mm_t kernel_mul_mm<
+         float, float4x4, float, float2x4>;
+ 
+ #ifdef DS4_METAL_HAS_TENSOR
+-void bonsai25_dequantize_pq2_0_half(device const bonsai25_pq2_0_block128 *block,
+-                                                  short il, thread half4x4 &reg) {
+-    float4x4 values;
+-    bonsai25_dequantize_pq2_0(block, il, values);
+-    for (short i = 0; i < 4; i++) reg[i] = half4(values[i]);
+-}
+-
+ // The direct FP32 RHS is consumed with TF32-style truncation on M5 Max.
+ // Recover the discarded part as another FP32 RHS, then sum both products.
+ kernel void kernel_bonsai25_tf32_residual(
+@@ -166,7 +159,7 @@ kernel void kernel_bonsai25_pq2_0_mpp_split(
+         device float *x,
+         device float *out,
+         device float *residual [[buffer(4)]],
+-        threadgroup half *stage [[threadgroup(0)]],
++        threadgroup float *stage [[threadgroup(0)]],
+         uint3 group [[threadgroup_position_in_grid]],
+         ushort tid [[thread_index_in_threadgroup]]) {
+     constexpr int NR0 = 64;
+@@ -191,14 +184,14 @@ kernel void kernel_bonsai25_pq2_0_mpp_split(
+ 
+     // The host requires full tiles. Each thread dequantizes one 16-weight
+     // section. Both products reuse that tile and accumulate into the same sum.
+-    auto stage_weights = [&](const int k, threadgroup half *tile) {
++    auto stage_weights = [&](const int k, threadgroup float *tile) {
+         const int k0 = k + (tid % 2) * 16;
+         device const uchar *packed = weights + (ulong)(row + tid / 2) * args.nb01;
+         device const bonsai25_pq2_0_block128 *block =
+             (device const bonsai25_pq2_0_block128 *)packed + k0 / 128;
+-        half4x4 values;
+-        bonsai25_dequantize_pq2_0_half(block, (k0 % 128) / 16, values);
+-        threadgroup half4 *dst = (threadgroup half4 *)(tile + tid * 16);
++        float4x4 values;
++        bonsai25_dequantize_pq2_0(block, (k0 % 128) / 16, values);
++        threadgroup float4 *dst = (threadgroup float4 *)(tile + tid * 16);
+         FOR_UNROLL (int i = 0; i < 4; i++) dst[i] = values[i];
+     };
+ 
+diff --git a/tests/test_bonsai25_ffn_mpp_route.sh b/tests/test_bonsai25_ffn_mpp_route.sh
+new file mode 100644
+index 00000000..3be19e7a
+--- /dev/null
++++ b/tests/test_bonsai25_ffn_mpp_route.sh
+@@ -0,0 +1,33 @@
++#!/bin/sh
++# Trace the graph, so a silent fall back to FP32 cannot pass this check.
++set -eu
++
++: "${BONSAI25_MODEL:?set BONSAI25_MODEL to the pinned Metal PQ2_0 fixture}"
++scratch=$(mktemp -d)
++trap 'rm -rf "$scratch"' EXIT
++awk 'BEGIN { for (i = 0; i < 160; ++i) printf " apple" }' > "$scratch/prompt.txt"
++
++check_route() {
++    flag=$1
++    tokens=$2
++    expected=$3
++    trace="$scratch/route-$flag-$tokens.trace"
++    DS4_BONSAI25_FFN_MPP="$flag" DS4_METAL_ENCODER_TIMELINE="$trace" \
++        ./ds4-bench --metal -m "$BONSAI25_MODEL" --prompt-file "$scratch/prompt.txt" \
++        --ctx-start "$tokens" --ctx-max "$tokens" --ctx-alloc 512 \
++        --prefill-chunk "$tokens" --gen-tokens 0
++    awk -v expected="$expected" '
++        $1 == "E" { encoders++ }
++        $1 == "E" && $NF ~ /(^|[+])kernel_bonsai25_pq2_0_mpp_split_n(32|128)($|[+])/ { launches++ }
++        END {
++            printf "PQ2_0 FFN TensorOps launches: %d (expected %d)\n", launches, expected
++            exit (encoders == 0 || launches != expected)
++        }
++    ' "$trace"
++}
++
++# The pinned 27B model has 64 trunk layers and three FFN products per layer.
++check_route 1 32 192
++check_route 1 128 192
++check_route 0 32 0
++check_route 1 31 0
+diff --git a/tests/test_bonsai25_metal.c b/tests/test_bonsai25_metal.c
+index 1f2b5141..bc72ef10 100644
+--- a/tests/test_bonsai25_metal.c
++++ b/tests/test_bonsai25_metal.c
+@@ -607,6 +607,35 @@ static void check_split_cancellation(uint32_t tokens, uint32_t k) {
+     free(x);
+ }
+ 
++static void check_mpp_weight_range(void) {
++    enum { T = 32, K = 128, M = 64, ROW_BYTES = 34 };
++    float x[T * K] = {0};
++    float got[T * M];
++    double want[T * M];
++
++    // Code 3 doubles the scale. 32768 is representable in binary16, but
++    // the decoded value 65536 requires a wider exponent range.
++    for (uint32_t row = 0; row < M; row++) {
++        uint8_t *block = q2_weight_map + row * ROW_BYTES;
++        block[0] = 0;
++        block[1] = 0x78;
++        memset(block + 2, 0x55, K / 4);
++        block[2] |= 2u;
++    }
++    for (uint32_t t = 0; t < T; t++) x[t * K] = 1.0f;
++    for (uint32_t i = 0; i < T * M; i++) want[i] = 65536.0;
++
++    ds4_gpu_tensor *gx = upload(x, T * K);
++    ds4_gpu_tensor *gy = ds4_gpu_tensor_alloc(sizeof(got));
++    require(gy != NULL, "PQ2_0 TensorOps weight range output");
++    require(ds4_gpu_bonsai25_pq2_0_mpp_tensor(gy, gx, q2_weight_map, q2_weight_map_bytes,
++                                           0, T, K, M), "PQ2_0 TensorOps weight range dispatch");
++    require(ds4_gpu_tensor_read(gy, 0, got, sizeof(got)), "PQ2_0 TensorOps weight range readback");
++    check_close(got, want, T * M, 3e-4, "PQ2_0 TensorOps weight range");
++    ds4_gpu_tensor_free(gy);
++    ds4_gpu_tensor_free(gx);
++}
++
+ int main(void) {
+     check_transforms();
+     check_refusals();
+@@ -618,6 +647,7 @@ int main(void) {
+             ds4_gpu_bonsai25_pq2_0_mpp_tensor, "PQ2_0 TensorOps at FFN input width");
+         check_pq2_product_with_entry(128u, 17408u, 0, 64u,
+             ds4_gpu_bonsai25_pq2_0_mpp_tensor, "PQ2_0 TensorOps at FFN down width");
++        check_mpp_weight_range();
+         check_split_cancellation(32u, 31u);
+         check_split_cancellation(128u, 127u);
+         for (uint32_t seed = 1; seed <= 4; seed++) {
