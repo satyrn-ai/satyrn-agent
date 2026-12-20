@@ -244,6 +244,10 @@ one-row variant bit for bit. Against the coefficient kernel it keeps the live
 tokens and drafts, with log-probs about 1e-6 to 1e-5 apart. The live tolerance
 and reference are unchanged.
 
+Patch `0131` makes a register kernel the default for 1024-wide Bonsai
+transforms (`DS4_BONSAI25_XFORM_FAST_OFF=1` restores the generic kernel). The
+oracle pins it to the generic kernel byte for byte.
+
 ## 3. Goals, non-goals, anti-goals
 
 ### Goals
