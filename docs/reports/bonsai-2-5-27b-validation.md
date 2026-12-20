@@ -3633,7 +3633,7 @@ passed all 56 tests.
 ## 20. Task 3 Q2_0 graph on Metal
 
 *Sections 20–24 preserve the original validation tree's patch numbers and
-30-patch series size. The current 136-patch series exports this Metal work as
+30-patch series size. The current 137-patch series exports this Metal work as
 `0103`-`0106`, with follow-ups in `0107`-`0117`. Packing diagnostic strings
 quoted in earlier sections predate `0111`'s rewording.*
 
@@ -3899,7 +3899,7 @@ above.
 ## 26. Bonsai Metal prefill tiling
 
 *Sections 26–27 preserve the original PR52 patch numbers and export counts.
-The current 136-patch series maps `0031`-`0033` to `0114`-`0116`, with shared
+The current 137-patch series maps `0031`-`0033` to `0114`-`0116`, with shared
 validation in `0117`; the original `0034` fp16 experiment was removed during
 review rather than relaxing the recorded tolerance. The older 31 and 33 patch
 counts below refer to the pre-merge tree. The shipped Q2_0 and PQ2_0 paths keep
