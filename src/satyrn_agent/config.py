@@ -37,16 +37,15 @@ class ModelFamily(StrEnum):
 
     @classmethod
     def from_variant(cls, variant: int) -> ModelFamily:
-        """Map ``DS4_VARIANT_QWEN35`` (7) and ``DS4_VARIANT_BONSAI25`` (8).
+        """Choose host policy for a known native model variant.
 
-        The native header deliberately retains its family-plus-variant
-        dispatch. Satyrn only needs to know which public controls apply, so any
-        other variant is an explicit configuration error rather than a guess.
+        Dense Qwen (7) and stock Qwen4 35B (8) use Qwen controls. Bonsai
+        2.5 (9) uses its own controls. Other values are explicit errors.
         """
         match variant:
-            case 7:
+            case 7 | 8:
                 return cls.QWEN35
-            case 8:
+            case 9:
                 return cls.BONSAI25
             case _:
                 raise ConfigurationError(f"unknown native model variant {variant}")

@@ -37,7 +37,7 @@ _OPERATIONS = (
     "mtp_commit",
     "mtp_metrics",
 )
-_MODEL_VARIANTS = {"qwen35": 7, "bonsai25": 8}
+_MODEL_VARIANTS = {"qwen35": 7, "bonsai25": 9}
 
 
 class ScenarioFakeNative(FakeNative):

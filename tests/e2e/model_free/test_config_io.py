@@ -230,7 +230,8 @@ def test_domain_config_rejects_raw_reasoning_effort(value: object) -> None:
 
 def test_model_family_maps_known_native_variants_only() -> None:
     assert ModelFamily.from_variant(7) is ModelFamily.QWEN35
-    assert ModelFamily.from_variant(8) is ModelFamily.BONSAI25
+    assert ModelFamily.from_variant(8) is ModelFamily.QWEN35
+    assert ModelFamily.from_variant(9) is ModelFamily.BONSAI25
     with pytest.raises(ConfigurationError, match="unknown native model variant 99"):
         ModelFamily.from_variant(99)
 

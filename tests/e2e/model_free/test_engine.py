@@ -193,6 +193,29 @@ def test_bonsai_mtp_auto_without_a_head_stays_plain() -> None:
     assert {"op": "configure_mtp", "mode": 0, "draft_tokens": 0, "p_min": 0.0} in native.call_log
 
 
+def test_stock_qwen4_variant_stays_on_plain_decode_without_mtp() -> None:
+    native = ScenarioFakeNative({"script": [10], "calls": []})
+    native.bindings["ds4_engine_model_variant"] = lambda _engine: 8
+
+    with satyrn_agent.open("scenario.gguf", native=native) as wrapper:
+        wrapper.session()
+
+        assert isinstance(wrapper.decode_step, PlainStep)
+        assert not {"has_builtin_mtp", "mtp_verify_rows", "configure_mtp"}.intersection(
+            call["op"] for call in native.call_log
+        )
+
+
+def test_bonsai_variant_uses_builtin_mtp_on_metal() -> None:
+    native = ScenarioFakeNative({"script": [10], "calls": [], "has_builtin_mtp": True})
+    native.bindings["ds4_engine_model_variant"] = lambda _engine: 9
+
+    with satyrn_agent.open("scenario.gguf", native=native, backend="metal") as wrapper:
+        wrapper.session()
+
+        assert isinstance(wrapper.decode_step, MTPStep)
+
+
 def test_older_qwen_library_keeps_auto_dflash_and_ignores_absent_mtp_bindings() -> None:
     native = native_for_dflash("alpha beta")
     native.absent.update(_MTP_BINDINGS)
