@@ -29,6 +29,18 @@ class ReasoningEffort(StrEnum):
     MEDIUM = "medium"
 
 
+class PrefillNumerics(StrEnum):
+    """Bonsai 2.5 PQ2_0 TensorOps prefill numerics on Metal.
+
+    ``COMPENSATED`` runs two products per tile to recover the activation bits
+    the tensor unit drops. ``ROUNDED`` rounds each activation to 10 mantissa
+    bits once and runs one faster product with up to 2^-11 relative rounding.
+    """
+
+    COMPENSATED = "compensated"
+    ROUNDED = "rounded"
+
+
 class ModelFamily(StrEnum):
     """Satyrn's model family, derived from the native variant identity."""
 
@@ -135,6 +147,8 @@ class SatyrnConfig:
     builtin_mtp_draft_tokens: int = 0
     mtp_p_min: float | None = None
     reasoning_effort: ReasoningEffort | None = None
+    # None keeps the native default selected by DS4_BONSAI25_MPP_ROUNDED.
+    prefill_numerics: PrefillNumerics | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.dflash, DFlashMode):
@@ -151,6 +165,8 @@ class SatyrnConfig:
             validate_mtp_p_min(self.mtp_p_min)
         if self.reasoning_effort is not None and not isinstance(self.reasoning_effort, ReasoningEffort):
             raise ConfigurationError("reasoning_effort must be a ReasoningEffort")
+        if self.prefill_numerics is not None and not isinstance(self.prefill_numerics, PrefillNumerics):
+            raise ConfigurationError("prefill_numerics must be a PrefillNumerics")
         if self.dflash is DFlashMode.ON and self.mtp is MTPMode.ON:
             raise ConfigurationError("dflash and mtp cannot both be on")
         if self.mtp is MTPMode.ON and self.drafter_path is not None:

@@ -56,6 +56,12 @@ COMMON_BINDINGS: tuple[Binding, ...] = (
         "int ds4_engine_device_compute_capability(ds4_engine *e)",
         required=False,
     ),
+    # Bonsai 2.5 Metal prefill numerics: -1 env default, 0 compensated, 1 rounded.
+    Binding(
+        "ds4_engine_set_bonsai25_mpp_rounded",
+        "int ds4_engine_set_bonsai25_mpp_rounded(ds4_engine *e, int mode)",
+        required=False,
+    ),
 )
 
 MTP_BINDINGS: tuple[Binding, ...] = (

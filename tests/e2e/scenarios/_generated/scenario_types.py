@@ -74,6 +74,8 @@ class ConfigDocument(TypedDict, closed=True):
     builtin_mtp_draft_tokens: NotRequired[int]
     mtp_p_min: NotRequired[float | None]
     reasoning_effort: NotRequired[Literal["xhigh", "medium"] | None]
+    prefill_numerics: NotRequired[Literal["compensated", "rounded"] | None]
+    """Bonsai 2.5 PQ2_0 TensorOps prefill numerics on Metal. Null keeps the native default (DS4_BONSAI25_MPP_ROUNDED); rounded runs one faster product on activations rounded to 10 mantissa bits."""
 
 
 class NativeCall(TypedDict, closed=True):
