@@ -114,6 +114,20 @@ Run the binaries from the native directory when not using `make -C`. The live
 harness uses the resolved Metal default `1/0.6`, requires accepted drafts and
 two-row verification, and rejects the PTQ1_0 CUDA artifact on Metal.
 
+### Bonsai PQ2_0 TensorOps parity on Apple M5
+
+Build the native tools and shared library with Xcode and a macOS SDK that
+provides Metal 4. The runtime log must report `tensor_matmul=on`. Set
+`DS4_BONSAI25_FFN_MPP=1` to enable the compensated TensorOps kernel for aligned
+PQ2_0 feed-forward projections. The dispatch requires at least 32 tokens, a
+token count divisible by 32, and output rows divisible by 64.
+
+Set `DS4_TEST_BONSAI25_MPP=1` when running `test-bonsai25-metal` to check both
+tensor tile sizes against the same double-precision oracle. For the pinned
+live corpus, set `DS4_QWEN4_PREFILL_CHUNK=32` so each prompt includes an aligned
+batch. Run `test_bonsai25_live` with `BONSAI25_MTP_MODE=off` and again with
+`BONSAI25_MTP_MODE=auto`.
+
 ### Bonsai 2.5 CUDA MTP fixture
 
 `test_bonsai25_mtp.py` is the dedicated CUDA live fixture. It requires:
