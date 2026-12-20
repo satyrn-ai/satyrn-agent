@@ -248,6 +248,12 @@ Patch `0131` makes a register kernel the default for 1024-wide Bonsai
 transforms (`DS4_BONSAI25_XFORM_FAST_OFF=1` restores the generic kernel). The
 oracle pins it to the generic kernel byte for byte.
 
+Patch `0132` makes the four-row-per-SIMD-group two-token verify kernel the MTP
+default (`DS4_BONSAI25_VERIFY2_ROWS=0` restores the generic kernel; `=2`
+selects two rows per SIMD group). It keeps the live tokens and drafts but is
+not bit-identical to the generic kernel. The live tolerance and reference are
+unchanged.
+
 ## 3. Goals, non-goals, anti-goals
 
 ### Goals

@@ -3992,6 +3992,16 @@ from the coefficient kernel by about 1e-6 to 1e-5. See `tests/e2e/README.md`.
 Patch `0131` moves 1024-wide transforms to a register kernel that gives the
 same bits; `DS4_BONSAI25_XFORM_FAST_OFF=1` restores the generic kernel. It made
 compensated prefill 3.0% to 4.3% faster and left live output unchanged.
+Patch `0132` makes the four-row-per-SIMD-group two-token verify kernel the
+built-in MTP default; `DS4_BONSAI25_VERIFY2_ROWS=0` restores the generic
+coefficient kernel and `=2` selects two rows per SIMD group. The verify
+kernels are not bit-identical to the generic kernel. On the M5 Max live corpus
+the default keeps the same tokens and 53 of 59 drafts, with worst absolute and
+relative log-probability deltas 0.003114 and 0.004030; the opt-out reproduces
+that output. Paired decode in one process on the M5 Max, 160 generated tokens
+from a 512-token prompt, three interleaved repetitions with identical tokens:
+MTP auto median 46.60 tok/s (43.81-50.52), MTP off 42.04 tok/s
+(41.17-47.40), and MTP auto with `VERIFY2_ROWS=0` 17.41 tok/s (17.13-19.24).
 
 ### Measured decode throughput
 

@@ -1,0 +1,289 @@
+From Mon Sep 17 00:00:00 2001
+From: pauleveritt <pauleveritt@me.com>
+Date: Sun, 20 Dec 2026 16:10:24 -0500
+Subject: [PATCH 132] perf(ds4): default Bonsai two-token verify to four
+ rows per SIMD group
+
+Two-token PQ2_0 products, the built-in MTP verify shape, now run the
+four-row-per-SIMD-group verify kernel by default instead of the generic
+coefficient kernel. DS4_BONSAI25_VERIFY2_ROWS=0 restores the generic
+kernel, =2 selects the two-row kernel, and any other value (including
+unset) means four rows. The environment is read once;
+ds4_gpu_bonsai25_verify2_set_rows overrides it and per-kernel launch
+counters show which kernel ran.
+
+The Metal oracle checks every mode and the environment default against
+the unchanged 3e-4 reference bound at several row counts, with a store
+guard and exact launch counts, and passes in all three environment sets.
+On the pinned live corpus the default keeps the same tokens and 53/59
+drafts, with worst deltas 0.003114 absolute and 0.004030 relative; the
+generic opt-out reproduces the same output. Paired decode in one process
+on the M5 Max, 160 tokens from a 512-token prompt, three interleaved
+repetitions: MTP auto median 46.60 tok/s (43.81-50.52) against 42.04
+tok/s (41.17-47.40) MTP off and 17.41 tok/s (17.13-19.24) with
+VERIFY2_ROWS=0; the generated tokens matched in every arm.
+
+Upstream: not offered, fork only
+Native-change: ds4_gpu.h, ds4_metal.m, tests/test_bonsai25_metal.c, tests/test_bonsai25_verify2_route.sh
+Retire-when: upstream supports a fused Bonsai two-row verify product
+Carried-commits: none (authored here)
+---
+ ds4_gpu.h                            |   7 ++
+ ds4_metal.m                          |  52 ++++++++++---
+ tests/test_bonsai25_metal.c          | 107 +++++++++++++++++++++++++--
+ tests/test_bonsai25_verify2_route.sh |  24 ++++--
+ 4 files changed, 166 insertions(+), 24 deletions(-)
+
+diff --git a/ds4_gpu.h b/ds4_gpu.h
+index 60bd0a62..149159cb 100644
+--- a/ds4_gpu.h
++++ b/ds4_gpu.h
+@@ -4014,6 +4014,13 @@ void ds4_gpu_bonsai25_mpp_stats(ds4_bonsai25_mpp_stats *stats);
+ int ds4_gpu_bonsai25_pq2_single_set_rows(int rows);
+ uint64_t ds4_gpu_bonsai25_pq2_single_launches(int rows);
+ 
++/* Two-token PQ2_0 verify kernel selection. rows -1 follows the environment
++ * (DS4_BONSAI25_VERIFY2_ROWS read once: 0 generic, 2 two rows per SIMD group,
++ * otherwise four rows per SIMD group); 0/2/4 force a mode. The setting is
++ * process-wide. Returns the effective mode, or -1 for an unknown value. */
++int ds4_gpu_bonsai25_verify2_set_rows(int rows);
++uint64_t ds4_gpu_bonsai25_verify2_launches(int rows);
++
+ /* Bonsai 2.5 PTQ1_0 projection over the group-128 ternary rows at
+  * weight_offset: out[t][row] = sum_k w[row][k] * x[t][k], where a block
+  * stores an fp16 magnitude, five base-3 trits per byte in 24 bytes and four
+diff --git a/ds4_metal.m b/ds4_metal.m
+index 33f8f19b..4c7a476b 100644
+--- a/ds4_metal.m
++++ b/ds4_metal.m
+@@ -51687,6 +51687,32 @@ uint64_t ds4_gpu_bonsai25_pq2_single_launches(int rows) {
+     return rows == 1 ? g_bonsai25_pq2_single_launches[0] : rows == 4 ? g_bonsai25_pq2_single_launches[1] : 0u;
+ }
+ 
++/* Two-token PQ2_0 verify rows per SIMD group: -1 follows the environment
++ * (read once), 0 is the generic kernel. */
++static int g_bonsai25_verify2_env_rows = -1;
++static int g_bonsai25_verify2_override = -1;
++static uint64_t g_bonsai25_verify2_launches[2];
++
++static int ds4_gpu_bonsai25_verify2_rows(void) {
++    if (g_bonsai25_verify2_override >= 0) return g_bonsai25_verify2_override;
++    if (g_bonsai25_verify2_env_rows < 0) {
++        const char *rows = getenv("DS4_BONSAI25_VERIFY2_ROWS");
++        g_bonsai25_verify2_env_rows = rows && strcmp(rows, "0") == 0 ? 0
++                                    : rows && strcmp(rows, "2") == 0 ? 2 : 4;
++    }
++    return g_bonsai25_verify2_env_rows;
++}
++
++int ds4_gpu_bonsai25_verify2_set_rows(int rows) {
++    if (rows != -1 && rows != 0 && rows != 2 && rows != 4) return -1;
++    g_bonsai25_verify2_override = rows;
++    return ds4_gpu_bonsai25_verify2_rows();
++}
++
++uint64_t ds4_gpu_bonsai25_verify2_launches(int rows) {
++    return rows == 2 ? g_bonsai25_verify2_launches[0] : rows == 4 ? g_bonsai25_verify2_launches[1] : 0u;
++}
++
+ static int ds4_gpu_bonsai25_q2x_0_mm_tensor(ds4_gpu_tensor *out, const ds4_gpu_tensor *x,
+         const void *map, uint64_t size, uint64_t off, uint32_t T, uint32_t K, uint32_t M,
+         uint32_t block_elems, uint32_t block_bytes) {
+@@ -51721,17 +51747,21 @@ static int ds4_gpu_bonsai25_q2x_0_mm_tensor(ds4_gpu_tensor *out, const ds4_gpu_t
+         return 1;
+     }
+     if (single_rows == 1) name = "kernel_bonsai25_pq2_0_coeff_single";
+-    const char *verify_rows = getenv("DS4_BONSAI25_VERIFY2_ROWS");
+-    if (T == 2u && block_elems == 128u && !scalar && verify_rows) {
+-        const bool two = strcmp(verify_rows, "2") == 0;
+-        const bool four = strcmp(verify_rows, "4") == 0;
+-        if (two || four) {
+-            const uint32_t rows_per_group = two ? 4u : 8u;
+-            const uint64_t verify_groups = ((uint64_t)M + rows_per_group - 1u) / rows_per_group;
+-            return ds4_gpu_named_dispatch(two ? "kernel_bonsai25_pq2_verify2_r2" : "kernel_bonsai25_pq2_verify2_r4",
+-                    &args, sizeof(args), b, 3, MTLSizeMake((NSUInteger)verify_groups, 1, 1),
+-                    MTLSizeMake(64, 1, 1), 0u);
+-        }
++    /* Two-token PQ2_0 verify (the built-in MTP shape): four weight rows per
++     * SIMD group by default, two SIMD groups per threadgroup. */
++    const int verify_rows = !scalar && T == 2u && block_elems == 128u
++                          ? ds4_gpu_bonsai25_verify2_rows() : 0;
++    if (verify_rows) {
++        const bool two = verify_rows == 2;
++        const uint32_t rows_per_group = two ? 4u : 8u;
++        const uint64_t verify_groups = ((uint64_t)M + rows_per_group - 1u) / rows_per_group;
++        if (!ds4_gpu_named_dispatch(two ? "kernel_bonsai25_pq2_verify2_r2" : "kernel_bonsai25_pq2_verify2_r4",
++                                    &args, sizeof(args), b, 3, MTLSizeMake((NSUInteger)verify_groups, 1, 1),
++                                    MTLSizeMake(64, 1, 1), 0u)) {
++            return 0;
++        }
++        g_bonsai25_verify2_launches[two ? 0 : 1]++;
++        return 1;
+     }
+     if (!ds4_gpu_named_dispatch(name, &args, sizeof(args), b, 3,
+                                 MTLSizeMake((uint32_t)groups, 1, 1), MTLSizeMake(128, 1, 1), 0u)) {
+diff --git a/tests/test_bonsai25_metal.c b/tests/test_bonsai25_metal.c
+index 4a1a91de..c3719ee1 100644
+--- a/tests/test_bonsai25_metal.c
++++ b/tests/test_bonsai25_metal.c
+@@ -573,6 +573,106 @@ static void check_pq2_products(void) {
+     check_pq2_refusals();
+ }
+ 
++/* The two-token verify mode this run expects from the environment. */
++static int verify2_env_rows(void) {
++    const char *value = getenv("DS4_BONSAI25_VERIFY2_ROWS");
++    if (value && strcmp(value, "0") == 0) return 0;
++    return value && strcmp(value, "2") == 0 ? 2 : 4;
++}
++
++/* Run one two-token PQ2_0 product in the requested verify mode (or the
++ * environment default for -1), check the selected kernel's launch count and
++ * ensure the store does not pass the last output row. */
++static void run_pq2_verify2(const float *xf, uint32_t cols, uint32_t rows, int setting,
++                            float *got, const char *label) {
++    const uint32_t guard = 16u;
++    const float sentinel = 12345.0f;
++    const uint64_t n = 2u * (uint64_t)rows;
++    const int expect = setting < 0 ? verify2_env_rows() : setting;
++    require(ds4_gpu_bonsai25_verify2_set_rows(setting) == expect, label);
++    for (uint64_t i = 0; i < n + guard; i++) got[i] = sentinel;
++    ds4_gpu_tensor *gx = upload(xf, 2u * (uint64_t)cols);
++    ds4_gpu_tensor *go = upload(got, n + guard);
++    const uint64_t two = ds4_gpu_bonsai25_verify2_launches(2);
++    const uint64_t four = ds4_gpu_bonsai25_verify2_launches(4);
++    require(ds4_gpu_bonsai25_pq2_0_mm_tensor(go, gx, q2_weight_map, q2_weight_map_bytes,
++                                             0, 2u, cols, rows), label);
++    if (ds4_gpu_bonsai25_verify2_launches(2) - two != (uint64_t)(expect == 2) ||
++        ds4_gpu_bonsai25_verify2_launches(4) - four != (uint64_t)(expect == 4)) {
++        fprintf(stderr, "bonsai metal: %s launched %llu two-row and %llu four-row verify kernels; expected %d rows per SIMD group\n",
++                label, (unsigned long long)(ds4_gpu_bonsai25_verify2_launches(2) - two),
++                (unsigned long long)(ds4_gpu_bonsai25_verify2_launches(4) - four), expect);
++        exit(1);
++    }
++    require(ds4_gpu_tensor_read(go, 0, got, (n + guard) * sizeof(float)) != 0, label);
++    for (uint64_t i = n; i < n + guard; i++) {
++        require(got[i] == sentinel, "PQ2_0 verify store stays within its rows");
++    }
++    ds4_gpu_tensor_free(go);
++    ds4_gpu_tensor_free(gx);
++}
++
++static void check_pq2_verify2_case(uint32_t cols, uint32_t rows, int recorded) {
++    const uint64_t n = 2u * (uint64_t)rows;
++    char label[128];
++    require(q2_weight_map != NULL &&
++            q2_weight_map_bytes >= (uint64_t)(cols / 128u) * 34u * rows,
++            "PQ2_0 verify weight capacity");
++    pack_pq2(q2_weight_map, rows, cols, recorded);
++    double *x = allocate(2u * (uint64_t)cols * sizeof(double));
++    double *want = allocate(n * sizeof(double));
++    float *xf = allocate(2u * (uint64_t)cols * sizeof(float));
++    float *got = allocate((n + 16u) * sizeof(float));
++    float *forced = allocate((n + 16u) * sizeof(float));
++    for (uint64_t i = 0; i < 2u * (uint64_t)cols; i++) {
++        xf[i] = (float)(random_float() * 2.718281828459045);
++        x[i] = xf[i];
++    }
++    for (uint32_t t = 0; t < 2u; t++) {
++        require(bonsai25_pq2_0_product_ref(q2_weight_map, x + (uint64_t)t * cols,
++                                           want + (uint64_t)t * rows, rows, cols),
++                "independent PQ2_0 two-token reference");
++    }
++    const int settings[] = {0, 2, 4};
++    const int env_rows = verify2_env_rows();
++    for (size_t i = 0; i < sizeof(settings) / sizeof(settings[0]); i++) {
++        snprintf(label, sizeof(label), "PQ2_0 verify mode %d cols=%u rows=%u",
++                 settings[i], cols, rows);
++        run_pq2_verify2(xf, cols, rows, settings[i], got, label);
++        check_close(got, want, n, 3e-4, label);
++        if (settings[i] == env_rows) memcpy(forced, got, (size_t)n * sizeof(float));
++    }
++    snprintf(label, sizeof(label), "PQ2_0 verify default cols=%u rows=%u", cols, rows);
++    run_pq2_verify2(xf, cols, rows, -1, got, label);
++    check_close(got, want, n, 3e-4, label);
++    require(memcmp(got, forced, (size_t)n * sizeof(float)) == 0,
++            "PQ2_0 verify default matches the selected mode bit for bit");
++    free(forced);
++    free(got);
++    free(xf);
++    free(want);
++    free(x);
++}
++
++static void check_pq2_verify2_products(void) {
++    const int env_rows = verify2_env_rows();
++    require(ds4_gpu_bonsai25_verify2_set_rows(-1) == env_rows,
++            "PQ2_0 verify default follows the environment");
++    require(ds4_gpu_bonsai25_verify2_set_rows(2) == 2, "PQ2_0 verify setter selects two rows");
++    require(ds4_gpu_bonsai25_verify2_set_rows(1) == -1, "PQ2_0 verify setter refuses one row");
++    require(ds4_gpu_bonsai25_verify2_set_rows(8) == -1, "PQ2_0 verify setter refuses eight rows");
++    require(ds4_gpu_bonsai25_verify2_set_rows(-2) == -1, "PQ2_0 verify setter refuses -2");
++    require(ds4_gpu_bonsai25_verify2_set_rows(-1) == env_rows,
++            "PQ2_0 verify setter restores the environment");
++    check_pq2_verify2_case(5120u, 5u, 0);
++    check_pq2_verify2_case(5120u, 13u, 0);
++    check_pq2_verify2_case(5120u, 64u, 0);
++    check_pq2_verify2_case(17408u, 13u, 0);
++    check_pq2_verify2_case(128u, 3u, 1);
++    require(ds4_gpu_bonsai25_verify2_set_rows(-1) == env_rows,
++            "PQ2_0 verify case restores the environment");
++}
++
+ static void check_mtp_stage(void) {
+     const uint32_t rows = 2, width = 8;
+     float e[rows * width], h[rows * width], got[rows * 2u * width];
+@@ -953,12 +1053,7 @@ int main(void) {
+     check_refusals();
+     check_q2_products();
+     check_pq2_products();
+-    if (getenv("DS4_BONSAI25_VERIFY2_ROWS")) {
+-        check_pq2_product_with_entry(2u, 5120u, 0, 5u,
+-            ds4_gpu_bonsai25_pq2_0_mm_tensor, "PQ2_0 two-token verify partial weight tile");
+-        check_pq2_product_with_entry(2u, 17408u, 0, 64u,
+-            ds4_gpu_bonsai25_pq2_0_mm_tensor, "PQ2_0 two-token verify FFN down");
+-    }
++    check_pq2_verify2_products();
+     check_tiled_products();
+     if (getenv("DS4_TEST_BONSAI25_MPP")) {
+         mpp_expect_rounded = mpp_env_rounded();
+diff --git a/tests/test_bonsai25_verify2_route.sh b/tests/test_bonsai25_verify2_route.sh
+index ac29cec6..b6d264f6 100644
+--- a/tests/test_bonsai25_verify2_route.sh
++++ b/tests/test_bonsai25_verify2_route.sh
+@@ -5,18 +5,28 @@ set -eu
+ : "${DECODE_PROMPT:?set the native harness token fixture}"
+ scratch=$(mktemp -d)
+ trap 'rm -rf "$scratch"' EXIT
+-for rows in 0 2 4; do
+-    trace="$scratch/$rows.trace"
+-    printf '1 8 %s\n' "$DECODE_PROMPT" | \
+-        DS4_BONSAI25_VERIFY2_ROWS="$rows" DS4_METAL_ENCODER_TIMELINE="$trace" \
+-        "$DECODE_BENCH" "$BONSAI25_MODEL"
+-    awk -v rows="$rows" '
++# Unset means the four-row verify kernel; 0 is the generic coefficient
++# fallback; 2 selects two rows per SIMD group.
++for option in default 0 2 4; do
++    trace="$scratch/$option.trace"
++    rows="$option"
++    if [ "$option" = default ]; then
++        rows=4
++        printf '1 8 %s\n' "$DECODE_PROMPT" | \
++            env -u DS4_BONSAI25_VERIFY2_ROWS DS4_METAL_ENCODER_TIMELINE="$trace" \
++            "$DECODE_BENCH" "$BONSAI25_MODEL"
++    else
++        printf '1 8 %s\n' "$DECODE_PROMPT" | \
++            DS4_BONSAI25_VERIFY2_ROWS="$option" DS4_METAL_ENCODER_TIMELINE="$trace" \
++            "$DECODE_BENCH" "$BONSAI25_MODEL"
++    fi
++    awk -v option="$option" -v rows="$rows" '
+         $1 == "E" && $NF ~ /kernel_bonsai25_pq2_verify2_r[24]/ {
+             if ($NF ~ ("kernel_bonsai25_pq2_verify2_r" rows)) matched++
+             else unexpected++
+         }
+         END {
+-            printf "Verify2 option %d: %d matching, %d unexpected launches\n", rows, matched, unexpected
++            printf "Verify2 option %s: %d matching, %d unexpected launches\n", option, matched, unexpected
+             exit (unexpected || (rows != 0 && !matched))
+         }
+     ' "$trace"

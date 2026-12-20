@@ -213,6 +213,17 @@ output is identical with and without the patch. Paired compensated prefill was
 3.0% to 4.3% faster at the median for 255 to 4096 tokens, with byte-identical
 final logits.
 
+Patch `0132` routes two-token PQ2_0 verify, the built-in MTP shape, to the
+four-row-per-SIMD-group kernel by default. `DS4_BONSAI25_VERIFY2_ROWS=0`
+restores the generic coefficient kernel and `=2` selects two rows per SIMD
+group; the environment is read once. The verify kernels are not bit-identical
+to the generic kernel. The live corpus keeps the same output with MTP off and
+auto (0 token mismatches, 53 of 59 drafts, worst absolute and relative deltas
+0.003114 and 0.004030), and a paired 160-token decode from a 512-token prompt
+on the M5 Max measured median 46.60 tok/s with MTP auto against 42.04 tok/s
+with MTP off and 17.41 tok/s with `VERIFY2_ROWS=0`; tokens matched in every
+arm.
+
 ### Bonsai 2.5 CUDA MTP fixture
 
 `test_bonsai25_mtp.py` is the dedicated CUDA live fixture. It requires:
