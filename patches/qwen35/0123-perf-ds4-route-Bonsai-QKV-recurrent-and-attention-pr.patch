@@ -1,0 +1,283 @@
+From Mon Sep 17 00:00:00 2001
+From: pauleveritt <pauleveritt@me.com>
+Date: Sun, 20 Dec 2026 08:04:05 -0500
+Subject: [PATCH 123] perf(ds4): route Bonsai QKV, recurrent and attention
+ prefill to TensorOps
+
+Pre-existing local work, exported unchanged: generalize the FFN opt-in check to named flags and send PQ2_0 fused QKV (DS4_BONSAI25_QKV_MPP), recurrent gate and output (DS4_BONSAI25_RECURRENT_MPP) and full-attention Q/K/V/output projections (DS4_BONSAI25_FULL_ATTN_MPP, prefill only) through the compensated TensorOps product. Each opted-in tensor gets the load-time half-range check. All flags default off. Encoder-timeline route scripts count the launches per flag.
+
+Upstream: not offered, fork only
+Native-change: ds4.c, tests/test_bonsai25_qkv_mpp_route.sh, tests/test_bonsai25_recurrent_mpp_route.sh, tests/test_bonsai25_attention_mpp_route.sh
+Retire-when: upstream supports compensated PQ2_0 TensorOps prefill
+Carried-commits: none (authored here)
+---
+ ds4.c                                      | 53 ++++++++++++++--------
+ tests/test_bonsai25_attention_mpp_route.sh | 31 +++++++++++++
+ tests/test_bonsai25_qkv_mpp_route.sh       | 33 ++++++++++++++
+ tests/test_bonsai25_recurrent_mpp_route.sh | 42 +++++++++++++++++
+ 4 files changed, 141 insertions(+), 18 deletions(-)
+ create mode 100644 tests/test_bonsai25_attention_mpp_route.sh
+ create mode 100644 tests/test_bonsai25_qkv_mpp_route.sh
+ create mode 100644 tests/test_bonsai25_recurrent_mpp_route.sh
+
+diff --git a/ds4.c b/ds4.c
+index f8117818..fae76bb9 100644
+--- a/ds4.c
++++ b/ds4.c
+@@ -8323,11 +8323,12 @@ static ds4_tensor *bonsai25_find_mutable(const ds4_model *m, const char *name) {
+ }
+ 
+ #ifdef DS4_HAS_QWEN4_GPU
+-static bool bonsai25_ffn_mpp_requested(void) {
++static bool bonsai25_mpp_requested(const char *flag) {
+ #if defined(__APPLE__)
+-    const char *value = getenv("DS4_BONSAI25_FFN_MPP");
++    const char *value = getenv(flag);
+     return value && strcmp(value, "1") == 0;
+ #else
++    (void)flag;
+     return false;
+ #endif
+ }
+@@ -8350,7 +8351,10 @@ static bool bonsai25_validate_fingerprint(const ds4_model *m, const char **error
+     bool qkv_forward = false;
+     bool ffn_down_forward = false;
+ #if defined(__APPLE__) && defined(DS4_HAS_QWEN4_GPU)
+-    const bool check_mpp_weights = bonsai25_ffn_mpp_requested();
++    const bool check_ffn_mpp_weights = bonsai25_mpp_requested("DS4_BONSAI25_FFN_MPP");
++    const bool check_qkv_mpp_weights = bonsai25_mpp_requested("DS4_BONSAI25_QKV_MPP");
++    const bool check_recurrent_mpp_weights = bonsai25_mpp_requested("DS4_BONSAI25_RECURRENT_MPP");
++    const bool check_full_attn_mpp_weights = bonsai25_mpp_requested("DS4_BONSAI25_FULL_ATTN_MPP");
+ #endif
+     for (uint64_t i = 0; i < names.len; i++) {
+         ds4_str name;
+@@ -8368,10 +8372,17 @@ static bool bonsai25_validate_fingerprint(const ds4_model *m, const char **error
+         mutable_t->bonsai_transform = bonsai25_gdn_v_grouped(m) &&
+             bonsai25_name_has_suffix(name, ".ssm_out.weight") ? 3u : 1u;
+ #if defined(__APPLE__) && defined(DS4_HAS_QWEN4_GPU)
+-        if (check_mpp_weights && t->type == DS4_TENSOR_PQ2_0 &&
+-            (bonsai25_name_has_suffix(name, ".ffn_gate.weight") ||
+-             bonsai25_name_has_suffix(name, ".ffn_up.weight") ||
+-             bonsai25_name_has_suffix(name, ".ffn_down.weight"))) {
++        if (t->type == DS4_TENSOR_PQ2_0 &&
++            ((check_ffn_mpp_weights && (bonsai25_name_has_suffix(name, ".ffn_gate.weight") ||
++                                       bonsai25_name_has_suffix(name, ".ffn_up.weight") ||
++                                       bonsai25_name_has_suffix(name, ".ffn_down.weight"))) ||
++             (check_qkv_mpp_weights && bonsai25_name_has_suffix(name, ".attn_qkv.weight")) ||
++             (check_recurrent_mpp_weights && (bonsai25_name_has_suffix(name, ".attn_gate.weight") ||
++                                             bonsai25_name_has_suffix(name, ".ssm_out.weight"))) ||
++             (check_full_attn_mpp_weights && (bonsai25_name_has_suffix(name, ".attn_q.weight") ||
++                                             bonsai25_name_has_suffix(name, ".attn_k.weight") ||
++                                             bonsai25_name_has_suffix(name, ".attn_v.weight") ||
++                                             bonsai25_name_has_suffix(name, ".attn_output.weight"))))) {
+             mutable_t->bonsai_mpp_half_weights_fit =
+                 ds4_bonsai25_pq2_0_half_weights_fit(tensor_data(m, t), t->bytes);
+         }
+@@ -61598,7 +61609,7 @@ static bool bonsai25_graph_transform(const ds4_qwen4_gpu_graph *g, const ds4_ten
+ /* A matvec of the graph's forward in progress: under a qwen35 verify, its
+  * mode's kernels; otherwise qwen4_gemv. */
+ static bool qwen4_graph_gemv_route(const ds4_qwen4_gpu_graph *g, ds4_gpu_tensor *out, const ds4_model *m,
+-                             const ds4_tensor *w, const ds4_gpu_tensor *x, uint32_t n_tok, bool ffn_mpp) {
++                             const ds4_tensor *w, const ds4_gpu_tensor *x, uint32_t n_tok, bool use_mpp) {
+     if (g->bonsai_signs && w->bonsai_transform) {
+ #if !defined(__APPLE__)
+         /* The forward ternary projection can take the fused transform-and-Q8
+@@ -61657,13 +61668,13 @@ static bool qwen4_graph_gemv_route(const ds4_qwen4_gpu_graph *g, ds4_gpu_tensor
+     }
+ #endif
+ #if defined(__APPLE__)
+-    if (ffn_mpp && w->type == DS4_TENSOR_PQ2_0 && w->ndim >= 2 &&
++    if (use_mpp && w->type == DS4_TENSOR_PQ2_0 && w->ndim >= 2 &&
+         w->dim[0] <= UINT32_MAX && w->dim[1] <= UINT32_MAX &&
+         ds4_gpu_bonsai25_pq2_0_mpp_tensor(out, x, m->map, m->size, w->abs_offset, n_tok,
+                                           (uint32_t)w->dim[0], (uint32_t)w->dim[1],
+                                           w->bonsai_mpp_half_weights_fit)) return true;
+ #else
+-    (void)ffn_mpp;
++    (void)use_mpp;
+ #endif
+     return qwen4_gemv_rows(out, m, w, x, n_tok, 0u, g->qwen35_verify_now);
+ }
+@@ -61863,8 +61874,10 @@ static bool qwen4_graph_linear_encode(ds4_qwen4_gpu_graph *g, const ds4_model *m
+             l->lin_qkv->abs_offset, l->lin_gate->abs_offset, DS4_N_EMBD,
+             l->lin_qkv->dim[1], l->lin_gate->dim[1], g->mixed, T) != 0;
+     }
+-    if (!paired && !(qwen4_graph_gemv(g, g->qkv, m, l->lin_qkv, g->mixed, T) &&
+-          qwen4_graph_gemv(g, g->z, m, l->lin_gate, g->mixed, T))) {
++    const bool qkv_mpp = T >= 32u && bonsai25_mpp_requested("DS4_BONSAI25_QKV_MPP");
++    const bool recurrent_mpp = T >= 32u && bonsai25_mpp_requested("DS4_BONSAI25_RECURRENT_MPP");
++    if (!paired && !(qwen4_graph_gemv_route(g, g->qkv, m, l->lin_qkv, g->mixed, T, qkv_mpp) &&
++          qwen4_graph_gemv_route(g, g->z, m, l->lin_gate, g->mixed, T, recurrent_mpp))) {
+         return false;
+     }
+     bool ok;
+@@ -61897,7 +61910,7 @@ static bool qwen4_graph_linear_encode(ds4_qwen4_gpu_graph *g, const ds4_model *m
+         ok = ds4_gpu_qwen4_gdn_out_tensor(g->lin_o, g->z, m->map, m->size, l->lin_norm->abs_offset, T,
+                                           DS4_N_LIN_V_HEAD, DS4_N_LIN_HEAD_DIM, DS4_RMS_EPS) != 0;
+     }
+-    if (ok) ok = qwen4_graph_gemv(g, g->blk, m, l->lin_out, g->lin_o, T);
++    if (ok) ok = qwen4_graph_gemv_route(g, g->blk, m, l->lin_out, g->lin_o, T, recurrent_mpp);
+     return ok;
+ }
+ 
+@@ -62299,11 +62312,13 @@ static bool qwen35_graph_rms_norm_weight_rows(ds4_gpu_tensor *out, const ds4_gpu
+ static bool qwen35_graph_attn_prefix_encode(ds4_qwen4_gpu_graph *g, const ds4_model *m,
+                                             const ds4_layer_weights *l, uint32_t T) {
+     const uint32_t E = DS4_N_EMBD;
++    const bool use_mpp = T >= 32u && g->qwen35_verify_now == DS4_QWEN35_VERIFY_OFF &&
++                         bonsai25_mpp_requested("DS4_BONSAI25_FULL_ATTN_MPP");
+     return qwen35_graph_rms_norm_weight_rows(g->mixed, g->R, m, l->attn_norm->abs_offset,
+                                              E, T, DS4_RMS_EPS) &&
+-           qwen4_graph_gemv(g, g->qg, m, l->attn_q, g->mixed, T) &&
+-           qwen4_graph_gemv(g, g->kp, m, l->attn_k, g->mixed, T) &&
+-           qwen4_graph_gemv(g, g->vp, m, l->attn_v, g->mixed, T);
++           qwen4_graph_gemv_route(g, g->qg, m, l->attn_q, g->mixed, T, use_mpp) &&
++           qwen4_graph_gemv_route(g, g->kp, m, l->attn_k, g->mixed, T, use_mpp) &&
++           qwen4_graph_gemv_route(g, g->vp, m, l->attn_v, g->mixed, T, use_mpp);
+ }
+ 
+ /* Decode island 3.  Same contract as the other islands: capture once, replay
+@@ -62387,7 +62402,9 @@ static bool qwen35_graph_attention(ds4_qwen4_gpu_graph *g, const ds4_model *m, c
+                                            g->attn_part, T <= 2u, T,
+                                            DS4_N_HEAD, DS4_N_HEAD_KV, DS4_N_HEAD_DIM, pos0, scale)) != 0;
+ #endif
+-    return attn && qwen4_graph_gemv(g, g->blk, m, l->attn_output, g->attn_o, T);
++    const bool use_mpp = T >= 32u && g->qwen35_verify_now == DS4_QWEN35_VERIFY_OFF &&
++                         bonsai25_mpp_requested("DS4_BONSAI25_FULL_ATTN_MPP");
++    return attn && qwen4_graph_gemv_route(g, g->blk, m, l->attn_output, g->attn_o, T, use_mpp);
+ }
+ 
+ #if defined(DS4_HAS_QWEN4_GPU)
+@@ -62842,7 +62859,7 @@ static bool qwen35_graph_rms_norm_weight_rows(
+ static bool qwen35_graph_mlp_tail_encode(ds4_qwen4_gpu_graph *g, const ds4_model *m,
+                                          const ds4_layer_weights *l, uint32_t T) {
+     const uint32_t E = DS4_N_EMBD, F = DS4_N_FF_DENSE;
+-    const bool ffn_mpp = T >= 32u && bonsai25_ffn_mpp_requested();
++    const bool ffn_mpp = T >= 32u && bonsai25_mpp_requested("DS4_BONSAI25_FFN_MPP");
+     return qwen35_graph_rms_norm_weight_rows(g->mixed, g->R, m, l->ffn_norm->abs_offset,
+                                              E, T, DS4_RMS_EPS) &&
+            qwen4_graph_gemv_route(g, g->ffn_gate, m, l->ffn_gate, g->mixed, T, ffn_mpp) &&
+diff --git a/tests/test_bonsai25_attention_mpp_route.sh b/tests/test_bonsai25_attention_mpp_route.sh
+new file mode 100644
+index 00000000..c1d42935
+--- /dev/null
++++ b/tests/test_bonsai25_attention_mpp_route.sh
+@@ -0,0 +1,31 @@
++#!/bin/sh
++set -eu
++: "${BONSAI25_MODEL:?set the pinned PQ2_0 model}"
++scratch=$(mktemp -d)
++trap 'rm -rf "$scratch"' EXIT
++awk 'BEGIN { for (i=0; i<160; i++) printf " apple" }' > "$scratch/prompt"
++
++check_route() {
++    flag=$1
++    tokens=$2
++    expected=$3
++    trace="$scratch/$flag-$tokens.trace"
++    DS4_BONSAI25_FFN_MPP=0 DS4_BONSAI25_QKV_MPP=0 DS4_BONSAI25_RECURRENT_MPP=0 \
++        DS4_BONSAI25_FULL_ATTN_MPP="$flag" DS4_BONSAI25_MPP_TAILS=1 DS4_METAL_ENCODER_TIMELINE="$trace" \
++        ./ds4-bench --metal -m "$BONSAI25_MODEL" --prompt-file "$scratch/prompt" \
++        --ctx-start "$tokens" --ctx-max "$tokens" --ctx-alloc 512 --prefill-chunk "$tokens" --gen-tokens 0
++    awk -v expected="$expected" '
++        $1 == "E" { encoders++ }
++        $1 == "E" && $NF ~ /kernel_bonsai25_pq2_0_mpp_split_/ { products++ }
++        END {
++            printf "Full-attention tensors: %d/%d\n", products, expected
++            exit (encoders == 0 || products != expected)
++        }
++    ' "$trace"
++}
++
++# Four PQ2_0 projections in each of the pinned models 16 full-attention layers.
++check_route 1 32 64
++check_route 1 129 64
++check_route 0 32 0
++check_route 1 31 0
+diff --git a/tests/test_bonsai25_qkv_mpp_route.sh b/tests/test_bonsai25_qkv_mpp_route.sh
+new file mode 100644
+index 00000000..813e9de6
+--- /dev/null
++++ b/tests/test_bonsai25_qkv_mpp_route.sh
+@@ -0,0 +1,33 @@
++#!/bin/sh
++# Verify the fused QKV projection reaches TensorOps rather than FP32 fallback.
++set -eu
++
++: "${BONSAI25_MODEL:?set BONSAI25_MODEL to the pinned Metal PQ2_0 fixture}"
++scratch=$(mktemp -d)
++trap 'rm -rf "$scratch"' EXIT
++awk 'BEGIN { for (i = 0; i < 160; ++i) printf " apple" }' > "$scratch/prompt.txt"
++
++check_route() {
++    flag=$1
++    tokens=$2
++    expected=$3
++    trace="$scratch/route-$flag-$tokens.trace"
++    DS4_BONSAI25_FFN_MPP=0 DS4_BONSAI25_QKV_MPP="$flag" DS4_METAL_ENCODER_TIMELINE="$trace" \
++        ./ds4-bench --metal -m "$BONSAI25_MODEL" --prompt-file "$scratch/prompt.txt" \
++        --ctx-start "$tokens" --ctx-max "$tokens" --ctx-alloc 512 \
++        --prefill-chunk "$tokens" --gen-tokens 0
++    awk -v expected="$expected" '
++        $1 == "E" { encoders++ }
++        $1 == "E" && $NF ~ /(^|[+])kernel_bonsai25_pq2_0_mpp_split_n(32|128)($|[+])/ { launches++ }
++        END {
++            printf "PQ2_0 fused QKV TensorOps launches: %d (expected %d)\n", launches, expected
++            exit (encoders == 0 || launches != expected)
++        }
++    ' "$trace"
++}
++
++# The pinned 27B model has 48 recurrent layers with one fused QKV projection each.
++check_route 1 32 48
++check_route 1 128 48
++check_route 0 32 0
++check_route 1 31 0
+diff --git a/tests/test_bonsai25_recurrent_mpp_route.sh b/tests/test_bonsai25_recurrent_mpp_route.sh
+new file mode 100644
+index 00000000..f1aca25c
+--- /dev/null
++++ b/tests/test_bonsai25_recurrent_mpp_route.sh
+@@ -0,0 +1,42 @@
++#!/bin/sh
++# The gate and output residual grids distinguish the two TensorOps routes.
++set -eu
++
++: "${BONSAI25_MODEL:?set BONSAI25_MODEL to the pinned Metal PQ2_0 fixture}"
++scratch=$(mktemp -d)
++trap 'rm -rf "$scratch"' EXIT
++awk 'BEGIN { for (i = 0; i < 160; ++i) printf " apple" }' > "$scratch/prompt.txt"
++
++check_route() {
++    flag=$1
++    tokens=$2
++    expected=$3
++    trace="$scratch/route-$flag-$tokens.trace"
++    DS4_BONSAI25_FFN_MPP=0 DS4_BONSAI25_QKV_MPP=0 DS4_BONSAI25_RECURRENT_MPP="$flag" \
++        DS4_METAL_ENCODER_TIMELINE="$trace" \
++        ./ds4-bench --metal -m "$BONSAI25_MODEL" --prompt-file "$scratch/prompt.txt" \
++        --ctx-start "$tokens" --ctx-max "$tokens" --ctx-alloc 512 \
++        --prefill-chunk "$tokens" --gen-tokens 0
++
++    # Each residual thread handles four floats. A group has 256 threads.
++    awk -v expected="$expected" -v gate="$((tokens * 5120 / 1024))x1x1" \
++        -v output="$((tokens * 6144 / 1024))x1x1" '
++        $1 == "E" { encoders++ }
++        $1 == "E" && $NF ~ /(^|[+])kernel_bonsai25_pq2_0_mpp_split_n(32|128)($|[+])/ {
++            if ($10 == gate) gates++
++            else if ($10 == output) outputs++
++            else unexpected++
++        }
++        END {
++            printf "Recurrent TensorOps launches: gate %d, output %d (expected %d each, unexpected %d)\n",
++                   gates, outputs, expected, unexpected
++            exit (encoders == 0 || gates != expected || outputs != expected || unexpected)
++        }
++    ' "$trace"
++}
++
++# There are 48 recurrent layers in the pinned Bonsai 27B model.
++check_route 1 32 48
++check_route 1 128 48
++check_route 0 32 0
++check_route 1 31 0

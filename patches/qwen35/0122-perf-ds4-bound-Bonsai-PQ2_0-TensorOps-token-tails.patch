@@ -1,0 +1,144 @@
+From Mon Sep 17 00:00:00 2001
+From: pauleveritt <pauleveritt@me.com>
+Date: Sun, 20 Dec 2026 08:04:05 -0500
+Subject: [PATCH 122] perf(ds4): bound Bonsai PQ2_0 TensorOps token tails
+
+Pre-existing local work, exported unchanged: add bounded n32/n128 variants of the compensated PQ2_0 TensorOps product so a batch whose token count is not a multiple of the tile reaches TensorOps under DS4_BONSAI25_MPP_TAILS=1. Default dispatch is unchanged. The Metal oracle covers 33- and 508-token tails and a 129-token cancellation case under DS4_TEST_BONSAI25_MPP_TAILS=1.
+
+Upstream: not offered, fork only
+Native-change: ds4_metal.m, metal/bonsai25.metal, tests/test_bonsai25_metal.c
+Retire-when: upstream supports compensated PQ2_0 TensorOps prefill
+Carried-commits: none (authored here)
+---
+ ds4_metal.m                 | 16 ++++++++++++----
+ metal/bonsai25.metal        | 31 ++++++++++++++++++++++---------
+ tests/test_bonsai25_metal.c |  7 +++++++
+ 3 files changed, 41 insertions(+), 13 deletions(-)
+
+diff --git a/ds4_metal.m b/ds4_metal.m
+index b4ce3fb8..fbefc46e 100644
+--- a/ds4_metal.m
++++ b/ds4_metal.m
+@@ -51701,12 +51701,20 @@ int ds4_gpu_bonsai25_pq2_0_tiled_tensor(ds4_gpu_tensor *out, const ds4_gpu_tenso
+ 
+ int ds4_gpu_bonsai25_pq2_0_mpp_tensor(ds4_gpu_tensor *out, const ds4_gpu_tensor *x,
+         const void *map, uint64_t size, uint64_t off, uint32_t T, uint32_t K, uint32_t M, bool half_weights_fit) {
+-    if (!half_weights_fit || T < 32u || T % 32u || M % 64u || T > INT32_MAX || K > INT32_MAX || M > INT32_MAX) return 0;
++    if (!half_weights_fit || T < 32u || M % 64u || T > INT32_MAX || K > INT32_MAX || M > INT32_MAX) return 0;
++    const char *tails = getenv("DS4_BONSAI25_MPP_TAILS");
++    const bool allow_tails = tails && strcmp(tails, "1") == 0;
++    if (T % 32u && !allow_tails) return 0;
+     if ((!g_initialized && !ds4_gpu_init()) || !ds4_gpu_mpp_available() ||
+         !g_metal4_m5_neural_accelerators_hint) return 0;
+-    const uint32_t tile_tokens = T % 128u == 0u ? 128u : 32u;
+-    const char *name = tile_tokens == 128u ? "kernel_bonsai25_pq2_0_mpp_split_n128"
+-                                          : "kernel_bonsai25_pq2_0_mpp_split_n32";
++    const uint32_t tile_tokens = T % 128u == 0u || (allow_tails && T >= 128u) ? 128u : 32u;
++    const bool bounded = T % tile_tokens != 0u;
++    const char *name;
++    if (tile_tokens == 128u) {
++        name = bounded ? "kernel_bonsai25_pq2_0_mpp_split_bounded_n128" : "kernel_bonsai25_pq2_0_mpp_split_n128";
++    } else {
++        name = bounded ? "kernel_bonsai25_pq2_0_mpp_split_bounded_n32" : "kernel_bonsai25_pq2_0_mpp_split_n32";
++    }
+     return ds4_gpu_bonsai25_q2x_0_tiled_tensor(out, x, map, size, off, T, K, M, 128u, 34u,
+                                               name, tile_tokens, 2u * 64u * 32u * sizeof(uint16_t), true);
+ }
+diff --git a/metal/bonsai25.metal b/metal/bonsai25.metal
+index 73720411..9a0fa982 100644
+--- a/metal/bonsai25.metal
++++ b/metal/bonsai25.metal
+@@ -159,7 +159,7 @@ void bonsai25_dequantize_pq2_0_half(device const bonsai25_pq2_0_block128 *block,
+     for (short i = 0; i < 4; i++) reg[i] = half4(values[i]);
+ }
+ 
+-template<short NR1>
++template<short NR1, bool bounded = false>
+ kernel void kernel_bonsai25_pq2_0_mpp_split(
+         constant ds4_metal_args_mul_mm &args,
+         device const uchar *weights,
+@@ -176,11 +176,14 @@ kernel void kernel_bonsai25_pq2_0_mpp_split(
+     const int N = args.ne1;
+     const int row = group.y * NR0;
+     const int token = group.x * NR1;
++    const int token_base = bounded ? token : 0;
++    const int token_slice = bounded ? 0 : token;
++    const int columns = bounded ? min(N - token, (int)NR1) : N;
+ 
+     auto a0 = tensor(stage, dextents<int32_t, 2>(NK, NR0));
+     auto a1 = tensor(stage + NR0 * NK, dextents<int32_t, 2>(NK, NR0));
+-    auto b = tensor(x, dextents<int32_t, 2>(K, N), array<int, 2>({1, K}));
+-    auto lo = tensor(residual, dextents<int32_t, 2>(K, N), array<int, 2>({1, K}));
++    auto b = tensor(x + (ulong)token_base * K, dextents<int32_t, 2>(K, columns), array<int, 2>({1, K}));
++    auto lo = tensor(residual + (ulong)token_base * K, dextents<int32_t, 2>(K, columns), array<int, 2>({1, K}));
+     matmul2d<matmul2d_descriptor(NR1, NR0, NK, false, true, true,
+                  matmul2d_descriptor::mode::multiply_accumulate), execution_simdgroups<4>> mm;
+     auto sum = mm.template get_destination_cooperative_tensor<decltype(b), decltype(a0), float>();
+@@ -189,7 +192,7 @@ kernel void kernel_bonsai25_pq2_0_mpp_split(
+         if (sum.is_valid_element(i)) sum[i] = 0.0f;
+     }
+ 
+-    // The host requires full tiles. Each thread dequantizes one 16-weight
++    // The host requires full weight tiles. Each thread dequantizes one 16-weight
+     // section. Both products reuse that tile and accumulate into the same sum.
+     auto stage_weights = [&](const int k, threadgroup half *tile) {
+         const int k0 = k + (tid % 2) * 16;
+@@ -207,8 +210,8 @@ kernel void kernel_bonsai25_pq2_0_mpp_split(
+     uint next = 0;
+     for (int k = 0; k < K; k += NK) {
+         auto a = (next ? a1 : a0).slice(0, 0);
+-        auto hi_tile = b.slice(k, token);
+-        auto lo_tile = lo.slice(k, token);
++        auto hi_tile = b.slice(k, token_slice);
++        auto lo_tile = lo.slice(k, token_slice);
+         mm.run(hi_tile, a, sum);
+         mm.run(lo_tile, a, sum);
+         if (k + NK < K) {
+@@ -218,9 +221,15 @@ kernel void kernel_bonsai25_pq2_0_mpp_split(
+         threadgroup_barrier(mem_flags::mem_threadgroup);
+     }
+ 
+-    auto dst = tensor(out, dextents<int32_t, 2>(M, N), array<int, 2>({1, M}));
+-    auto tile = dst.slice(row, token);
+-    sum.store(tile);
++    if constexpr (bounded) {
++        auto dst = tensor(out + (ulong)token * M + row, dextents<int32_t, 2>(NR0, columns),
++                          array<int, 2>({1, M}));
++        sum.store(dst);
++    } else {
++        auto dst = tensor(out, dextents<int32_t, 2>(M, N), array<int, 2>({1, M}));
++        auto tile = dst.slice(row, token);
++        sum.store(tile);
++    }
+ }
+ 
+ typedef decltype(kernel_bonsai25_pq2_0_mpp_split<32>) bonsai25_mpp_split_t;
+@@ -228,6 +237,10 @@ template [[host_name("kernel_bonsai25_pq2_0_mpp_split_n32")]]
+ kernel bonsai25_mpp_split_t kernel_bonsai25_pq2_0_mpp_split<32>;
+ template [[host_name("kernel_bonsai25_pq2_0_mpp_split_n128")]]
+ kernel bonsai25_mpp_split_t kernel_bonsai25_pq2_0_mpp_split<128>;
++template [[host_name("kernel_bonsai25_pq2_0_mpp_split_bounded_n32")]]
++kernel bonsai25_mpp_split_t kernel_bonsai25_pq2_0_mpp_split<32, true>;
++template [[host_name("kernel_bonsai25_pq2_0_mpp_split_bounded_n128")]]
++kernel bonsai25_mpp_split_t kernel_bonsai25_pq2_0_mpp_split<128, true>;
+ #endif
+ 
+ // Four output rows and eight token columns per threadgroup. The scalar and
+diff --git a/tests/test_bonsai25_metal.c b/tests/test_bonsai25_metal.c
+index 9cd8e40b..7991e556 100644
+--- a/tests/test_bonsai25_metal.c
++++ b/tests/test_bonsai25_metal.c
+@@ -658,6 +658,13 @@ int main(void) {
+         check_pq2_product_with_entry(128u, 17408u, 0, 64u,
+             check_mpp_entry, "PQ2_0 TensorOps at FFN down width");
+         check_mpp_weight_range();
++        if (getenv("DS4_TEST_BONSAI25_MPP_TAILS")) {
++            check_pq2_product_with_entry(33u, 5120u, 0, 64u,
++                check_mpp_entry, "PQ2_0 TensorOps 33-token tail");
++            check_pq2_product_with_entry(508u, 256u, 0, 64u,
++                check_mpp_entry, "PQ2_0 TensorOps 508-token tail");
++            check_split_cancellation(129u, 127u);
++        }
+         check_split_cancellation(32u, 31u);
+         check_split_cancellation(128u, 127u);
+         for (uint32_t seed = 1; seed <= 4; seed++) {
