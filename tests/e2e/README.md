@@ -143,6 +143,42 @@ pinned live corpus, set `DS4_QWEN4_PREFILL_CHUNK=32` so each prompt includes an 
 batch. Run `test_bonsai25_live` with `BONSAI25_MTP_MODE=off` and again with
 `BONSAI25_MTP_MODE=auto`.
 
+#### Opt-in rounded TensorOps numerics
+
+The default TensorOps product is compensated: each K tile runs two products,
+one on the activations and one on the residual that the tensor unit drops.
+`DS4_BONSAI25_MPP_ROUNDED=1`, or the native setter
+`ds4_engine_set_bonsai25_mpp_rounded`, selects a rounded mode instead. It
+rounds each activation once to the nearest value with 10 mantissa bits and runs
+one product per tile. The mode is opt-in and off by default. Whether its
+tolerance is acceptable has not been decided; that decision is pending human
+review.
+
+The rounded mode meets the existing `3e-4` oracle bound on the random-input
+product cases. On the sparse cancellation case, the error of any one-product
+kernel can reach `2^-11` (4.88e-4 at scale 1). The oracle therefore checks that
+case against `5e-4` in rounded mode only. The compensated default keeps `3e-4`
+everywhere. Run the oracle in both modes:
+
+```bash
+DS4_TEST_BONSAI25_MPP=1 DS4_TEST_BONSAI25_MPP_TAILS=1 DS4_BONSAI25_MPP_TAILS=1 \
+  ./tests/test_bonsai25_metal
+DS4_BONSAI25_MPP_ROUNDED=1 DS4_TEST_BONSAI25_MPP=1 DS4_TEST_BONSAI25_MPP_TAILS=1 \
+  DS4_BONSAI25_MPP_TAILS=1 ./tests/test_bonsai25_metal
+```
+
+`test_bonsai25_live` prints the TensorOps launch counters for each mode, so a
+run shows which kernel actually ran. On the pinned live corpus, with every
+opt-in route enabled, the rounded mode passes with no token mismatches. Its
+worst absolute log-prob delta is 0.002826, and MTP auto still accepts 53 of 59
+drafts.
+
+A wider comparison measured the drift against the compensated default with
+teacher forcing: 96 prompts, 9,792 decode steps and 289,225 prompt tokens. One
+argmax changed, at a reference margin of 0.0002. The median of the per-prompt
+worst log-prob deltas was 0.009 and the maximum was 0.24. Median prefill was
+about 1.96x faster.
+
 ### Bonsai 2.5 CUDA MTP fixture
 
 `test_bonsai25_mtp.py` is the dedicated CUDA live fixture. It requires:
