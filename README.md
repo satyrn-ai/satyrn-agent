@@ -28,7 +28,7 @@ series in addition to the test suite.
 ## Agent package
 
 The package uses the ds4-py companion APIs at commit
-`6406374872065cc167b7bac79128a90daba096b3` with the `agent` extra. Installing it registers eight
+`a11c7aed3e857dfaafd416baa23b5ba456b062e2` with the `agent` extra. Installing it registers 19
 optional bindings through `ds4py.bindings`. Rebuild the ds4 ABI manifest after
 installing or updating the package so the new probes are recorded.
 
@@ -89,6 +89,28 @@ records the 3.037x speedup and the test conditions.
 | Drafter | `ggml-org/Qwen3.8-27B-GGUF` | `dflash-Qwen3.8-27B-Q4_0.gguf` | `a316ea527fde32c12487be7574e2db5ac2ad2a7e` | `0a994382adf17c720c9e5d4292f57344f3b445f058d3e9d5b0f601ae7d6ca3c4` |
 
 The target is not the fine-tuned model in `satyrn-ai/Qwen3.8-27B-py3.15`.
+
+## Qwen4-35B upstream migration
+
+The native pin uses `antirez/ds4` commit
+`f9d70f7b2b962523c4d93624d1ff1651153031df`. Core Qwen4-35B support now comes
+from upstream instead of duplicate Satyrn patches. Use the upstream-tested
+`Qwen4-35B-A3B-Q4_K-Routed-BF16.gguf` artifact with its BF16 n-gram table.
+The older `Qwen4-35B-A3B-Q4_K_M.gguf` stores Q5_0 n-grams and has a different
+tensor layout; it is not a supported compatibility target after this migration.
+Do not convert or substitute either artifact silently.
+
+The reviewed artifact is `antirez/qwen4-35b-a3b-gguf` revision
+`c62113c65a1619373b5da0e950ad2231e1f8192d`, size 66,253,568,128 bytes, with
+SHA-256 `9f4ec1d7a5d00d838ff14ba914076367dd5fa9e58bcb502d0b958de1673ba956`.
+
+The rebased native identities are Qwen4-35B=7, dense qwen35=8, and Bonsai25=9.
+Qwen4 uses ds4-py's native thinking, sampling, and tool templates. Satyrn still
+rejects Qwen4 embedded MTP because its think-budget logits hook currently
+forces ds4-py's `PlainStep`; an option or `EngineInfo` value is not evidence of
+active MTP. Bonsai keeps its separate tri-state `--mtp`, and dense qwen35 keeps
+DFlash. See `docs/reports/2026-12-18-qwen4-upstream-patch-retirement.md` for the
+per-patch audit and current verification limits.
 
 ## Agent CLI and TUI
 
@@ -153,7 +175,8 @@ reset these controls and counters to startup values; fork retains them.
 Standard `/save`, `/compact`, and other ds4-py commands use the same runtime.
 
 There is no `--yolo` or tool-approval option. Tools execute under ds4-py's
-unchanged ADR 0002 policy, with `--read-only` available as a workspace limit.
+unchanged tool-approval policy (ds4-py ADR 0002), with `--read-only` available
+as a workspace limit.
 
 Download both files with the Hugging Face CLI. The `--revision` option selects
 the exact repository commit.
@@ -253,6 +276,50 @@ uv run --frozen --project "$REPO" pytest \
 Use the pinned Qwen target and drafter for the separate Qwen Metal regression.
 That regression is not implied by Bonsai acceptance; see the validation report
 for its current hardware assignment.
+### Experimental Pax frontend
+
+The stock prompt-toolkit interface remains the default. Opt in to Pax explicitly
+with `--ui pax`; Satyrn uses the same project settings, CLI precedence, native
+engine configuration, and runtime controls as the stock frontend:
+
+```bash
+uv run --frozen satyrn-agent \
+  --ui pax \
+  --model "$HOME/models/Qwen3.8-27B-Q4_K_M.gguf" \
+  --lib /absolute/path/to/libds4.dylib \
+  --metal \
+  --dflash on \
+  --drafter "$HOME/models/dflash-Qwen3.8-27B-Q4_0.gguf" \
+  --think-budget 256 \
+  --seed 1 \
+  --read-only
+```
+
+For one headless prompt, add `--non-interactive --prompt "Explain this
+repository"`, or replace the prompt with `--prompt-file PATH`. Interactive Pax
+sessions do not accept an initial prompt; the launcher rejects `--prompt` and
+`--prompt-file` unless `--non-interactive` is present.
+
+Pax provides `/dflash`, `/mtp`, and `/think-budget` with the same query and update
+forms as the stock commands. Its status row reports DFlash requested/resolved
+mode and acceptance metrics. MTP status follows the stock visibility rule: it is
+hidden for an inactive automatic Qwen configuration and shown for Bonsai or an
+explicitly selected or active MTP policy.
+
+Pax starts with fresh conversation history and does not import existing stock
+sessions. Use Pax's `/resume` command to continue a Pax conversation.
+Configuration, Pax history, and native save records live under
+`${XDG_CACHE_HOME:-$HOME/.cache}/ds4py/pax`. Set `DS4_PAX_HOME` to use another
+location. The launcher uses Pax's minimal profile and disables automatic session
+naming, code mode, and speculative code mode so another agent cannot share the
+one native session.
+
+The Pax frontend rejects `--trace`, `--prefix-file`,
+`--trust-project-settings`, and rolling context paging, including
+`--context-strategy rolling`, `--context-token-budget`, and
+`--context-trim-to`. It supports one
+native session at a time without background execution. Pax remains experimental
+and opt-in; omit `--ui` or use `--ui stock` for the standard interface.
 
 ## Bonsai 2.5 on CUDA
 

@@ -115,6 +115,7 @@ def resolve_think_mode(
     *,
     think: int,
     supports_effort: bool | None,
+    model_family: ModelFamily,
 ) -> int:
     """Apply an explicit reasoning effort without changing unset behavior.
 
@@ -135,7 +136,9 @@ def resolve_think_mode(
         raise ConfigurationError("reasoning effort bindings are missing: ds4_engine_has_reasoning_effort")
     if not supports_effort:
         raise ConfigurationError("the loaded model does not support reasoning effort")
-    # HIGH is the default argument: MEDIUM effort still selects MEDIUM.  An
+    if model_family is ModelFamily.QWEN4_35B and effort is ReasoningEffort.XHIGH:
+        return int(ThinkMode.MAX)
+    # HIGH is the default argument: MEDIUM effort still selects MEDIUM. An
     # explicit matching MAX/MEDIUM remains intact for native normalization.
     if effort is ReasoningEffort.MEDIUM and think == ThinkMode.HIGH:
         return int(ThinkMode.MEDIUM)

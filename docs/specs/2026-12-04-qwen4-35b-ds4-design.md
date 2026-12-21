@@ -8,6 +8,13 @@
 | Reference | llama.cpp `59b716523f1ba73be12a9f0f51eb4c072b7fa523`, including `74e7f44650e264c311e777cd894e24f9847dc050` (`#33626`) |
 | Evidence | `~/work/satyrn-handoff/evidence/qwen4-35b` |
 
+**Superseded implementation path (2026-12-18):** core Qwen4 moved to pristine
+upstream `f9d70f7b2b962523c4d93624d1ff1651153031df`. The production artifact is
+now the upstream BF16-n-gram `Qwen4-35B-A3B-Q4_K-Routed-BF16.gguf`, not the old
+Q5_0-n-gram Q4_K_M target. The old artifact and unmeasured M4 Max custom
+optimizations are deferred by the migration report; this document remains the
+historical port design.
+
 ## 1. Intent
 
 Add the stock Qwen4-35B-A3B Q4_K_M GGUF to the existing ds4 Qwen

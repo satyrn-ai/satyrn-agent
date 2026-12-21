@@ -1,0 +1,95 @@
+From 901ecb4ac76208d2fe9d4fb18947d2a1b8050602 Mon Sep 17 00:00:00 2001
+From: Koudai Aono <koxudaxi@gmail.com>
+Date: Fri, 18 Dec 2026 22:26:48 +0900
+Subject: [PATCH 84/85] fix(ds4): deduplicate the Metal Bonsai link surface
+
+Remove the obsolete Darwin MTP staging stub now that ds4_metal.m provides the implementation, and teach the backend link audit to normalize Darwin symbols and recognize Metal providers.
+
+Upstream: not offered, fork only
+Retire-when: upstream provides an equivalent backend link-surface audit
+Carried-commits: none (authored here)
+---
+ ds4.c                              | 19 ++++---------------
+ tests/test_backend_link_surface.sh | 10 ++++++----
+ 2 files changed, 10 insertions(+), 19 deletions(-)
+
+diff --git a/ds4.c b/ds4.c
+index d412883a..f083f2e5 100644
+--- a/ds4.c
++++ b/ds4.c
+@@ -175,26 +175,15 @@ int ds4_gpu_decode_graph_counters(uint64_t *captures, uint64_t *replays) {
+ int ds4_gpu_decode_graph_island_replays(uint32_t island, uint64_t *replays) {
+     (void)island; (void)replays; return 1;
+ }
+-/* Bonsai 2.5 weight accounting and the built-in MTP staging are CUDA-only
+- * entries: the counters live beside the CUDA projections that accumulate them,
+- * and Metal keeps the Bonsai graph out at allocation (qwen35_graph_alloc), so
+- * no Bonsai entry can run here. The public session getters still name the
+- * accounting and the MTP forward still names the staging, so the Darwin link
+- * needs these definitions. They report the same "unsupported" the CPU accessor
+- * fallbacks report, and the staging entry refuses before writing anything. */
++/* Bonsai 2.5 weight accounting lives beside the CUDA projections that
++ * accumulate it, and the public session getters still name it on Darwin. Metal's
++ * MTP staging is provided by ds4_metal.m; these counters report the same
++ * "unsupported" as the CPU accessor fallbacks. */
+ int ds4_gpu_bonsai25_bw_bytes(uint64_t *ptq, uint64_t *fwht) {
+     (void)ptq; (void)fwht; return 1;
+ }
+ int ds4_gpu_bonsai25_entry_calls(uint64_t *out4) { (void)out4; return 1; }
+ int ds4_gpu_bonsai25_shape_hist(uint64_t *out5) { (void)out5; return 1; }
+-int ds4_gpu_bonsai25_mtp_stage_tensor(
+-        ds4_gpu_tensor *cat, const ds4_gpu_tensor *e, const ds4_gpu_tensor *h,
+-        const void *model_map, uint64_t model_size, uint64_t enorm_offset, uint64_t hnorm_offset,
+-        uint32_t rows, uint32_t width, float eps) {
+-    (void)cat; (void)e; (void)h; (void)model_map; (void)model_size;
+-    (void)enorm_offset; (void)hnorm_offset; (void)rows; (void)width; (void)eps;
+-    return 0;
+-}
+ int ds4_gpu_decode_graph_begin(const ds4_decode_graph_key *key) { (void)key; return -1; }
+ int ds4_gpu_decode_graph_end(const ds4_decode_graph_key *key) { (void)key; return -1; }
+ void ds4_gpu_decode_graph_abort(const ds4_decode_graph_key *key) { (void)key; }
+diff --git a/tests/test_backend_link_surface.sh b/tests/test_backend_link_surface.sh
+index b762535a..78e8928f 100755
+--- a/tests/test_backend_link_surface.sh
++++ b/tests/test_backend_link_surface.sh
+@@ -22,7 +22,7 @@ cd "$(dirname "$0")/.." || exit 1
+ CC=${CC:-cc}
+ # Families that only the CUDA chain (ds4_cuda.cu, ds4_*_cuda.cuh, cuda/mmq/)
+ # defines.  A shared-surface reference to one of these is the defect.
+-CUDA_ONLY='^(ds4_gpu_bonsai25_|ds4_bonsai25_|ds4_mmq_|ds4_gpu_ptq1_)'
++CUDA_ONLY='^_?(ds4_gpu_bonsai25_|ds4_bonsai25_|ds4_mmq_|ds4_gpu_ptq1_)'
+ 
+ tmp=$(mktemp -d) || exit 1
+ trap 'rm -rf "$tmp"' EXIT
+@@ -38,6 +38,8 @@ names_defined_in() {
+         sed -E 's/.*[^A-Za-z0-9_](ds4_[A-Za-z0-9_]+)[[:space:]]*\(.*/\1/'
+     grep -hoE 'ROCM_UNAVAILABLE_INT\((ds4_[A-Za-z0-9_]+)\)' "$@" |
+         sed -E 's/.*\((ds4_[A-Za-z0-9_]+)\).*/\1/'
++    grep -hoE '^(int|void)[[:space:]]+(ds4_[A-Za-z0-9_]+)[[:space:]]*\(' "$@" |
++        sed -E 's/.*[^A-Za-z0-9_](ds4_[A-Za-z0-9_]+)[[:space:]]*\(.*/\1/'
+ }
+ 
+ # audit <name> <object> [provider file...]
+@@ -49,8 +51,8 @@ audit() {
+         provided=$(names_defined_in "$@" | sort -u)
+     fi
+     local bad
+-    bad=$(nm -u "$object" 2>/dev/null | awk '{print $NF}' | grep -E "$CUDA_ONLY" |
+-              sort -u)
++    bad=$(nm -u "$object" 2>/dev/null | awk '{print $NF}' | sed 's/^_//' |
++              grep -E "$CUDA_ONLY" | sort -u)
+     if [ -n "$provided" ]; then
+         bad=$(printf '%s\n' "$bad" | grep -vxF -f <(printf '%s\n' "$provided") || true)
+     fi
+@@ -91,7 +93,7 @@ fi
+ 
+ if [ "$(uname -s)" = Darwin ]; then
+     if compile darwin "$tmp/ds4_darwin.o"; then
+-        audit "darwin (Metal)" "$tmp/ds4_darwin.o"
++        audit "darwin (Metal)" "$tmp/ds4_darwin.o" ds4_metal.m
+     fi
+ elif command -v "$CC" >/dev/null 2>&1; then
+     if compile darwin "$tmp/ds4_darwin.o" -D__APPLE__ -DF_NOCACHE=48 -DF_RDAHEAD=45 \
+-- 
+2.56.1
+

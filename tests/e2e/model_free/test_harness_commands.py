@@ -461,6 +461,29 @@ def test_initial_mtp_footer_query_and_updates_keep_counters_separate(
             tui.close()
 
 
+@pytest.mark.parametrize("mode", ["auto", "off"])
+def test_qwen4_mtp_on_command_is_rejected_without_changing_plain_state(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: str
+) -> None:
+    native = ScenarioFakeNative({"script": [0], "calls": [], "model_family": "qwen4_35b"})
+    with open_harness(tmp_path, native, ["--dflash", "off", "--mtp", mode], monkeypatch, interactive=True) as harness:
+        tui = make_tui(harness)
+        try:
+            state = harness.wrappers[0].controller.state
+            assert isinstance(state.step, PlainStep)
+            if mode == "auto":
+                assert "mtp" not in tui.footer.custom
+            else:
+                assert tui.footer.custom["mtp"] == "mtp: off, accept — (0/0)"
+            requested = state.mtp_requested
+            with pytest.raises(ConfigurationError, match="not supported for Qwen"):
+                asyncio.run(tui.commands.execute("/mtp on"))
+            assert state.mtp_requested is requested
+            assert isinstance(state.step, PlainStep)
+        finally:
+            tui.close()
+
+
 @pytest.mark.parametrize(
     ("command", "usage"),
     [

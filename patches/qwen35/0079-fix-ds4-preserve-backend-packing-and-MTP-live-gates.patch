@@ -1,0 +1,84 @@
+From ce630451547dea8e50812938f8fd53596d17a464 Mon Sep 17 00:00:00 2001
+From: Koudai Aono <koxudaxi@gmail.com>
+Date: Thu, 17 Dec 2026 12:02:48 +0900
+Subject: [PATCH 79/85] fix(ds4): preserve backend packing and MTP live gates
+
+Keep PQ2_0 admission Apple-only so CUDA refuses the Metal packing before graph construction, and preserve each backend's resolved multi-row verification requirement in the shared live harness.
+
+Upstream: not offered, fork only
+Retire-when: upstream carries equivalent backend admission and live gate checks
+Carried-commits: none (authored here)
+---
+ ds4.c                      |  9 +++++----
+ tests/test_bonsai25_live.c |  6 ++++--
+ tests/test_qwen35_host.c   | 12 ++++++++++++
+ 3 files changed, 21 insertions(+), 6 deletions(-)
+
+diff --git a/ds4.c b/ds4.c
+index eab8dd6d..bee70dc5 100644
+--- a/ds4.c
++++ b/ds4.c
+@@ -62523,10 +62523,11 @@ static bool qwen35_graph_dense_ok(const ds4_tensor *t) {
+     return qwen4_graph_dense_ok(t) ||
+            (t && (t->type == DS4_TENSOR_Q4_K || t->type == DS4_TENSOR_Q6_K) && (t->dim[0] % 256u) == 0) ||
+            (t && t->type == DS4_TENSOR_Q2_0 && ds4_model_is_bonsai25() &&
+-            (t->dim[0] % BONSAI25_Q2_0_BLOCK_ELEMS) == 0) ||
+-           (t && t->type == DS4_TENSOR_PQ2_0 && ds4_model_is_bonsai25() &&
+-            (t->dim[0] % BONSAI25_PQ2_0_BLOCK_ELEMS) == 0)
+-#if !defined(__APPLE__)
++            (t->dim[0] % BONSAI25_Q2_0_BLOCK_ELEMS) == 0)
++#if defined(__APPLE__)
++           || (t && t->type == DS4_TENSOR_PQ2_0 && ds4_model_is_bonsai25() &&
++               (t->dim[0] % BONSAI25_PQ2_0_BLOCK_ELEMS) == 0)
++#else
+            /* The ternary product packing is CUDA-only; a Metal build refuses
+             * it here with the packing/backend hint instead of a bare type. */
+            || (t && t->type == DS4_TENSOR_PTQ1_0 && ds4_model_is_bonsai25() &&
+diff --git a/tests/test_bonsai25_live.c b/tests/test_bonsai25_live.c
+index 69cdcbbd..4e044449 100644
+--- a/tests/test_bonsai25_live.c
++++ b/tests/test_bonsai25_live.c
+@@ -1388,7 +1388,8 @@ int main(int argc, char **argv) {
+            (unsigned long long)total_serial_calls, worst_abs,
+            worst_rel, worst_mismatch, any_truncated ? "true" : "false",
+            checked > 0 && passed == checked &&
+-           (!mtp_on || (total_offered > 0 && total_accepted > 0 && total_max_rows >= 2 && total_serial_calls == 0))
++           (!mtp_on || (total_offered > 0 && total_accepted > 0 &&
++                         total_max_rows >= (uint32_t)mtp_resolved_cap + 1u && total_serial_calls == 0))
+                ? "true" : "false");
+ 
+     free(logprobs);
+@@ -1397,5 +1398,6 @@ int main(int argc, char **argv) {
+     ds4_engine_close(engine);
+     js_free(ref);
+     return checked > 0 && passed == checked &&
+-           (!mtp_on || (total_offered > 0 && total_accepted > 0 && total_max_rows >= 2 && total_serial_calls == 0)) ? 0 : 1;
++           (!mtp_on || (total_offered > 0 && total_accepted > 0 &&
++                         total_max_rows >= (uint32_t)mtp_resolved_cap + 1u && total_serial_calls == 0)) ? 0 : 1;
+ }
+diff --git a/tests/test_qwen35_host.c b/tests/test_qwen35_host.c
+index ec329139..ac99240a 100644
+--- a/tests/test_qwen35_host.c
++++ b/tests/test_qwen35_host.c
+@@ -141,6 +141,18 @@ int main(void) {
+     expect(!qwen35_graph_weights_supported(&w), "PTQ1_0 refused by the Qwen gate");
+     g_dense[0][11].type = DS4_TENSOR_F32;
+ 
++    /* PQ2_0 has a Metal product kernel but no CUDA dispatch. The backend
++     * gate must refuse it before graph construction on non-Apple builds. */
++    g_ds4_shape.variant = DS4_VARIANT_BONSAI25;
++    g_dense[0][11].type = DS4_TENSOR_PQ2_0;
++#if defined(__APPLE__)
++    expect(qwen35_graph_dense_ok(&g_dense[0][11]), "PQ2_0 accepted by the Metal Bonsai gate");
++#else
++    expect(!qwen35_graph_dense_ok(&g_dense[0][11]), "PQ2_0 refused by the CUDA Bonsai gate");
++#endif
++    g_dense[0][11].type = DS4_TENSOR_F32;
++    g_ds4_shape.variant = DS4_VARIANT_QWEN35;
++
+ /* The CUDA model-residency margin is a budget, not a constant. The copy into
+  * device memory has no release path, so the room it leaves has to cover the
+  * graph the session allocates next -- KV plus transients, which follow the
+-- 
+2.56.1
+

@@ -1,0 +1,41 @@
+{
+  "version": 1,
+  "id": "qwen4-mtp-on",
+  "description": "Explicit embedded MTP on upstream Qwen4 is rejected while the think hook requires plain decode.",
+  "backend": "metal",
+  "native": {
+    "script": [
+      10
+    ],
+    "calls": [],
+    "model_family": "qwen4_35b"
+  },
+  "config": {
+    "mtp": "on"
+  },
+  "rounds": [
+    {
+      "prompt": "scenario",
+      "mode": "raw",
+      "max_tokens": 1,
+      "expect": {
+        "reason": "ConfigurationError: built-in MTP is not supported for Qwen",
+        "token_ids": [],
+        "native_position": 0,
+        "rng": 1,
+        "metrics": {
+          "committed_blocks": 0,
+          "drafts_offered": 0,
+          "drafts_accepted": 0,
+          "replacement_anchors": 0,
+          "discarded_tails": 0
+        },
+        "metadata": [],
+        "event_types": []
+      }
+    }
+  ],
+  "expected_branches": [
+    "policy-error"
+  ]
+}
