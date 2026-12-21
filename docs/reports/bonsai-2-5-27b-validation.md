@@ -1318,7 +1318,8 @@ is zero exactly when the removed sanitize pass would have zeroed it.
 PTQ1_0 branch was selected; every other type and the non-planar PTQ fallback keep
 it.  Quantization, dot accumulation, the non-FFMA block association, pool
 ownership, strides, dispatch, fallback, and the output layout are unchanged, and
-the activation clear stays a separate memset node.
+the activation clear stays a separate memset node. (Superseded by patch `0072`:
+the planar and fused captures now hold **2 kernels and 0 memsets**.)
 
 #### Correctness, memory, and portable gates
 
@@ -1335,7 +1336,9 @@ requires exactly **2 kernels and 1 memset**; its replay is finite and negative
 for every element.  The same test pins the non-planar fallback (`M=2`,
 `K=131072`, `N=8`) at **3 kernels**, so the sanitize launch is retained where the
 planar tile does not apply.  The graph count failed at `3 kernels and 1 memsets,
-want 2 and 1` before the fix and passes after it.
+want 2 and 1` before the fix and passes after it. (Patch `0072` later removes the
+output clear; the current planar and fused captures require 2 kernels and 0
+memsets.)
 
 Through `ds4_gpu_bonsai25_ptq1_0_mm_tensor`, six columns of one `17 x 1024`
 projection carry `+FLT_MAX`, `-FLT_MAX`, `+infinity`, `-infinity`, mixed NaN
@@ -1480,7 +1483,8 @@ is now shared by the unfused PTQ1_0 entry and the fused entry, so the activation
 clear stays one memset node and the zero-code, zero-scale, and fp16-scale
 arithmetic is the same call in both paths.  `ds4_mmq_ptq1_0_dense_vec_fwht`
 clears the output, launches the fused producer, launches that product, and does
-not retry the unfused path after a fused launch failure.
+not retry the unfused path after a fused launch failure. (Patch `0072` later
+removes the output clear, so both captures now hold 2 kernels and 0 memsets.)
 
 `ds4.c`'s `qwen4_graph_gemv` selects the fused tensor entry only for a forward
 PTQ1_0 transform whose shape both the fused grid and the planar product accept
@@ -1546,7 +1550,8 @@ each replay is finite and byte-repeatable after a new activation, and the fused
 rows differ from the untransformed product.  The unfused planar capture remains
 2 kernels and 1 memset, and the non-planar fallback (`M=2`, `K=131072`, `N=8`)
 remains 3 kernels.  Existing forward and inverse graph-transform cases continue
-to pass on the standalone path.
+to pass on the standalone path. (Patch `0072` later removes the output clear;
+the fused and unfused planar captures now hold 2 kernels and 0 memsets.)
 
 Two mutations make the contract non-vacuous.  Flipping one expected activation
 sign fails the fused forward with `differs by 5123.2 (scale 101165)`; changing
@@ -3543,3 +3548,161 @@ Two lessons worth keeping:
   269-275 ms early in the session and 281-284 ms now, about 5 %, which is larger
   than every remaining single optimization. Absolute comparisons across time are
   not evidence here.
+
+## RTX 4090 RunPod CUDA fixes and llama.cpp comparison (2026-12-20)
+
+Status: **fixes verified on the RunPod RTX 4090; MTP-on decode is at parity with
+PrismML llama.cpp on the same GPU, MTP-off decode remains about 7 % behind, and
+prefill is about 38 % ahead.** This section records the CUDA build fix, the four
+performance changes landed after main `d3a082a`, and the same-GPU comparison.
+It does not claim Metal or broader CUDA coverage.
+
+### Identity and environment
+
+| Field | Value |
+| --- | --- |
+| Outer base | `d3a082a0f18643678e79640ae6b208a02c906960` (`docs(adr): allow frontier-model consultation (#76)`) |
+| Native base | `9b2c4fa1` |
+| Native head | `f69644fc` (patches `0070`-`0074`) |
+| GPU | NVIDIA GeForce RTX 4090, 24,564 MiB, `sm_89`, RunPod Secure Cloud US-IL-1 |
+| Driver | 595.112.13 |
+| Compiler | CUDA 12.8.1, GCC 13.3.0, `make CUDA_ARCH=sm_89` (`-O3 -g -lineinfo --use_fast_math`) |
+| Host | AMD EPYC 7C13, 21 vCPU, 41 GB RAM; Linux 6.8.0-149-generic; image `runpod/pytorch:1.0.2-cu1281-torch280-ubuntu2404` |
+| Model | `Ternary-Bonsai-2.5-27B-PTQ1_0-mtp.gguf`, 6 232 818 944 bytes, SHA-256 `e0fc5f3d47b9c926d52677d303b19df356a2376614b3e1cb9973865fc04ca431` |
+| Generation | context 4096, temperature 0, seed 1, 24 tokens per prompt, 5 recorded prompts |
+| Reference | `tests/e2e/bonsai25/reference.json` |
+
+### Changes
+
+- `0070 fix(ds4): close the CUDA Qwen4 decode dispatch block`: restore the
+  closing brace lost when the narrow Q4_K/Q6_K matvec dispatch was inserted
+  before the end of the BF16-width block in `ds4_qwen4_cuda.cuh`. Without it
+  the CUDA build failed at the next template declaration.
+- `0071 perf(ds4): cache the CUDA attention tile arch check`:
+  `ds4_cuda_attn_tokentile_arch_ok` called `cudaGetDeviceProperties` on every
+  short-row attention dispatch. On this host a call measures 1.49 ms and runs
+  16 times per generated token; caching the predicate per device raised
+  MTP-off decode from ~34.5 tok/s in exploratory runs to 100.80 tok/s in the
+  five-prompt benchmark.
+- `0072 perf(ds4): drop the PTQ1_0 planar output clear`:
+  `ds4_mmq_ptq1_planar_product` zeroed the whole output before the product
+  even though the epilogue writes every element. Removing that node removes
+  9223 memsets (8.5 ms of kernel time in a 24-token decode window) and updates
+  `tests/test_cuda_q8_0_gemv.cu` to expect two kernels and no memset nodes.
+- `0073 perf(ds4): skip the CUDA mid-forward Qwen3.5 flush`: keep the
+  after-layer-1 `ds4_gpu_flush_commands()` call for Metal only; on CUDA it is
+  `cudaDeviceSynchronize` and stalls the single-stream forward. Interleaved
+  A/B moved MTP-off decode from 106.20 to 106.55 tok/s.
+- `0074 perf(ds4): tune PTQ1_0 decode geometry on Ada`: use one row per item
+  for `ncols=1` on `sm_89` (matching `sm_86`) and eight rows per CTA on Ada.
+  Interleaved four-pass medians on the final tree: ROWS=4 auto 104.38 tok/s,
+  ROWS=1 auto 106.80, ROWS=1 + rows_per_cta=8 107.60.
+
+### Final DS4 benchmark (RTX 4090, `sm_89`)
+
+One warmup plus five fresh measured executions per mode (pass 0 excluded from
+medians and ranges). Rates are total prompt tokens / total prefill time and
+total generated tokens / total decode time per execution.
+
+| MTP | Prefill tok/s, median (range) | Decode tok/s, median (range) |
+| --- | ---: | ---: |
+| off | 1265.45 (1248.19-1286.75) | 107.43 (107.10-108.15) |
+| on, three drafts, p_min 0 | 1043.00 (1022.17-1074.73) | 206.97 (205.23-207.97) |
+
+Raw measured decode rates are off `107.43, 107.12, 108.15, 107.10, 107.55`
+and on `207.97, 206.97, 207.72, 205.87, 205.23` tok/s. Every measured run
+passed all five prompts with zero token mismatches, no truncation, worst
+absolute log-probability delta `0.056940` and worst relative `0.037369`;
+the three-draft runs reported `104` offered drafts, `37` verify calls, `141`
+verify rows, `max_rows=4`, `serial_calls=0`.
+
+### Same-GPU PrismML llama.cpp comparison
+
+Official release binary `prism-b12220-41c86f7` (`llama-server` 0.7.0-dev,
+build 12220, commit `41c86f7d6`; Linux CUDA 12.8 x64 tarball, `libggml-cuda.so`
+contains `sm_89` cubins) was run on the same 4090 with the same PTQ1_0 model
+and the recorded PTQ1_0 prism `/completion` payloads from `reference.json`
+(5 prompts, 24 tokens, ctx 4096, temp 0, seed 1; 1 warmup + 5 measured passes):
+
+```bash
+LD_LIBRARY_PATH=$PWD ./llama-server \
+  -m /workspace/models/Ternary-Bonsai-2.5-27B-PTQ1_0-mtp.gguf \
+  --host 127.0.0.1 --port 18101 -ngl 99 -fa on -c 4096 --jinja \
+  --spec-type draft-mtp --spec-draft-n-max 3 --spec-draft-p-min 0 -np 1
+```
+
+MTP-off used the same command without `--spec-type ...`. The 4090 preset
+environment was `GGML_CUDA_GDN_L8P=1 GGML_CUDA_FWHT_MMQ=1
+GGML_CUDA_FWHT_MMQ_GLU=1 LLAMA_MTP_PREFILL_LEAN=1 GGML_CUDA_PTQ1_J128=0
+GGML_CUDA_ARN_PRE=0`.
+
+| Mode | DS4 median | PrismML default | PrismML preset env |
+| --- | ---: | ---: | ---: |
+| off decode tok/s | 107.43 | 114.93 (114.81-115.05) | 114.70 (111.60-114.77) |
+| off prefill tok/s | 1265.45 | 919.82 (796.23-921.85) | 911.22 (808.70-917.56) |
+| on 3 drafts decode tok/s | 206.97 | 212.19 (199.63-219.10) | 200.68 (192.10-212.60) |
+| on 3 drafts prefill tok/s | 1043.00 | 665.66 (602.06-694.24) | 786.28 (692.42-862.18) |
+
+### Gates and remaining gap
+
+`tests/test_cuda_q8_0_gemv` passed (planar and fused captures: 2 kernels, 0
+memsets), `tests/test_bonsai25_cuda` passed on the 4090, and `ds4-check --model
+qwen35` reconstructed the 77-patch series (3 common and 74 qwen35) cleanly.
+MTP-off decode remains
+about 7 % behind PrismML on the same GPU; traced per-shape accounting attributes
+the remaining gap to fixed per-launch cost across the 401 PTQ1_0 product launches
+per forward (FFN shapes 850-882 GB/s, attention shapes 700-780 GB/s, output head
+936 GB/s, average ~821 GB/s versus the 931 GB/s cold-buffer ceiling). The
+structural candidates (sharing FWHT/Q8 transforms across projections, or fusing
+parallel projections) were reviewed but not implemented; the 24-token benchmark
+also includes the one-time graph capture phase in DS4 and PrismML server-side
+timings include their own sampling window. This section makes no Metal claim
+and no throughput claim beyond the recorded RTX 4090 corpus.
+
+### Follow-up recheck: MTP auto and prefill tails (2026-12-20)
+
+A fresh RunPod RTX 4090 (pod `5ltzqsk3mq6ctv`, Secure Cloud US-IL-1, CUDA 12.8,
+driver 595.112.13, image `runpod/pytorch:1.0.2-cu1281-torch280-ubuntu2404`,
+`sm_89`) rebuilt branch `f3ab548` from the patch series and rechecked the CUDA
+behaviour corresponding to the Metal MTP/tail work on PR #90 (branch
+`feat/bonsai-2-5-27b-metal-speed-v2`). `tests/test_cuda_q8_0_gemv` and
+`tests/test_bonsai25_cuda` passed.
+
+CUDA already routes MTP verify rows through the planar multi-row PTQ1_0 kernels
+(T=1..8 use `ds4_mmq_ptq1_0_dense_vec` and `ds4_ptq1_pt_switch` cases 1..8), so
+no default change was needed. `test_bonsai25_live` passed 5/5 prompts with MTP
+off and auto, 0 token mismatches, worst absolute/relative deltas
+`0.056940`/`0.037369`, and identical generated token ids. These figures are
+single-pass per-prompt medians over the five 24-token decode prompts in one
+fresh process per mode, not the warmed-up five-execution corpus benchmark in
+the earlier 4090 table. AUTO resolved to three drafts and `p_min 0.1` (the
+earlier MTP-on benchmark used explicit three drafts, `p_min 0`). Per-prompt
+decode rates were:
+
+| MTP | Decode tok/s median (range) | Counters |
+| --- | ---: | --- |
+| off | 109.54 (101.39-109.79) | no verify calls |
+| auto | 161.51 (139.29-192.00) | 104 offered, 37 verify calls, 141 verify rows, max_rows 4, 0 serial |
+
+CUDA PTQ1_0 prefill uses adaptive MMQ tile selection. Three interleaved
+`ds4-bench` runs of the repository README cloned on the pod
+(`/workspace/satyrn-agent/README.md`) at 128/129/256/257/512/513 tokens used:
+
+```bash
+./ds4-bench --cuda -m /workspace/models/Ternary-Bonsai-2.5-27B-PTQ1_0-mtp.gguf \
+  --prompt-file /workspace/satyrn-agent/README.md \
+  --ctx-start N --ctx-max N --ctx-alloc 1024 --prefill-chunk N --gen-tokens 0
+```
+
+The single CSV row reports `prefill_tokens = N` and `prefill_tps`; each
+reported `prefill_ms` is `N / prefill_tps * 1000`. Median prefill times were
+`257.5/269.4/281.6/301.0/365.9/394.4` ms. An experimental 128-token
+head/remainder split (dense head, planar tail for remainders up to 8 rows,
+dense remainder otherwise) was a temporary uncommitted local edit to
+`ds4_bonsai25_cuda.cuh`; its off arm set
+`DS4_BONSAI25_CUDA_TAIL_SPLIT_OFF=1` and its on arm left it unset. With the
+same three-repetition protocol, median `on - off` deltas were `-2.1` ms at 129
+tokens, `+1.0` ms at 257, `-4.7` ms at 513 and `+9.9` ms at 318 (remainder 62).
+It gave no consistent gain and was reverted; no CUDA source change is in this
+PR. The CUDA MTP and prefill paths already use what the Metal fixes needed
+explicitly.

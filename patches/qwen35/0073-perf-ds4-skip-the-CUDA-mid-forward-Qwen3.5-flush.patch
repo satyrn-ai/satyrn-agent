@@ -1,0 +1,37 @@
+From Mon Sep 17 00:00:00 2001
+From: Runpod Agent <runpod@satyrn.local>
+Date: Sun, 20 Dec 2026 17:41:43 +0000
+Subject: [PATCH 73] perf(ds4): skip the CUDA mid-forward Qwen3.5 flush
+
+qwen35_graph_forward_tokens flushed the command stream after layer 1. That
+is useful on Metal, where flushing commits the command buffer, but
+ds4_gpu_flush_commands is cudaDeviceSynchronize on CUDA and stalled the
+single-stream forward while the host still had work to enqueue. Keep the
+flush on Apple only; the end-of-forward synchronization and logits readback
+still order the CUDA result.
+
+Interleaved A/B moved MTP-off decode from 106.20 to 106.55 tok/s with
+parity unchanged.
+
+Upstream: not offered, fork only
+Native-change: ds4.c compiles the after-layer-1 command flush only on Apple, leaving Metal behavior unchanged
+Retire-when: the Qwen3.5 forward uses a backend-neutral submit primitive that is cheap on CUDA
+Carried-commits: none (authored here)
+---
+ ds4.c | 2 ++
+ 1 file changed, 2 insertions(+)
+
+diff --git a/ds4.c b/ds4.c
+index c6952045..250b8e09 100644
+--- a/ds4.c
++++ b/ds4.c
+@@ -65022,7 +65022,9 @@ static bool qwen35_graph_forward_tokens(ds4_qwen4_gpu_graph *g, const ds4_model
+         if (ok) ok = qwen4_graph_apply_steering_ffn(g, il, T);
+         if (ok) ok = ds4_gpu_add_tensor(g->R, g->R, g->blk, T * E) != 0;
+         if (ok) ok = qwen35_graph_dflash_layer(g, il, pos0, T);
++#if defined(__APPLE__)
+         if (ok && il == 1u && n_trunk > 2u) ok = ds4_gpu_flush_commands() != 0;
++#endif
+     }
+     /* A verify computes every row's logits; off computes the last row's, or
+      * all of them with all_rows.  With built-in MTP on, the normalized hidden
