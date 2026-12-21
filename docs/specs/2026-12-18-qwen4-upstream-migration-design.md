@@ -188,11 +188,12 @@ change the permanent Python pin.
 
 PR 5 starts only after ds4-py PRs 1–3 merge. It updates `pyproject.toml` and
 `uv.lock` to the merged commit and changes `SatyrnAgentExtension.open_session`
-and `satyrn_agent.open` to carry the distinct boolean. It rejects rather than
-forwards explicit Qwen4 embedded MTP, while preserving non-Qwen4/default-off
-forwarding and avoiding duplicate Satyrn `--mtp`. It preserves the per-family
-sampling ownership above, updates scenarios and native E2E coverage, and
-retains the 100% branch/line coverage gate.
+and `satyrn_agent.open` to carry the distinct boolean. It initially rejects
+rather than forwards explicit Qwen4 embedded MTP, while preserving
+non-Qwen4/default-off forwarding and avoiding duplicate Satyrn `--mtp`; PR 6
+replaces that rejection with the cooperative predicate. It preserves the
+per-family sampling ownership above, updates scenarios and native E2E coverage,
+and retains the 100% branch/line coverage gate.
 
 PR 6 (PR #72) enables cooperative Qwen4 MTP: explicit `--embedded-mtp` selects
 ds4-py's `SpeculativeStep` only when the native speculative symbol exists and
