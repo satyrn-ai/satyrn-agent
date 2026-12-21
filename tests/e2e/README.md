@@ -205,7 +205,7 @@ raises `ConfigurationError` if a non-null value needs a setter the loaded
 
 ### Bonsai PQ2_0 Metal decode and transform kernels
 
-Patch `0130` routes single-token PQ2_0 products to a dedicated kernel that
+Patch `0102` routes single-token PQ2_0 products to a dedicated kernel that
 computes four weight rows per SIMD group from one shared activation-coefficient
 vector. `DS4_BONSAI25_PQ2_SINGLE_OFF=1` returns to the generic coefficient
 kernel, and `DS4_BONSAI25_PQ2_SINGLE_ROWS=1` selects the one-row variant. The
@@ -222,7 +222,7 @@ reproduces the previous output exactly. MTP-off decode of 160 tokens from a
 512-token prompt measured about 41.3 to 41.9 tok/s, against 11.6 tok/s with the
 switch off.
 
-Patch `0131` runs 1024-wide Hadamard transform blocks on a register and
+Patch `0103` runs 1024-wide Hadamard transform blocks on a register and
 shuffle kernel by default. `DS4_BONSAI25_XFORM_FAST_OFF=1`, read once, keeps
 the generic kernel. The Metal oracle compares the two kernels byte for byte on
 forward, grouped-permutation and in-place inverse transforms. The live corpus
@@ -230,7 +230,7 @@ output is identical with and without the patch. Paired compensated prefill was
 3.0% to 4.3% faster at the median for 255 to 4096 tokens, with byte-identical
 final logits.
 
-Patch `0132` routes two-token PQ2_0 verify, the built-in MTP shape, to the
+Patch `0104` routes two-token PQ2_0 verify, the built-in MTP shape, to the
 four-row-per-SIMD-group kernel by default. `DS4_BONSAI25_VERIFY2_ROWS=0`
 restores the generic coefficient kernel and `=2` selects two rows per SIMD
 group; the environment is read once. The verify kernels are not bit-identical
@@ -241,7 +241,7 @@ on the M5 Max measured median 46.60 tok/s with MTP auto against 42.04 tok/s
 with MTP off and 17.41 tok/s with `VERIFY2_ROWS=0`; tokens matched in every
 arm.
 
-Patch `0133` splits an unaligned TensorOps prefill product above 128 tokens,
+Patch `0105` splits an unaligned TensorOps prefill product above 128 tokens,
 with `DS4_BONSAI25_MPP_TAILS=1`, into an aligned 128-token-tile head and a
 32-token-tile remainder, or on the decode coefficient kernels for remainders
 of eight rows or fewer. `DS4_BONSAI25_MPP_TAIL_SPLIT_OFF=1` keeps the single
@@ -254,16 +254,16 @@ mismatches, 53 of 59 drafts). Paired M5 Max prefill medians: 129 tokens
 672.3 -> 590.1 ms and 408.8 -> 373.1 ms; 513 tokens 1248.6 -> 1136.8 ms and
 740.4 -> 702.0 ms. The split is not bit-identical for remainders of eight rows
 or fewer; for remainders above eight rows the oracle now checks split and
-unsplit outputs byte for byte (`0134`).
+unsplit outputs byte for byte (`0106`).
 
-Patch `0135` removes the dead bounded template parameter and duplicate
+Patch `0107` removes the dead bounded template parameter and duplicate
 pipeline names from the compensated TensorOps kernel, and reduces the launch
-statistics to `[rounded][n128]`. Patch `0136` makes all six route scripts clear
+statistics to `[rounded][n128]`. Patch `0108` makes all six route scripts clear
 inherited Metal switches, replaces the undefined decode-harness interface in
 the verify2 route script with the pinned live harness, and adds the route
-Makefile targets. Patch `0138` caches the route environment switches once per
+Makefile targets. Patch `0110` caches the route environment switches once per
 process and drops the unreachable verify-row clause from the full-attention
-route gates. Patch `0139` prints a load-time line naming any eligible weight
+route gates. Patch `0111` prints a load-time line naming any eligible weight
 range refused by the binary16 fit check and replaces the hand-written route
 suffix checks with one static table.
 

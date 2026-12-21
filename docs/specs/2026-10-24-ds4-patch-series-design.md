@@ -211,7 +211,8 @@ and live gates. The exact PQ2_0 artifact passes MTP-off/on parity, two-row and
 wider verification, and the Satyrn live matrix passes. PTQ1_0 on Metal is
 explicitly refused. `0079` keeps PQ2_0 refused on CUDA and requires each
 backend's resolved MTP draft cap plus one verification row in the shared live
-harness. `0080` shares one named command-buffer dispatcher between DFlash and
+harness, and reports accepted drafts, discarded tails and committed blocks
+from the checked counter delta. `0080` shares one named command-buffer dispatcher between DFlash and
 Bonsai. `0081` updates the backend coverage comments, and `0082` guards the
 corresponding Metal-only product call on CUDA. `0083` keeps the packing
 diagnostics accurate on both backends. `0084` removes the obsolete Darwin MTP
@@ -224,7 +225,7 @@ Blackwell CUDA AUTO `3/0.1` live gate remains pending on matching hardware, so
 the Bonsai design status must not become `Implemented` yet. Patch `0078` folds
 the native contract documentation correction and accepted-draft cache-position
 fix into the final Metal patch and carries the standard trailers. The generated
-series now contains 113 qwen35 patches; export refreshes generated `From` and
+series now contains 112 qwen35 patches; export refreshes generated `From` and
 stable `[PATCH n]` headers without hand-editing or renumbering earlier work.
 
 ### 2.5 Bonsai Metal performance
@@ -237,23 +238,22 @@ is made. The fp16 experiment was removed during review rather than relaxing the
 recorded tolerance. The shipped Q2_0 and PQ2_0 paths keep their existing
 `2e-4` and `3e-4` synthetic oracles respectively.
 
-Patches `0091`–`0101` build and route the opt-in TensorOps and MTP work.
+Patches `0091`–`0100` build and route the opt-in TensorOps and MTP work.
 `0091` adds compensated PQ2_0 TensorOps prefill for FFN projections (opt-in
-`DS4_BONSAI25_FFN_MPP=1`); `0092` reports accepted drafts and discarded tails in
-the Bonsai live parity harness; `0093` preserves PQ2 weight range in TensorOps
-and adds the FFN route script; `0094` validates PQ2 half staging once at model
-load; `0095` bounds TensorOps token tails under `DS4_BONSAI25_MPP_TAILS=1`;
-`0096` routes fused QKV, recurrent gate/output and full-attention projections
+`DS4_BONSAI25_FFN_MPP=1`); `0092` preserves PQ2 weight range in TensorOps
+and adds the FFN route script; `0093` validates PQ2 half staging once at model
+load; `0094` bounds TensorOps token tails under `DS4_BONSAI25_MPP_TAILS=1`;
+`0095` routes fused QKV, recurrent gate/output and full-attention projections
 through TensorOps under `DS4_BONSAI25_QKV_MPP=1`,
-`DS4_BONSAI25_RECURRENT_MPP=1` and `DS4_BONSAI25_FULL_ATTN_MPP=1`; `0097`
-shares the FFN gate/up residual under `DS4_BONSAI25_FFN_MPP_REUSE=1`; `0098`
+`DS4_BONSAI25_RECURRENT_MPP=1` and `DS4_BONSAI25_FULL_ATTN_MPP=1`; `0096`
+shares the FFN gate/up residual under `DS4_BONSAI25_FFN_MPP_REUSE=1`; `0097`
 adds the opt-in two-token PQ2_0 verify kernels (`DS4_BONSAI25_VERIFY2_ROWS=2`
-or `4`); `0099` drains Metal autoreleases for C callers; `0100` guards
-TensorOps tail stores; and `0101` splits compensated TensorOps tiles by token.
-The `0101` token-tile split makes no bit-identity claim: the oracle keeps the
+or `4`); `0098` drains Metal autoreleases for C callers; `0099` guards
+TensorOps tail stores; and `0100` splits compensated TensorOps tiles by token.
+The `0100` token-tile split makes no bit-identity claim: the oracle keeps the
 unchanged `3e-4` bound and the live corpus tokens are unchanged.
 
-Patch `0102` adds an opt-in rounded PQ2_0 TensorOps prefill mode
+Patch `0101` adds an opt-in rounded PQ2_0 TensorOps prefill mode
 (`DS4_BONSAI25_MPP_ROUNDED=1`). It is off by default. It meets `3e-4` on the
 random-input product cases. In rounded mode only, the sparse cancellation case
 is checked against `5e-4`, because a single product can be off by `2^-11`
@@ -261,40 +261,41 @@ there. The compensated default keeps `3e-4`. Whether this mode's tolerance is
 acceptable is pending human review; see `tests/e2e/README.md` for the measured
 drift.
 
-Patch `0103` makes a four-row single-token PQ2_0 decode kernel the default
+Patch `0102` makes a four-row single-token PQ2_0 decode kernel the default
 (`DS4_BONSAI25_PQ2_SINGLE_OFF=1` restores the coefficient kernel). It equals its
 one-row variant bit for bit. Against the coefficient kernel it keeps the live
 tokens and drafts, with log-probs about 1e-6 to 1e-5 apart. The live tolerance
 and reference are unchanged.
 
-Patch `0104` makes a register kernel the default for 1024-wide Bonsai
+Patch `0103` makes a register kernel the default for 1024-wide Bonsai
 transforms (`DS4_BONSAI25_XFORM_FAST_OFF=1` restores the generic kernel). The
 oracle pins it to the generic kernel byte for byte.
 
-Patch `0105` makes the four-row-per-SIMD-group two-token verify kernel the MTP
+Patch `0104` makes the four-row-per-SIMD-group two-token verify kernel the MTP
 default (`DS4_BONSAI25_VERIFY2_ROWS=0` restores the generic kernel; `=2`
 selects two rows per SIMD group). It keeps the live tokens and drafts but is
 not bit-identical to the generic kernel. The live tolerance and reference are
 unchanged.
 
-Patch `0106` splits an unaligned TensorOps prefill product above 128 tokens
+Patch `0105` splits an unaligned TensorOps prefill product above 128 tokens
 into an aligned head and a small-tile remainder
 (`DS4_BONSAI25_MPP_TAIL_SPLIT_OFF=1` restores the single product). It keeps
 the top token, is byte-identical above eight remainder rows (pinned by the
 oracle), and is not bit-identical when the remainder has eight rows or fewer.
 The live tolerance and reference are unchanged.
 
-Patches `0107`–`0112` are the PR 90 review fixes: `0107` pins the split/unsplit
-byte identity for remainders above eight rows; `0108` removes the dead bounded
+Patches `0106`–`0111` are the PR 90 review fixes: `0106` pins the split/unsplit
+byte identity for remainders above eight rows; `0107` removes the dead bounded
 TensorOps kernel specialization and reduces the launch counters to
-`[rounded][n128]`; `0109` clears inherited Metal switches in the route scripts
-and wires Makefile targets for the route set and the live verify2 route; `0110`
+`[rounded][n128]`; `0108` clears inherited Metal switches in the route scripts
+and wires Makefile targets for the route set and the live verify2 route; `0109`
 passes the load-time half-weight fit flags into the TensorOps pair and
-documents its refusal contract; `0111` caches the TensorOps route switches and
+documents its refusal contract; `0110` caches the TensorOps route switches and
 drops the unreachable verify-row clause from the full-attention gates; and
-`0112` reports a load-time diagnostic when an enabled route refuses a weight
-range and tables the route suffixes. `0113` splits the shared Metal-oracle support
-and TensorOps checks into focused modules without changing their assertions.
+`0111` reports a load-time diagnostic when an enabled route refuses a weight
+range and tables the route suffixes. `0112` splits the shared Metal-oracle support
+and TensorOps checks into focused modules, preserves their quality compiler
+flags and header dependencies, and adds non-finite fault injection.
 
 ## 3. Goals, non-goals, anti-goals
 

@@ -1,7 +1,7 @@
 From Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Roch=C3=A9=20Compaan?= <roche@upfrontsoftware.co.za>
 Date: Mon, 21 Dec 2026 17:05:57 +0200
-Subject: [PATCH 113] refactor(ds4): split Bonsai Metal oracle modules
+Subject: [PATCH 112] refactor(ds4): split Bonsai Metal oracle modules
 
 Separate shared independent packing support and TensorOps route oracles from the transform and graph runner while preserving the existing test entry point.
 
@@ -9,31 +9,39 @@ Upstream: not offered, fork only
 Retire-when: upstream adopts an equivalent focused Bonsai Metal test structure
 Carried-commits: none (authored here)
 ---
- Makefile                              |   2 +-
- tests/test_bonsai25_metal.c           | 943 ++++++--------------------
+ Makefile                              |   8 +-
+ tests/test_bonsai25_metal.c           | 954 ++++++--------------------
  tests/test_bonsai25_metal.h           |  39 ++
  tests/test_bonsai25_metal_support.c   | 165 +++++
- tests/test_bonsai25_tensorops_metal.c | 379 +++++++++++
- 5 files changed, 794 insertions(+), 734 deletions(-)
+ tests/test_bonsai25_tensorops_metal.c | 379 ++++++++++
+ 5 files changed, 813 insertions(+), 732 deletions(-)
  create mode 100644 tests/test_bonsai25_metal.h
  create mode 100644 tests/test_bonsai25_metal_support.c
  create mode 100644 tests/test_bonsai25_tensorops_metal.c
 
 diff --git a/Makefile b/Makefile
-index 43033413..406ee3d2 100644
+index 43033413..476bafa4 100644
 --- a/Makefile
 +++ b/Makefile
-@@ -957,7 +957,7 @@ endif
- tests/test_bonsai25_metal.o: tests/test_bonsai25_metal.c tests/bonsai25_test.h ds4_gpu.h
+@@ -954,10 +954,14 @@ test-bonsai25-mtp-cuda: tests/test_bonsai25_mtp_cuda
+ 	BONSAI25_MTP_MODEL="$(BONSAI25_MTP_MODEL)" ./tests/test_bonsai25_mtp_cuda $(BONSAI25_PLAIN_MODEL)
+ endif
+ 
+-tests/test_bonsai25_metal.o: tests/test_bonsai25_metal.c tests/bonsai25_test.h ds4_gpu.h
++tests/test_bonsai25_metal.o: tests/test_bonsai25_metal.c tests/test_bonsai25_metal.h tests/bonsai25_test.h ds4_gpu.h
  	$(CC) $(QUALITY_CFLAGS) -D_GNU_SOURCE -I. -c -o $@ $<
  
 -tests/test_bonsai25_metal: tests/test_bonsai25_metal.o tests/bonsai25_test.o $(CORE_OBJS)
-+tests/test_bonsai25_metal: tests/test_bonsai25_metal.o tests/test_bonsai25_metal_support.o tests/test_bonsai25_tensorops_metal.o tests/bonsai25_test.o $(CORE_OBJS)
++BONSAI25_METAL_TEST_OBJS = tests/test_bonsai25_metal_support.o tests/test_bonsai25_tensorops_metal.o
++$(BONSAI25_METAL_TEST_OBJS): tests/%.o: tests/%.c tests/test_bonsai25_metal.h tests/bonsai25_test.h ds4_gpu.h
++	$(CC) $(QUALITY_CFLAGS) -D_GNU_SOURCE -I. -c -o $@ $<
++
++tests/test_bonsai25_metal: tests/test_bonsai25_metal.o $(BONSAI25_METAL_TEST_OBJS) tests/bonsai25_test.o $(CORE_OBJS)
  	$(CC) $(filter-out -ffast-math,$(CFLAGS)) -o $@ $^ $(METAL_LDLIBS)
  
  .PHONY: test-bonsai25-metal
 diff --git a/tests/test_bonsai25_metal.c b/tests/test_bonsai25_metal.c
-index d1adfeed..fb0c9f71 100644
+index d1adfeed..095be720 100644
 --- a/tests/test_bonsai25_metal.c
 +++ b/tests/test_bonsai25_metal.c
 @@ -1,6 +1,5 @@
@@ -44,7 +52,14 @@ index d1adfeed..fb0c9f71 100644
  
  #include <math.h>
  #include <stdint.h>
-@@ -14,85 +13,33 @@
+@@ -8,91 +7,40 @@
+ #include <stdlib.h>
+ #include <string.h>
+ #include <sys/mman.h>
++#include <sys/wait.h>
+ #include <unistd.h>
+ 
+ /* Metal Bonsai operators. Expected values are computed independently in
   * double precision; removing a sign, reversing a transform, or changing the
   * Q2_0 group geometry must make these checks fail. */
  
@@ -145,7 +160,7 @@ index d1adfeed..fb0c9f71 100644
      for (uint32_t r = 0; r < rows; r++) {
          double *target = grouped ? permuted : row;
          for (uint32_t i = 0; i < width; i++) {
-@@ -106,14 +53,14 @@ static void check_transform(uint32_t rows, uint32_t block, int grouped) {
+@@ -106,14 +54,14 @@ static void check_transform(uint32_t rows, uint32_t block, int grouped) {
          if (grouped) memcpy(row, permuted, (uint64_t)width * sizeof(double));
          bonsai25_sign_ref(row, width, signs);
          for (uint32_t b = 0; b < width / block; b++) bonsai25_fwht_ref(row + (uint64_t)b * block, block, false);
@@ -162,7 +177,7 @@ index d1adfeed..fb0c9f71 100644
      }
      ds4_gpu_tensor_free(gs);
      ds4_gpu_tensor_free(gi);
-@@ -147,16 +94,16 @@ static void run_transform_1024(const float *x, ds4_gpu_tensor *gs, uint32_t rows
+@@ -147,16 +95,16 @@ static void run_transform_1024(const float *x, ds4_gpu_tensor *gs, uint32_t rows
                                 int mode, float *got) {
      const uint64_t n = (uint64_t)rows * width;
      const int effective = mode < 0 ? transform_env_fast() : mode;
@@ -185,7 +200,7 @@ index d1adfeed..fb0c9f71 100644
      if (!in_place) ds4_gpu_tensor_free(go);
      ds4_gpu_tensor_free(gx);
  }
-@@ -164,21 +111,21 @@ static void run_transform_1024(const float *x, ds4_gpu_tensor *gs, uint32_t rows
+@@ -164,21 +112,21 @@ static void run_transform_1024(const float *x, ds4_gpu_tensor *gs, uint32_t rows
  static void check_transform_fast(uint32_t rows, uint32_t width, uint32_t hd, uint32_t nk, uint32_t rep,
                                   int inverse, int in_place) {
      const uint64_t n = (uint64_t)rows * width;
@@ -216,7 +231,7 @@ index d1adfeed..fb0c9f71 100644
      ds4_gpu_tensor_free(gs);
      free(signs);
      free(fast);
-@@ -187,9 +134,9 @@ static void check_transform_fast(uint32_t rows, uint32_t width, uint32_t hd, uin
+@@ -187,9 +135,9 @@ static void check_transform_fast(uint32_t rows, uint32_t width, uint32_t hd, uin
  }
  
  static void check_transforms_fast(void) {
@@ -229,7 +244,7 @@ index d1adfeed..fb0c9f71 100644
      check_transform_fast(37u, 5120u, 0, 0, 0, 0, 0);
      check_transform_fast(512u, 17408u, 0, 0, 0, 0, 0);
      check_transform_fast(33u, 6144u, 128u, 16u, 3u, 0, 0);
-@@ -197,16 +144,16 @@ static void check_transforms_fast(void) {
+@@ -197,16 +145,16 @@ static void check_transforms_fast(void) {
      check_transform_fast(5u, 1024u, 0, 0, 0, 0, 1);
      float x[64], signs[64];
      for (uint32_t i = 0; i < 64; i++) {
@@ -253,7 +268,7 @@ index d1adfeed..fb0c9f71 100644
      ds4_gpu_tensor_free(go);
      ds4_gpu_tensor_free(gs);
      ds4_gpu_tensor_free(gx);
-@@ -215,106 +162,62 @@ static void check_transforms_fast(void) {
+@@ -215,106 +163,62 @@ static void check_transforms_fast(void) {
  static void check_refusals(void) {
      const uint32_t rows = 2, width = 64, block = 16;
      float x[rows * width], signs[width];
@@ -400,7 +415,7 @@ index d1adfeed..fb0c9f71 100644
          xf[i] = (float)x[i];
      }
      for (uint32_t i = 0; i < cols; i++) {
-@@ -326,32 +229,32 @@ static void check_q2_graph(uint32_t tokens, int fault) {
+@@ -326,32 +230,32 @@ static void check_q2_graph(uint32_t tokens, int fault) {
          signs[cols / 2u] ^= 1u;
          sign_floats[cols / 2u] = signs[cols / 2u] ? 1.0f : -1.0f;
      }
@@ -443,7 +458,7 @@ index d1adfeed..fb0c9f71 100644
      }
      ds4_gpu_tensor_free(go);
      ds4_gpu_tensor_free(gs);
-@@ -381,88 +284,28 @@ static void check_q2_products(void) {
+@@ -381,88 +285,28 @@ static void check_q2_products(void) {
      unsetenv("DS4_BONSAI25_COEFF_OFF");
  }
  
@@ -547,7 +562,7 @@ index d1adfeed..fb0c9f71 100644
                                               UINT32_MAX, UINT32_MAX, UINT32_MAX), "PQ2_0 overflowing shape");
      ds4_gpu_tensor_free(small);
      ds4_gpu_tensor_free(go);
-@@ -479,11 +322,11 @@ static int pq2_single_env_rows(void) {
+@@ -479,11 +323,11 @@ static int pq2_single_env_rows(void) {
  static void run_pq2_single(const float *xf, uint32_t cols, uint32_t rows, uint32_t guard, float sentinel,
                             int expect_rows, float *got, const char *label) {
      for (uint32_t i = 0; i < rows + guard; i++) got[i] = sentinel;
@@ -562,7 +577,7 @@ index d1adfeed..fb0c9f71 100644
              label);
      if (ds4_gpu_bonsai25_pq2_single_launches(1) - one != (expect_rows == 1) ||
          ds4_gpu_bonsai25_pq2_single_launches(4) - four != (expect_rows == 4)) {
-@@ -492,9 +335,9 @@ static void run_pq2_single(const float *xf, uint32_t cols, uint32_t rows, uint32
+@@ -492,9 +336,9 @@ static void run_pq2_single(const float *xf, uint32_t cols, uint32_t rows, uint32
                  (unsigned long long)(ds4_gpu_bonsai25_pq2_single_launches(4) - four), expect_rows);
          exit(1);
      }
@@ -574,7 +589,7 @@ index d1adfeed..fb0c9f71 100644
      }
      ds4_gpu_tensor_free(go);
      ds4_gpu_tensor_free(gx);
-@@ -504,40 +347,40 @@ static void check_pq2_single(uint32_t cols, uint32_t rows, int recorded) {
+@@ -504,40 +348,40 @@ static void check_pq2_single(uint32_t cols, uint32_t rows, int recorded) {
      const uint32_t guard = 16u;
      const float sentinel = 12345.0f;
      char label[128];
@@ -635,7 +650,7 @@ index d1adfeed..fb0c9f71 100644
      free(got);
      free(four);
      free(one);
-@@ -547,12 +390,12 @@ static void check_pq2_single(uint32_t cols, uint32_t rows, int recorded) {
+@@ -547,12 +391,12 @@ static void check_pq2_single(uint32_t cols, uint32_t rows, int recorded) {
  }
  
  static void check_pq2_single_products(void) {
@@ -653,7 +668,7 @@ index d1adfeed..fb0c9f71 100644
              "single-token refusals change nothing");
      check_pq2_single(5120u, 64u, 0);
      check_pq2_single(5120u, 13u, 0);
-@@ -589,13 +432,13 @@ static void run_pq2_verify2(const float *xf, uint32_t cols, uint32_t rows, int s
+@@ -589,13 +433,13 @@ static void run_pq2_verify2(const float *xf, uint32_t cols, uint32_t rows, int s
      const float sentinel = 12345.0f;
      const uint64_t n = 2u * (uint64_t)rows;
      const int expect = setting < 0 ? verify2_env_rows() : setting;
@@ -671,7 +686,7 @@ index d1adfeed..fb0c9f71 100644
                                               0, 2u, cols, rows), label);
      if (ds4_gpu_bonsai25_verify2_launches(2) - two != (uint64_t)(expect == 2) ||
          ds4_gpu_bonsai25_verify2_launches(4) - four != (uint64_t)(expect == 4)) {
-@@ -604,9 +447,9 @@ static void run_pq2_verify2(const float *xf, uint32_t cols, uint32_t rows, int s
+@@ -604,9 +448,9 @@ static void run_pq2_verify2(const float *xf, uint32_t cols, uint32_t rows, int s
                  (unsigned long long)(ds4_gpu_bonsai25_verify2_launches(4) - four), expect);
          exit(1);
      }
@@ -683,7 +698,7 @@ index d1adfeed..fb0c9f71 100644
      }
      ds4_gpu_tensor_free(go);
      ds4_gpu_tensor_free(gx);
-@@ -615,21 +458,21 @@ static void run_pq2_verify2(const float *xf, uint32_t cols, uint32_t rows, int s
+@@ -615,21 +459,21 @@ static void run_pq2_verify2(const float *xf, uint32_t cols, uint32_t rows, int s
  static void check_pq2_verify2_case(uint32_t cols, uint32_t rows, int recorded) {
      const uint64_t n = 2u * (uint64_t)rows;
      char label[128];
@@ -715,7 +730,7 @@ index d1adfeed..fb0c9f71 100644
                                             want + (uint64_t)t * rows, rows, cols),
                  "independent PQ2_0 two-token reference");
      }
-@@ -639,13 +482,13 @@ static void check_pq2_verify2_case(uint32_t cols, uint32_t rows, int recorded) {
+@@ -639,13 +483,13 @@ static void check_pq2_verify2_case(uint32_t cols, uint32_t rows, int recorded) {
          snprintf(label, sizeof(label), "PQ2_0 verify mode %d cols=%u rows=%u",
                   settings[i], cols, rows);
          run_pq2_verify2(xf, cols, rows, settings[i], got, label);
@@ -732,7 +747,7 @@ index d1adfeed..fb0c9f71 100644
              "PQ2_0 verify default matches the selected mode bit for bit");
      free(forced);
      free(got);
-@@ -656,20 +499,20 @@ static void check_pq2_verify2_case(uint32_t cols, uint32_t rows, int recorded) {
+@@ -656,20 +500,20 @@ static void check_pq2_verify2_case(uint32_t cols, uint32_t rows, int recorded) {
  
  static void check_pq2_verify2_products(void) {
      const int env_rows = verify2_env_rows();
@@ -760,7 +775,7 @@ index d1adfeed..fb0c9f71 100644
              "PQ2_0 verify case restores the environment");
  }
  
-@@ -677,10 +520,10 @@ static void check_mtp_stage(void) {
+@@ -677,10 +521,10 @@ static void check_mtp_stage(void) {
      const uint32_t rows = 2, width = 8;
      float e[rows * width], h[rows * width], got[rows * 2u * width];
      double want[rows * 2u * width];
@@ -774,7 +789,7 @@ index d1adfeed..fb0c9f71 100644
      }
      for (uint32_t i = 0; i < width; i++) {
          weights[i] = 0.5f + 0.125f * i;
-@@ -699,16 +542,16 @@ static void check_mtp_stage(void) {
+@@ -699,16 +543,16 @@ static void check_mtp_stage(void) {
              want[r * 2u * width + width + i] = h[r * width + i] * ih * weights[width + i];
          }
      }
@@ -797,7 +812,7 @@ index d1adfeed..fb0c9f71 100644
                                                 0, width * sizeof(float), rows, width, eps),
              "MTP stage refuses a short output");
      ds4_gpu_tensor_free(small);
-@@ -722,35 +565,35 @@ static void check_mtp_stage(void) {
+@@ -722,35 +566,35 @@ static void check_mtp_stage(void) {
   * CUDA-only PTQ1_0 cases are unchanged. */
  static void check_q2_tiled(uint32_t tokens, uint32_t cols, uint32_t rows) {
      const uint64_t packed_bytes = (uint64_t)rows * (cols / 64u) * 18u;
@@ -848,7 +863,7 @@ index d1adfeed..fb0c9f71 100644
      ds4_gpu_tensor_free(go);
      ds4_gpu_tensor_free(gx);
      free(got);
-@@ -761,49 +604,49 @@ static void check_q2_tiled(uint32_t tokens, uint32_t cols, uint32_t rows) {
+@@ -761,49 +605,49 @@ static void check_q2_tiled(uint32_t tokens, uint32_t cols, uint32_t rows) {
  }
  
  static void check_pq2_product(uint32_t tokens, uint32_t cols, int recorded) {
@@ -918,7 +933,7 @@ index d1adfeed..fb0c9f71 100644
              "tiled overflowing shape");
      ds4_gpu_tensor_free(small);
      ds4_gpu_tensor_free(go);
-@@ -833,340 +676,6 @@ static void check_tiled_products(void) {
+@@ -833,341 +677,23 @@ static void check_tiled_products(void) {
      check_tiled_refusals();
  }
  
@@ -962,7 +977,15 @@ index d1adfeed..fb0c9f71 100644
 -        fprintf(stderr, "bonsai metal: %s split %llu products, expected %llu\n", what,
 -                (unsigned long long)splits, (unsigned long long)(split ? products : 0u));
 -        exit(1);
--    }
++static void check_nonfinite_oracle(void) {
++    const pid_t child = fork();
++    bonsai25_metal_require(child >= 0, "non-finite oracle fork");
++    if (child == 0) {
++        const float got = NAN;
++        const double want = 0.0;
++        bonsai25_metal_check_close(&got, &want, 1, 3e-4, "non-finite fault injection");
++        _exit(0);
+     }
 -    for (int r = 0; r < 2; r++) {
 -        for (int w = 0; w < 2; w++) {
 -            const uint64_t want = want_products[r][w];
@@ -1254,12 +1277,18 @@ index d1adfeed..fb0c9f71 100644
 -    mpp_expect_split = ds4_gpu_bonsai25_mpp_tail_split_set(-1);
 -    require(mpp_expect_split == mpp_env_split(), "tail split setter restores the environment");
 -    rng_state = saved_rng;
--}
--
++    int status = 0;
++    bonsai25_metal_require(waitpid(child, &status, 0) == child, "non-finite oracle wait");
++    bonsai25_metal_require(WIFEXITED(status) && WEXITSTATUS(status) != 0,
++                           "non-finite fault injection must fail the oracle");
+ }
+ 
  int main(void) {
++    check_nonfinite_oracle();
      check_transforms();
      check_transforms_fast();
-@@ -1175,42 +684,10 @@ int main(void) {
+     check_refusals();
+@@ -1175,42 +701,10 @@ int main(void) {
      check_pq2_products();
      check_pq2_verify2_products();
      check_tiled_products();

@@ -1,7 +1,7 @@
 From Mon Sep 17 00:00:00 2001
 From: pauleveritt <pauleveritt@me.com>
 Date: Sun, 20 Dec 2026 08:46:53 -0500
-Subject: [PATCH 99] fix(ds4): drain Metal autoreleases for C callers
+Subject: [PATCH 98] fix(ds4): drain Metal autoreleases for C callers
 
 Drain local autorelease pools in the tensor accessors and batch command entry points so plain C callers and worker threads do not accumulate session buffers until thread exit. Add a model-backed session leak regression test.
 

@@ -1,7 +1,7 @@
 From Mon Sep 17 00:00:00 2001
 From: pauleveritt <pauleveritt@me.com>
 Date: Sun, 20 Dec 2026 08:46:12 -0500
-Subject: [PATCH 97] perf(ds4): share the Bonsai FFN gate/up TensorOps
+Subject: [PATCH 96] perf(ds4): share the Bonsai FFN gate/up TensorOps
  residual
 
 Under DS4_BONSAI25_FFN_MPP=1 and DS4_BONSAI25_FFN_MPP_REUSE=1, transform the FFN input once and reuse the TF32 residual between the gate and up products. Add a profiling split for the residual launch.

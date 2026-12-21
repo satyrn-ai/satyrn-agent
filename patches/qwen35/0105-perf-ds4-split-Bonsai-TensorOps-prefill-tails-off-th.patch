@@ -1,7 +1,7 @@
 From Mon Sep 17 00:00:00 2001
 From: pauleveritt <pauleveritt@me.com>
 Date: Sun, 20 Dec 2026 16:10:51 -0500
-Subject: [PATCH 106] perf(ds4): split Bonsai TensorOps prefill tails off
+Subject: [PATCH 105] perf(ds4): split Bonsai TensorOps prefill tails off
  the 128-token tile
 
 With DS4_BONSAI25_MPP_TAILS=1, a PQ2_0 TensorOps prefill product above

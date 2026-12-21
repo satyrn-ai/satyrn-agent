@@ -1,7 +1,7 @@
 From Mon Sep 17 00:00:00 2001
 From: pauleveritt <pauleveritt@me.com>
 Date: Sun, 20 Dec 2026 16:32:47 -0500
-Subject: [PATCH 108] refactor(ds4): drop the dead bounded TensorOps
+Subject: [PATCH 107] refactor(ds4): drop the dead bounded TensorOps
  specialization (R1-3)
 
 The compensated TensorOps kernel already clamps each SIMD group to the

@@ -1,7 +1,7 @@
 From Mon Sep 17 00:00:00 2001
 From: pauleveritt <pauleveritt@me.com>
 Date: Sun, 20 Dec 2026 08:49:17 -0500
-Subject: [PATCH 104] perf(ds4): default 1024-wide Bonsai transforms to a
+Subject: [PATCH 103] perf(ds4): default 1024-wide Bonsai transforms to a
  register kernel
 
 Run 1024-wide transform blocks on a 256-thread register/shuffle kernel that preserves the generic kernel's butterfly pairs and stage order, so output bits match. Keep the generic kernel with DS4_BONSAI25_XFORM_FAST_OFF=1, expose a native setter and launch counter, and test bitwise parity across forward, grouped and inverse paths.

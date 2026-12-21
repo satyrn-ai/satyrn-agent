@@ -1,7 +1,7 @@
 From Mon Sep 17 00:00:00 2001
 From: pauleveritt <pauleveritt@me.com>
 Date: Sun, 20 Dec 2026 16:32:19 -0500
-Subject: [PATCH 107] test(ds4): pin split-tail identity above eight
+Subject: [PATCH 106] test(ds4): pin split-tail identity above eight
  remainder rows (R1-2)
 
 Compare the split and unsplit TensorOps outputs byte for byte for

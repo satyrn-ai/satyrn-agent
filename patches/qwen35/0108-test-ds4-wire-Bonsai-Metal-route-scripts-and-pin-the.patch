@@ -1,7 +1,7 @@
 From Mon Sep 17 00:00:00 2001
 From: pauleveritt <pauleveritt@me.com>
 Date: Sun, 20 Dec 2026 16:33:41 -0500
-Subject: [PATCH 109] test(ds4): wire Bonsai Metal route scripts and pin
+Subject: [PATCH 108] test(ds4): wire Bonsai Metal route scripts and pin
  their environment (R1-5)
 
 Each route script now clears inherited Bonsai Metal switches before

@@ -3638,7 +3638,7 @@ passed all 56 tests.
 ## 20. Task 3 Q2_0 graph on Metal
 
 *Sections 20–24 preserve the original validation tree's patch numbers and
-30-patch series size. The current 113-patch series exports this Metal work as
+30-patch series size. The current 112-patch series exports this Metal work as
 `0075`-`0078`, with follow-ups in `0079`-`0090`. Packing diagnostic strings
 quoted in earlier sections predate `0083`'s rewording.*
 
@@ -3909,7 +3909,7 @@ validation in `0090`; the original `0034` fp16 experiment was removed during
 review rather than relaxing the recorded tolerance. The older 31 and 33 patch
 counts below refer to the pre-merge tree. The shipped Q2_0 and PQ2_0 paths keep
 their existing `2e-4` and `3e-4` synthetic oracles respectively. The opt-in
-rounded TensorOps mode from patch `0129` is off by default. In that mode only,
+rounded TensorOps mode from patch `0101` is off by default. In that mode only,
 the sparse cancellation case is checked against `5e-4`, a `2^-11` worst case;
 its acceptance is pending human review (see `tests/e2e/README.md`). Throughput and
 live parity were recorded on the
@@ -3988,16 +3988,16 @@ stay fp32; no fp16 rounding is introduced.
 `DS4_BONSAI25_COEFF_OFF=1` restores the scalar kernel for A/B comparison.
 Prefill routing from patch 0031 is untouched.
 
-Patch `0130` adds a single-token PQ2_0 kernel with four weight rows per SIMD
+Patch `0102` adds a single-token PQ2_0 kernel with four weight rows per SIMD
 group, on by default; `DS4_BONSAI25_PQ2_SINGLE_OFF=1` restores the coefficient
 kernel. On the M5 Max, MTP-off decode rose from 11.6 to about 41.6 tok/s. The
 live corpus keeps the same tokens and 53 of 59 drafts. Its worst absolute
 log-prob delta is 0.003175, against 0.003176 before, because log-probs differ
 from the coefficient kernel by about 1e-6 to 1e-5. See `tests/e2e/README.md`.
-Patch `0131` moves 1024-wide transforms to a register kernel that gives the
+Patch `0103` moves 1024-wide transforms to a register kernel that gives the
 same bits; `DS4_BONSAI25_XFORM_FAST_OFF=1` restores the generic kernel. It made
 compensated prefill 3.0% to 4.3% faster and left live output unchanged.
-Patch `0132` makes the four-row-per-SIMD-group two-token verify kernel the
+Patch `0104` makes the four-row-per-SIMD-group two-token verify kernel the
 built-in MTP default; `DS4_BONSAI25_VERIFY2_ROWS=0` restores the generic
 coefficient kernel and `=2` selects two rows per SIMD group. The verify
 kernels are not bit-identical to the generic kernel. On the M5 Max live corpus
@@ -4007,7 +4007,7 @@ that output. Paired decode in one process on the M5 Max, 160 generated tokens
 from a 512-token prompt, three interleaved repetitions with identical tokens:
 MTP auto median 46.60 tok/s (43.81-50.52), MTP off 42.04 tok/s
 (41.17-47.40), and MTP auto with `VERIFY2_ROWS=0` 17.41 tok/s (17.13-19.24).
-Patch `0133` splits an unaligned TensorOps prefill product above 128 tokens
+Patch `0105` splits an unaligned TensorOps prefill product above 128 tokens
 (with `DS4_BONSAI25_MPP_TAILS=1`) into an aligned head on 128-token tiles and a
 remainder on 32-token tiles, or on the decode coefficient kernels for
 remainders of eight rows or fewer; `DS4_BONSAI25_MPP_TAIL_SPLIT_OFF=1` keeps
@@ -4023,14 +4023,14 @@ repetitions: 129 tokens 526.3 -> 377.5 ms compensated (+28.3%) and
 default, `VERIFY2_ROWS=0` and `=2`; and compensated and rounded TensorOps with
 the split on and off, checking reference values, store guards and launch
 counters for every remainder branch. For remainders above eight rows the
-oracle checks split and unsplit outputs byte for byte (patch `0134`). Patch
-`0135` removes the dead bounded TensorOps kernel specialization and the
+oracle checks split and unsplit outputs byte for byte (patch `0106`). Patch
+`0107` removes the dead bounded TensorOps kernel specialization and the
 duplicate pipeline names, and reduces the launch statistics to
-`[rounded][n128]`. Patch `0136` clears inherited Metal switches in the route
+`[rounded][n128]`. Patch `0108` clears inherited Metal switches in the route
 scripts, replaces the undefined decode harness in the verify2 route script with
 the pinned live harness, and adds Makefile targets for the six route scripts;
-all six passed on the M5 Max with the pinned PQ2_0 model. Patches `0138` and
-`0139` cache the route environment switches, drop the unreachable verify-row
+all six passed on the M5 Max with the pinned PQ2_0 model. Patches `0110` and
+`0111` cache the route environment switches, drop the unreachable verify-row
 clause from the full-attention gates, report load-time binary16 refusals with
 the tensor name, and table the route suffixes.
 

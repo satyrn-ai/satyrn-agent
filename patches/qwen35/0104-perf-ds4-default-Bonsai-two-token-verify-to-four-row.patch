@@ -1,7 +1,7 @@
 From Mon Sep 17 00:00:00 2001
 From: pauleveritt <pauleveritt@me.com>
 Date: Sun, 20 Dec 2026 16:10:24 -0500
-Subject: [PATCH 105] perf(ds4): default Bonsai two-token verify to four
+Subject: [PATCH 104] perf(ds4): default Bonsai two-token verify to four
  rows per SIMD group
 
 Two-token PQ2_0 products, the built-in MTP verify shape, now run the

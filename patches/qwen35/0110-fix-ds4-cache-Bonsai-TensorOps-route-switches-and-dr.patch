@@ -1,7 +1,7 @@
 From Mon Sep 17 00:00:00 2001
 From: pauleveritt <pauleveritt@me.com>
 Date: Sun, 20 Dec 2026 16:56:54 -0500
-Subject: [PATCH 111] fix(ds4): cache Bonsai TensorOps route switches and
+Subject: [PATCH 110] fix(ds4): cache Bonsai TensorOps route switches and
  drop dead verify gate (R2-1)
 
 Cache the five opt-in route environment switches once per process instead
