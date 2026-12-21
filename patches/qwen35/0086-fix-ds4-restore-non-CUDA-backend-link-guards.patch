@@ -1,8 +1,13 @@
-From bc6e2437cfd17323bbcdfbaf2ce9a23b93584c75 Mon Sep 17 00:00:00 2001
+From Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Roch=C3=A9=20Compaan?= <roche@upfrontsoftware.co.za>
 Date: Mon, 21 Dec 2026 14:46:24 +0200
-Subject: [PATCH] fix(ds4): restore non-CUDA backend link guards
+Subject: [PATCH 86] fix(ds4): restore non-CUDA backend link guards
 
+Keep Bonsai and Darwin shim symbols available to non-CUDA link audits without adding Metal dispatch to CUDA.
+
+Upstream: not offered, fork only
+Retire-when: upstream supplies equivalent non-CUDA backend link guards and Darwin shim declarations
+Carried-commits: none (authored here)
 ---
  ds4_rocm_unavailable.cu               | 10 ++++++++++
  tests/darwin_shim/dispatch/dispatch.h |  9 +++++++++
@@ -92,6 +97,3 @@ index 00000000..e17009d9
 +#define DS4_TEST_DARWIN_SHIM_SYS_RESOURCE_H
 +
 +#endif
--- 
-2.56.1
-

@@ -1,7 +1,7 @@
-From 901ecb4ac76208d2fe9d4fb18947d2a1b8050602 Mon Sep 17 00:00:00 2001
+From Mon Sep 17 00:00:00 2001
 From: Koudai Aono <koxudaxi@gmail.com>
 Date: Fri, 18 Dec 2026 22:26:48 +0900
-Subject: [PATCH 84/85] fix(ds4): deduplicate the Metal Bonsai link surface
+Subject: [PATCH 84] fix(ds4): deduplicate the Metal Bonsai link surface
 
 Remove the obsolete Darwin MTP staging stub now that ds4_metal.m provides the implementation, and teach the backend link audit to normalize Darwin symbols and recognize Metal providers.
 
@@ -90,6 +90,3 @@ index b762535a..78e8928f 100755
      fi
  elif command -v "$CC" >/dev/null 2>&1; then
      if compile darwin "$tmp/ds4_darwin.o" -D__APPLE__ -DF_NOCACHE=48 -DF_RDAHEAD=45 \
--- 
-2.56.1
-
