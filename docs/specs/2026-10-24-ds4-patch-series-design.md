@@ -211,13 +211,13 @@ and live gates. The exact PQ2_0 artifact passes MTP-off/on parity, two-row and
 wider verification, and the Satyrn live matrix passes. PTQ1_0 on Metal is
 explicitly refused. `0079` keeps PQ2_0 refused on CUDA and requires each
 backend's resolved MTP draft cap plus one verification row in the shared live
-harness, and reports accepted drafts, discarded tails and committed blocks
-from the checked counter delta. `0080` shares one named command-buffer dispatcher between DFlash and
-Bonsai. `0081` updates the backend coverage comments, and `0082` guards the
-corresponding Metal-only product call on CUDA. `0083` keeps the packing
-diagnostics accurate on both backends. `0084` removes the obsolete Darwin MTP
-staging stub and audits Metal provider symbols. `0085` covers the shimmed Metal
-link audit, and `0086` restores the non-CUDA backend link guards.
+harness, and reports accepted drafts, discarded tails and committed blocks from
+the checked counter delta. `0080` shares one named command-buffer dispatcher
+between DFlash and Bonsai. `0081` updates the backend coverage comments, and
+`0082` guards the corresponding Metal-only product call on CUDA. `0083` keeps
+the packing diagnostics accurate on both backends. `0084` removes the obsolete
+Darwin MTP staging stub and audits Metal provider symbols. `0085` covers the
+shimmed Metal link audit, and `0086` restores the non-CUDA backend link guards.
 
 This adoption does not complete the full-support gate. The pinned Qwen Metal
 live regression passes on the Mac Studio, but the mandatory datacenter/

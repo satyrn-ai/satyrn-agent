@@ -3,15 +3,15 @@
 | | |
 | --- | --- |
 | Date | 2026-12-05 |
-| Status | Proposed, awaiting approval |
+| Status | Delivered; recorded M6 gates pass |
 | Scope | Metal Q2_0/PQ2_0 prefill only; CUDA and all recorded numerical values unchanged |
 | Stacked on | `feat/bonsai-2-5-27b-metal` at `8c512e3` (PR #51) |
 
-*Historical pre-stack numbering: `0031`-`0033` are `0114`-`0116` in the
+*Historical pre-stack numbering: `0031`-`0033` are `0087`-`0089` in the
 current series; the removed `0034` fp16 experiment was replaced by shared
-validation in `0117`. Patch `0116` makes the coefficient kernel the decode
+validation in `0090`. Patch `0089` makes the coefficient kernel the decode
 default; the earlier scalar kernel remains available through
-`DS4_BONSAI25_COEFF_OFF`.*
+`DS4_BONSAI25_COEFF_OFF=1`.*
 
 ## 1. Intent
 
