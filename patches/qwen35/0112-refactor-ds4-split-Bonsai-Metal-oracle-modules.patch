@@ -13,8 +13,8 @@ Carried-commits: none (authored here)
  tests/test_bonsai25_metal.c           | 954 ++++++--------------------
  tests/test_bonsai25_metal.h           |  39 ++
  tests/test_bonsai25_metal_support.c   | 165 +++++
- tests/test_bonsai25_tensorops_metal.c | 379 ++++++++++
- 5 files changed, 813 insertions(+), 732 deletions(-)
+ tests/test_bonsai25_tensorops_metal.c | 402 +++++++++++
+ 5 files changed, 836 insertions(+), 732 deletions(-)
  create mode 100644 tests/test_bonsai25_metal.h
  create mode 100644 tests/test_bonsai25_metal_support.c
  create mode 100644 tests/test_bonsai25_tensorops_metal.c
@@ -1551,10 +1551,10 @@ index 00000000..50b32857
 +}
 diff --git a/tests/test_bonsai25_tensorops_metal.c b/tests/test_bonsai25_tensorops_metal.c
 new file mode 100644
-index 00000000..96552a39
+index 00000000..c4e7898c
 --- /dev/null
 +++ b/tests/test_bonsai25_tensorops_metal.c
-@@ -0,0 +1,379 @@
+@@ -0,0 +1,402 @@
 +/* TensorOps Metal products and their route, tail and cancellation contracts. */
 +
 +#include "test_bonsai25_metal.h"
@@ -1677,16 +1677,39 @@ index 00000000..96552a39
 +            "gate/up pair dispatch");
 +    ds4_gpu_bonsai25_mpp_stats(&after);
 +    require_mpp_launches(&before, &after, tokens, 2u, 1u, splits, "PQ2_0 TensorOps gate/up pair");
-+    bonsai25_metal_require(!ds4_gpu_bonsai25_pq2_0_mpp_pair(gate, up, gx, bonsai25_metal_q2_weight_map, bonsai25_metal_q2_weight_map_bytes,
-+                                             0, M * row_bytes, tokens, K, M, false, true),
-+            "gate/up pair refuses a gate weight range without binary16 fit");
-+    bonsai25_metal_require(!ds4_gpu_bonsai25_pq2_0_mpp_pair(gate, up, gx, bonsai25_metal_q2_weight_map, bonsai25_metal_q2_weight_map_bytes,
-+                                             0, M * row_bytes, tokens, K, M, true, false),
-+            "gate/up pair refuses an up weight range without binary16 fit");
 +    bonsai25_metal_require(ds4_gpu_tensor_read(gate, 0, got, ny * sizeof(float)) &&
 +            ds4_gpu_tensor_read(up, 0, got + ny, ny * sizeof(float)), "gate/up pair readback");
 +    bonsai25_metal_check_close(got, want, ny, 3e-4, "PQ2_0 TensorOps gate/up pair gate");
 +    bonsai25_metal_check_close(got + ny, want + ny, ny, 3e-4, "PQ2_0 TensorOps gate/up pair up");
++
++    float *refused = bonsai25_metal_allocate(2u * ny * sizeof(float));
++    for (uint64_t i = 0; i < 2u * ny; i++) got[i] = -12345.0f;
++    bonsai25_metal_require(ds4_gpu_tensor_write(gate, 0, got, ny * sizeof(float)) &&
++            ds4_gpu_tensor_write(up, 0, got + ny, ny * sizeof(float)), "gate/up pair refusal sentinels");
++    for (uint32_t refusal = 0; refusal < 2u; refusal++) {
++        ds4_bonsai25_mpp_stats refused_before, refused_after;
++        ds4_gpu_bonsai25_mpp_stats(&refused_before);
++        const uint64_t refused_splits = ds4_gpu_bonsai25_mpp_tail_split_launches();
++        const bool gate_fit = refusal == 0;
++        const bool up_fit = refusal != 0;
++        bonsai25_metal_require(!ds4_gpu_bonsai25_pq2_0_mpp_pair(gate, up, gx,
++                bonsai25_metal_q2_weight_map, bonsai25_metal_q2_weight_map_bytes,
++                0, M * row_bytes, tokens, K, M, gate_fit, up_fit),
++                refusal == 0 ? "gate/up pair refuses an up weight range without binary16 fit"
++                             : "gate/up pair refuses a gate weight range without binary16 fit");
++        ds4_gpu_bonsai25_mpp_stats(&refused_after);
++        bonsai25_metal_require(memcmp(&refused_before, &refused_after, sizeof(refused_before)) == 0 &&
++                ds4_gpu_bonsai25_mpp_tail_split_launches() == refused_splits,
++                "gate/up pair fit refusal launches no products or pre-passes");
++        bonsai25_metal_require(ds4_gpu_tensor_read(gate, 0, refused, ny * sizeof(float)) &&
++                ds4_gpu_tensor_read(up, 0, refused + ny, ny * sizeof(float)),
++                "gate/up pair refusal readback");
++        for (uint64_t i = 0; i < 2u * ny; i++) {
++            bonsai25_metal_require(refused[i] == -12345.0f,
++                                   "gate/up pair fit refusal preserves both outputs");
++        }
++    }
++    free(refused);
 +    ds4_gpu_tensor_free(up);
 +    ds4_gpu_tensor_free(gate);
 +    ds4_gpu_tensor_free(gx);

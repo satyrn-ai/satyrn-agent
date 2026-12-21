@@ -217,10 +217,10 @@ index b7b5efbf..ae8a0d97 100644
 +    }
 +}
 diff --git a/tests/test_bonsai25_live.c b/tests/test_bonsai25_live.c
-index 1a1b108b..69cdcbbd 100644
+index 52b0b52a..91e066a7 100644
 --- a/tests/test_bonsai25_live.c
 +++ b/tests/test_bonsai25_live.c
-@@ -1032,6 +1032,7 @@ int main(int argc, char **argv) {
+@@ -1029,6 +1029,7 @@ int main(int argc, char **argv) {
          die("the MTP checkpoint did not expose its built-in head", NULL);
      }
      uint64_t total_offered = 0, total_verify_calls = 0, total_serial_calls = 0, total_verify_rows = 0;
@@ -228,7 +228,7 @@ index 1a1b108b..69cdcbbd 100644
      uint32_t total_max_rows = 0;
  
      float *logits = malloc((size_t)vocab * sizeof(float));
-@@ -1104,6 +1105,7 @@ int main(int argc, char **argv) {
+@@ -1101,6 +1102,7 @@ int main(int argc, char **argv) {
          int got_tokens[256];
          int n_got = 0, mismatches = 0;
          uint64_t offered = 0, verify_calls = 0, serial_calls = 0, verify_rows = 0;
@@ -236,7 +236,7 @@ index 1a1b108b..69cdcbbd 100644
          uint32_t max_rows = 0;
          bonsai25_mtp_counters before = {0, 0, 0, 0}, after = {0, 0, 0, 0};
          bonsai25_mtp_counters delta = {0, 0, 0, 0};
-@@ -1148,7 +1150,7 @@ int main(int argc, char **argv) {
+@@ -1145,7 +1147,7 @@ int main(int argc, char **argv) {
              int anchor = ds4_session_argmax(session);
              while (n_got < n_generate) {
                  int cap = n_generate - n_got - 1;
@@ -245,7 +245,7 @@ index 1a1b108b..69cdcbbd 100644
                  int drafts[8];
                  const double t_dr0 = now_ms();
                  const int k = ds4_session_builtin_mtp_draft(session, anchor, cap, drafts,
-@@ -1194,6 +1196,9 @@ int main(int argc, char **argv) {
+@@ -1191,6 +1193,9 @@ int main(int argc, char **argv) {
              verify_rows = delta.verify_rows;
              serial_calls = delta.serial_calls;
              total_offered += offered;
@@ -255,7 +255,7 @@ index 1a1b108b..69cdcbbd 100644
              total_verify_calls += verify_calls;
              total_verify_rows += verify_rows;
              total_serial_calls += serial_calls;
-@@ -1357,10 +1362,12 @@ int main(int argc, char **argv) {
+@@ -1354,10 +1359,12 @@ int main(int argc, char **argv) {
          printf("],\"reference_token_ids\":[");
          for (int k = 0; k < want_len; k++) printf("%s%d", k ? "," : "", want_tokens[k]);
          printf("],\"stock_max_abs_logprob_delta\":%.6f,\"prompt_tokens\":%d,\"prefill_ms\":%.1f,"
@@ -270,7 +270,7 @@ index 1a1b108b..69cdcbbd 100644
                 (unsigned long long)verify_rows, max_rows, (unsigned long long)serial_calls);
          free(tokens.v);
      }
-@@ -1368,18 +1375,20 @@ int main(int argc, char **argv) {
+@@ -1365,18 +1372,20 @@ int main(int argc, char **argv) {
      printf("{\"harness\":\"bonsai25-live\",\"backend\":\"%s\",\"device\":\"%s\",\"packing\":\"%s\","
             "\"mtp_mode\":\"%s\",\"resolved_draft_tokens\":%d,\"resolved_p_min\":%.6f,"
             "\"prompts\":%d,\"passed\":%d,"
@@ -295,7 +295,7 @@ index 1a1b108b..69cdcbbd 100644
                 ? "true" : "false");
  
      free(logprobs);
-@@ -1388,5 +1397,5 @@ int main(int argc, char **argv) {
+@@ -1385,5 +1394,5 @@ int main(int argc, char **argv) {
      ds4_engine_close(engine);
      js_free(ref);
      return checked > 0 && passed == checked &&

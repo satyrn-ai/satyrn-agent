@@ -328,7 +328,7 @@ index af82e0f9..a92a304c 100644
  // coefficient kernels share this row/token tiling.
  static inline uint bonsai25_product_row(constant bonsai25_q2_0_args & args, uint group,
 diff --git a/tests/test_bonsai25_live.c b/tests/test_bonsai25_live.c
-index df3e447d..c232f036 100644
+index 08b8c47e..1d46e3f2 100644
 --- a/tests/test_bonsai25_live.c
 +++ b/tests/test_bonsai25_live.c
 @@ -31,6 +31,9 @@

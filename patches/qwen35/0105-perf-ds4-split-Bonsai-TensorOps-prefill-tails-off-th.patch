@@ -143,10 +143,10 @@ index e2efe76b..d0d9cd5d 100644
      const bool rounded = g_bonsai25_mpp_rounded_override >= 0 ? g_bonsai25_mpp_rounded_override != 0
                                                                : ds4_gpu_bonsai25_mpp_env_rounded();
 diff --git a/tests/test_bonsai25_live.c b/tests/test_bonsai25_live.c
-index 7a182304..0e0f73b0 100644
+index 98da6bb3..0a040409 100644
 --- a/tests/test_bonsai25_live.c
 +++ b/tests/test_bonsai25_live.c
-@@ -1387,6 +1387,8 @@ int main(int argc, char **argv) {
+@@ -1384,6 +1384,8 @@ int main(int argc, char **argv) {
                  (unsigned long long)mpp.products[r][1][0], (unsigned long long)mpp.products[r][1][1],
                  r ? "rounding" : "residual", (unsigned long long)mpp.prepasses[r]);
      }

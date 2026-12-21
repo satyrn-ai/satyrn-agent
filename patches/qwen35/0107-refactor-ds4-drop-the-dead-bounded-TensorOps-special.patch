@@ -95,10 +95,10 @@ index 21e0f379..6f67b4f6 100644
  // Opt-in rounded numerics (DS4_BONSAI25_MPP_ROUNDED=1): round each activation
  // once to 10 mantissa bits and run one tensor product per K tile.
 diff --git a/tests/test_bonsai25_live.c b/tests/test_bonsai25_live.c
-index 0e0f73b0..38b33efe 100644
+index 0a040409..cbae64a5 100644
 --- a/tests/test_bonsai25_live.c
 +++ b/tests/test_bonsai25_live.c
-@@ -1381,10 +1381,9 @@ int main(int argc, char **argv) {
+@@ -1378,10 +1378,9 @@ int main(int argc, char **argv) {
      ds4_bonsai25_mpp_stats mpp;
      ds4_gpu_bonsai25_mpp_stats(&mpp);
      for (int r = 0; r < 2; r++) {

@@ -315,10 +315,10 @@ index e5fb908f..6b2875f9 100644
  }
 \ No newline at end of file
 diff --git a/tests/test_bonsai25_live.c b/tests/test_bonsai25_live.c
-index c232f036..7a182304 100644
+index 1d46e3f2..98da6bb3 100644
 --- a/tests/test_bonsai25_live.c
 +++ b/tests/test_bonsai25_live.c
-@@ -1377,6 +1377,17 @@ int main(int argc, char **argv) {
+@@ -1374,6 +1374,17 @@ int main(int argc, char **argv) {
          free(tokens.v);
      }
  

@@ -15,11 +15,11 @@ Native-change: ds4.c, ds4_gpu.h, ds4_metal.m, tests/test_bonsai25_metal.c
 Retire-when: upstream supports compensated PQ2_0 TensorOps prefill
 Carried-commits: none (authored here)
 ---
- ds4.c                       | 3 ++-
- ds4_gpu.h                   | 7 +++++--
- ds4_metal.m                 | 9 ++++++---
- tests/test_bonsai25_metal.c | 9 ++++++++-
- 4 files changed, 21 insertions(+), 7 deletions(-)
+ ds4.c                       |  3 ++-
+ ds4_gpu.h                   |  7 +++++--
+ ds4_metal.m                 | 10 +++++++---
+ tests/test_bonsai25_metal.c |  9 ++++++++-
+ 4 files changed, 22 insertions(+), 7 deletions(-)
 
 diff --git a/ds4.c b/ds4.c
 index 195297ea..eca460b2 100644
@@ -57,16 +57,17 @@ index 60bf8edc..9d9ce9a6 100644
  /* TensorOps prefill numerics: -1 follows DS4_BONSAI25_MPP_ROUNDED, 0 forces
   * compensated, 1 forces rounded single-product. Process-wide. */
 diff --git a/ds4_metal.m b/ds4_metal.m
-index 81c2a609..0effd1d1 100644
+index 81c2a609..cdcb7aba 100644
 --- a/ds4_metal.m
 +++ b/ds4_metal.m
-@@ -56175,10 +56175,13 @@ int ds4_gpu_bonsai25_pq2_0_mpp_tensor(ds4_gpu_tensor *out, const ds4_gpu_tensor
+@@ -56175,10 +56175,14 @@ int ds4_gpu_bonsai25_pq2_0_mpp_tensor(ds4_gpu_tensor *out, const ds4_gpu_tensor
  }
  
  int ds4_gpu_bonsai25_pq2_0_mpp_pair(ds4_gpu_tensor *gate, ds4_gpu_tensor *up, const ds4_gpu_tensor *x,
 -        const void *map, uint64_t size, uint64_t gate_off, uint64_t up_off, uint32_t T, uint32_t K, uint32_t M) {
 +        const void *map, uint64_t size, uint64_t gate_off, uint64_t up_off, uint32_t T, uint32_t K, uint32_t M,
 +        bool gate_half_weights_fit, bool up_half_weights_fit) {
++    if (!gate_half_weights_fit || !up_half_weights_fit) return 0;
      // The up product consumes the residual scratch written by the gate product.
 -    return ds4_gpu_bonsai25_pq2_0_mpp_product(gate, x, map, size, gate_off, T, K, M, true, false) &&
 -           ds4_gpu_bonsai25_pq2_0_mpp_product(up, x, map, size, up_off, T, K, M, true, true);
