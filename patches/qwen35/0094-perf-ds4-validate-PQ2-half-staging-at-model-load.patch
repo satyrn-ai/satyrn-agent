@@ -1,7 +1,7 @@
-From 52ecfce8ee7df868fc4dd6687a5d6de535d70d19 Mon Sep 17 00:00:00 2001
+From Mon Sep 17 00:00:00 2001
 From: pauleveritt <pauleveritt@me.com>
 Date: Sun, 20 Dec 2026 08:45:03 -0500
-Subject: [PATCH 121/139] perf(ds4): validate PQ2 half staging at model load
+Subject: [PATCH 94] perf(ds4): validate PQ2 half staging at model load
 
 Scan opted-in FFN PQ2_0 tensors once and enable half-weight TensorOps only when every block scale stays finite after the +2 code doubles it.
 
@@ -123,7 +123,7 @@ index 487be565..7f796909 100644
  /* Bonsai 2.5 PTQ1_0 projection over the group-128 ternary rows at
   * weight_offset: out[t][row] = sum_k w[row][k] * x[t][k], where a block
 diff --git a/ds4_metal.m b/ds4_metal.m
-index 32822565..39b7d824 100644
+index a8e3e7a4..e59cde93 100644
 --- a/ds4_metal.m
 +++ b/ds4_metal.m
 @@ -55895,15 +55895,15 @@ int ds4_gpu_bonsai25_pq2_0_tiled_tensor(ds4_gpu_tensor *out, const ds4_gpu_tenso
@@ -135,7 +135,7 @@ index 32822565..39b7d824 100644
 +        const void *map, uint64_t size, uint64_t off, uint32_t T, uint32_t K, uint32_t M, bool half_weights_fit) {
 +    if (!half_weights_fit || T < 32u || T % 32u || M % 64u || T > INT32_MAX || K > INT32_MAX || M > INT32_MAX) return 0;
      if ((!g_initialized && !ds4_gpu_init()) || !ds4_gpu_mpp_available() ||
-         !g_metal4_m5_neural_accelerators_hint) return 0;
+         !g_metal4_neural_accelerators_hint) return 0;
      const uint32_t tile_tokens = T % 128u == 0u ? 128u : 32u;
      const char *name = tile_tokens == 128u ? "kernel_bonsai25_pq2_0_mpp_split_n128"
                                            : "kernel_bonsai25_pq2_0_mpp_split_n32";
@@ -257,6 +257,3 @@ index 4ed72333..b61cd82d 100644
          }
      }
      check_mtp_stage();
--- 
-2.56.1
-

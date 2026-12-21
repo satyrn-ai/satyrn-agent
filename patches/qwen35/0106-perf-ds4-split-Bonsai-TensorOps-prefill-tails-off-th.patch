@@ -1,7 +1,7 @@
-From 52bffba6a6bea8347c94c54801678a806d180f28 Mon Sep 17 00:00:00 2001
+From Mon Sep 17 00:00:00 2001
 From: pauleveritt <pauleveritt@me.com>
 Date: Sun, 20 Dec 2026 16:10:51 -0500
-Subject: [PATCH 133/139] perf(ds4): split Bonsai TensorOps prefill tails off
+Subject: [PATCH 106] perf(ds4): split Bonsai TensorOps prefill tails off
  the 128-token tile
 
 With DS4_BONSAI25_MPP_TAILS=1, a PQ2_0 TensorOps prefill product above
@@ -62,7 +62,7 @@ index a917a7dc..19f9c517 100644
   * weight_offset: out[t][row] = sum_k w[row][k] * x[t][k], where a block
   * stores an fp16 magnitude, five base-3 trits per byte in 24 bytes and four
 diff --git a/ds4_metal.m b/ds4_metal.m
-index f7127386..0a1772fa 100644
+index e2efe76b..d0d9cd5d 100644
 --- a/ds4_metal.m
 +++ b/ds4_metal.m
 @@ -56065,6 +56065,34 @@ static int ds4_gpu_bonsai25_mpp_env_rounded(void) {
@@ -103,7 +103,7 @@ index f7127386..0a1772fa 100644
 @@ -56074,7 +56102,41 @@ static int ds4_gpu_bonsai25_pq2_0_mpp_product(ds4_gpu_tensor *out, const ds4_gpu
      if (T % 32u && !allow_tails) return 0;
      if ((!g_initialized && !ds4_gpu_init()) || !ds4_gpu_mpp_available() ||
-         !g_metal4_m5_neural_accelerators_hint) return 0;
+         !g_metal4_neural_accelerators_hint) return 0;
 +    if (allow_tails && T > 128u && T % 128u != 0u && ds4_gpu_bonsai25_tail_split()) {
 +        // A bounded 128-token tile runs its full width, so one token past a
 +        // multiple of 128 pays for a whole tile. Run the aligned head on full
@@ -347,6 +347,3 @@ index c3719ee1..a6e72e60 100644
          }
          check_mpp_split_cancellation(32u, 31u);
          check_mpp_split_cancellation(128u, 127u);
--- 
-2.56.1
-

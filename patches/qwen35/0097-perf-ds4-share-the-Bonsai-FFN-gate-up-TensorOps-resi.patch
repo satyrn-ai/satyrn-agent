@@ -1,7 +1,7 @@
-From 15d002653c683d5f97c67fad5b91617abc4715b6 Mon Sep 17 00:00:00 2001
+From Mon Sep 17 00:00:00 2001
 From: pauleveritt <pauleveritt@me.com>
 Date: Sun, 20 Dec 2026 08:46:12 -0500
-Subject: [PATCH 124/139] perf(ds4): share the Bonsai FFN gate/up TensorOps
+Subject: [PATCH 97] perf(ds4): share the Bonsai FFN gate/up TensorOps
  residual
 
 Under DS4_BONSAI25_FFN_MPP=1 and DS4_BONSAI25_FFN_MPP_REUSE=1, transform the FFN input once and reuse the TF32 residual between the gate and up products. Add a profiling split for the residual launch.
@@ -70,7 +70,7 @@ index 7f796909..97c72d87 100644
   * weight_offset: out[t][row] = sum_k w[row][k] * x[t][k], where a block
   * stores an fp16 magnitude, five base-3 trits per byte in 24 bytes and four
 diff --git a/ds4_metal.m b/ds4_metal.m
-index b70777d8..b19cbeda 100644
+index dffbd06b..85b4e15f 100644
 --- a/ds4_metal.m
 +++ b/ds4_metal.m
 @@ -55824,7 +55824,7 @@ int ds4_gpu_bonsai25_pq2_0_mm_tensor(ds4_gpu_tensor *out, const ds4_gpu_tensor *
@@ -185,6 +185,3 @@ index 00000000..aedfa3df
 +        }
 +    ' "$trace"
 +done
--- 
-2.56.1
-

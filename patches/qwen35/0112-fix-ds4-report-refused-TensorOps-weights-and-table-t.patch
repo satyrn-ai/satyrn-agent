@@ -1,7 +1,7 @@
-From 7b043357da6c8683d59ee8f43935b34d7a0da7ee Mon Sep 17 00:00:00 2001
+From Mon Sep 17 00:00:00 2001
 From: pauleveritt <pauleveritt@me.com>
 Date: Sun, 20 Dec 2026 16:57:10 -0500
-Subject: [PATCH 139/139] fix(ds4): report refused TensorOps weights and table
+Subject: [PATCH 112] fix(ds4): report refused TensorOps weights and table
  the route suffixes (R2-2, R2-4)
 
 When an explicitly enabled Bonsai TensorOps route refuses an eligible
@@ -97,6 +97,3 @@ index 29efe364..4cd2e30a 100644
          }
  #endif
          if (ds4_streq(name, "token_embd.weight")) token_embd_forward = true;
--- 
-2.56.1
-

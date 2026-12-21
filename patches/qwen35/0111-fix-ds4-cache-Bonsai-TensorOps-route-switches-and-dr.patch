@@ -1,7 +1,7 @@
-From 7c0b0a861d3b567ef236e20fdf7008db38c6c7e2 Mon Sep 17 00:00:00 2001
+From Mon Sep 17 00:00:00 2001
 From: pauleveritt <pauleveritt@me.com>
 Date: Sun, 20 Dec 2026 16:56:54 -0500
-Subject: [PATCH 138/139] fix(ds4): cache Bonsai TensorOps route switches and
+Subject: [PATCH 111] fix(ds4): cache Bonsai TensorOps route switches and
  drop dead verify gate (R2-1)
 
 Cache the five opt-in route environment switches once per process instead
@@ -78,6 +78,3 @@ index eca460b2..29efe364 100644
      return attn && qwen4_graph_gemv_route(g, g->blk, m, l->attn_output, g->attn_o, T, use_mpp);
  }
  
--- 
-2.56.1
-

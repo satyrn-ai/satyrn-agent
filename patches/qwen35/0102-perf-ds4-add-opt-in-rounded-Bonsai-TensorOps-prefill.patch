@@ -1,7 +1,7 @@
-From 60293a0a7971b93197a5ab9fcaa932e0da2d8a33 Mon Sep 17 00:00:00 2001
+From Mon Sep 17 00:00:00 2001
 From: pauleveritt <pauleveritt@me.com>
 Date: Sun, 20 Dec 2026 08:48:15 -0500
-Subject: [PATCH 129/139] perf(ds4): add opt-in rounded Bonsai TensorOps
+Subject: [PATCH 102] perf(ds4): add opt-in rounded Bonsai TensorOps
  prefill numerics
 
 Add DS4_BONSAI25_MPP_ROUNDED=1 and ds4_engine_set_bonsai25_mpp_rounded to select one TensorOps product on activations rounded once to 10 mantissa bits. Expose launch counters, print them from the live harness, and test the override and counters in both numerics modes. The default stays compensated.
@@ -79,7 +79,7 @@ index 97c72d87..71c8d079 100644
   * weight_offset: out[t][row] = sum_k w[row][k] * x[t][k], where a block
   * stores an fp16 magnitude, five base-3 trits per byte in 24 bytes and four
 diff --git a/ds4_metal.m b/ds4_metal.m
-index 1597c9cc..9aaecd42 100644
+index f2b11600..fcb499aa 100644
 --- a/ds4_metal.m
 +++ b/ds4_metal.m
 @@ -739,6 +739,9 @@ static uint32_t g_topk_select_rows;
@@ -144,7 +144,7 @@ index 1597c9cc..9aaecd42 100644
  
  static int ds4_gpu_bonsai25_pq2_0_mpp_product(ds4_gpu_tensor *out, const ds4_gpu_tensor *x,
 @@ -55959,14 +55972,38 @@ static int ds4_gpu_bonsai25_pq2_0_mpp_product(ds4_gpu_tensor *out, const ds4_gpu
-         !g_metal4_m5_neural_accelerators_hint) return 0;
+         !g_metal4_neural_accelerators_hint) return 0;
      const uint32_t tile_tokens = T % 128u == 0u || (allow_tails && T >= 128u) ? 128u : 32u;
      const bool bounded = T % tile_tokens != 0u;
 +    const bool rounded = g_bonsai25_mpp_rounded_override >= 0 ? g_bonsai25_mpp_rounded_override != 0
@@ -489,6 +489,3 @@ index eca09e74..24dbfe6b 100644
          for (uint32_t seed = 1; seed <= 4; seed++) {
              rng_state = seed * 0x9e3779b9u;
              check_pq2_product_with_entry(128u, 5120u, 0, 128u,
--- 
-2.56.1
-

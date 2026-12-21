@@ -1,7 +1,7 @@
-From 4cac835e07310e9d2290bd6b512d890e546eea0c Mon Sep 17 00:00:00 2001
+From Mon Sep 17 00:00:00 2001
 From: pauleveritt <pauleveritt@me.com>
 Date: Sun, 20 Dec 2026 08:45:23 -0500
-Subject: [PATCH 122/139] perf(ds4): bound Bonsai PQ2_0 TensorOps token tails
+Subject: [PATCH 95] perf(ds4): bound Bonsai PQ2_0 TensorOps token tails
 
 Add bounded tile variants for compensated PQ2_0 TensorOps so token counts that are not multiples of the tile can run when DS4_BONSAI25_MPP_TAILS=1 is set, while leaving the default dispatch unchanged.
 
@@ -16,7 +16,7 @@ Carried-commits: none (authored here)
  3 files changed, 41 insertions(+), 13 deletions(-)
 
 diff --git a/ds4_metal.m b/ds4_metal.m
-index 39b7d824..b70777d8 100644
+index e59cde93..dffbd06b 100644
 --- a/ds4_metal.m
 +++ b/ds4_metal.m
 @@ -55896,12 +55896,20 @@ int ds4_gpu_bonsai25_pq2_0_tiled_tensor(ds4_gpu_tensor *out, const ds4_gpu_tenso
@@ -29,7 +29,7 @@ index 39b7d824..b70777d8 100644
 +    const bool allow_tails = tails && strcmp(tails, "1") == 0;
 +    if (T % 32u && !allow_tails) return 0;
      if ((!g_initialized && !ds4_gpu_init()) || !ds4_gpu_mpp_available() ||
-         !g_metal4_m5_neural_accelerators_hint) return 0;
+         !g_metal4_neural_accelerators_hint) return 0;
 -    const uint32_t tile_tokens = T % 128u == 0u ? 128u : 32u;
 -    const char *name = tile_tokens == 128u ? "kernel_bonsai25_pq2_0_mpp_split_n128"
 -                                          : "kernel_bonsai25_pq2_0_mpp_split_n32";
@@ -142,6 +142,3 @@ index b61cd82d..2c091e6d 100644
          check_mpp_split_cancellation(32u, 31u);
          check_mpp_split_cancellation(128u, 127u);
          for (uint32_t seed = 1; seed <= 4; seed++) {
--- 
-2.56.1
-

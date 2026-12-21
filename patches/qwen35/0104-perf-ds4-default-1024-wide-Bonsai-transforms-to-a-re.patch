@@ -1,7 +1,7 @@
-From c6ff76bc4f5071163579c0eef79cb82b0bc25a23 Mon Sep 17 00:00:00 2001
+From Mon Sep 17 00:00:00 2001
 From: pauleveritt <pauleveritt@me.com>
 Date: Sun, 20 Dec 2026 08:49:17 -0500
-Subject: [PATCH 131/139] perf(ds4): default 1024-wide Bonsai transforms to a
+Subject: [PATCH 104] perf(ds4): default 1024-wide Bonsai transforms to a
  register kernel
 
 Run 1024-wide transform blocks on a 256-thread register/shuffle kernel that preserves the generic kernel's butterfly pairs and stage order, so output bits match. Keep the generic kernel with DS4_BONSAI25_XFORM_FAST_OFF=1, expose a native setter and launch counter, and test bitwise parity across forward, grouped and inverse paths.
@@ -35,7 +35,7 @@ index 18dfb2c2..c5ebe7b6 100644
   * [enorm(e[t]); hnorm(h[t])] with per-row RMS norms from the mapped
   * enorm/hnorm weights.  `e` is [rows][width] and `h` is [rows][width]; the
 diff --git a/ds4_metal.m b/ds4_metal.m
-index 7199b40a..daa7967f 100644
+index 8f57826b..f233035e 100644
 --- a/ds4_metal.m
 +++ b/ds4_metal.m
 @@ -55750,6 +55750,30 @@ int ds4_gpu_dflash_selector_tensor(
@@ -277,6 +277,3 @@ index 7df8c192..4a1a91de 100644
      check_refusals();
      check_q2_products();
      check_pq2_products();
--- 
-2.56.1
-

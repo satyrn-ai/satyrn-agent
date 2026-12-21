@@ -1,7 +1,7 @@
-From 46e2697c82c1a24edf0a5843a096b2c75b6af5ea Mon Sep 17 00:00:00 2001
+From Mon Sep 17 00:00:00 2001
 From: pauleveritt <pauleveritt@me.com>
 Date: Sun, 20 Dec 2026 16:33:41 -0500
-Subject: [PATCH 136/139] test(ds4): wire Bonsai Metal route scripts and pin
+Subject: [PATCH 109] test(ds4): wire Bonsai Metal route scripts and pin
  their environment (R1-5)
 
 Each route script now clears inherited Bonsai Metal switches before
@@ -188,6 +188,3 @@ index b6d264f6..6b5bb364 100644
      fi
      awk -v option="$option" -v rows="$rows" '
          $1 == "E" && $NF ~ /kernel_bonsai25_pq2_verify2_r[24]/ {
--- 
-2.56.1
-

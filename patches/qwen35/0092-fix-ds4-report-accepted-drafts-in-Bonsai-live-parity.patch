@@ -1,7 +1,7 @@
-From 020fff4321318ac382feec0ef4189a6ab5f03e55 Mon Sep 17 00:00:00 2001
+From Mon Sep 17 00:00:00 2001
 From: pauleveritt <pauleveritt@me.com>
 Date: Sun, 20 Dec 2026 08:44:12 -0500
-Subject: [PATCH 119/139] fix(ds4): report accepted drafts in Bonsai live
+Subject: [PATCH 92] fix(ds4): report accepted drafts in Bonsai live
  parity
 
 Track committed blocks, accepted drafts, and discarded tails in the shared MTP counter delta and surface them from the live parity harness.
@@ -149,6 +149,3 @@ index c0edf0e3..c232f036 100644
              verify_calls = delta.verify_calls;
              verify_rows = delta.verify_rows;
              serial_calls = delta.serial_calls;
--- 
-2.56.1
-

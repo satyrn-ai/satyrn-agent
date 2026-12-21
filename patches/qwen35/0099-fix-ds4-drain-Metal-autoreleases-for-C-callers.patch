@@ -1,7 +1,7 @@
-From 2ed2b9ccf8413fafefb71ac1c01dcab107ff7ab1 Mon Sep 17 00:00:00 2001
+From Mon Sep 17 00:00:00 2001
 From: pauleveritt <pauleveritt@me.com>
 Date: Sun, 20 Dec 2026 08:46:53 -0500
-Subject: [PATCH 126/139] fix(ds4): drain Metal autoreleases for C callers
+Subject: [PATCH 99] fix(ds4): drain Metal autoreleases for C callers
 
 Drain local autorelease pools in the tensor accessors and batch command entry points so plain C callers and worker threads do not accumulate session buffers until thread exit. Add a model-backed session leak regression test.
 
@@ -55,7 +55,7 @@ index 1ce4bfcc..91ad8ff4 100644
  	rm -f ds4-kernel-qwen-production tests/test_qwen4_kernels tests/test_qwen4_cuda tests/test_qwen4_cuda_production tests/test_qwen4_rocm tests/test_qwen4_vision tests/test_qwen4_prefill tests/test_qwen4_ple_contract tests/test_qwen4_variant_contract tests/test_qwen35_verify_live tests/test_dflash_open tests/test_dflash_live
  	rm -f speed-bench/session_concurrency_bench
 diff --git a/ds4_metal.m b/ds4_metal.m
-index 6f84abf5..1597c9cc 100644
+index 2abfd572..f2b11600 100644
 --- a/ds4_metal.m
 +++ b/ds4_metal.m
 @@ -9573,6 +9573,8 @@ uint64_t ds4_gpu_tensor_bytes(const ds4_gpu_tensor *tensor) {
@@ -241,6 +241,3 @@ index 00000000..6dccfb33
 +    printf("Metal session leak check: %s\n", ok ? "pass" : "FAIL");
 +    return ok ? 0 : 1;
 +}
--- 
-2.56.1
-

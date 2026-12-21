@@ -3638,9 +3638,9 @@ passed all 56 tests.
 ## 20. Task 3 Q2_0 graph on Metal
 
 *Sections 20–24 preserve the original validation tree's patch numbers and
-30-patch series size. The current 139-patch series exports this Metal work as
-`0103`-`0106`, with follow-ups in `0107`-`0117`. Packing diagnostic strings
-quoted in earlier sections predate `0111`'s rewording.*
+30-patch series size. The current 113-patch series exports this Metal work as
+`0075`-`0078`, with follow-ups in `0079`-`0090`. Packing diagnostic strings
+quoted in earlier sections predate `0083`'s rewording.*
 
 Status: **pass on the focused and reconstructed SDK 15 builds.** Native commit
 `9dffe16edadf8897caeed77ebabc49014e1eebfe` exports patch 0027

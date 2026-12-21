@@ -1,7 +1,7 @@
-From 63bc3905f930f4f1c3d1f955ed861bada7d90440 Mon Sep 17 00:00:00 2001
+From Mon Sep 17 00:00:00 2001
 From: pauleveritt <pauleveritt@me.com>
 Date: Sun, 20 Dec 2026 16:48:11 -0500
-Subject: [PATCH 137/139] fix(ds4): pass half-weight fit flags into the
+Subject: [PATCH 110] fix(ds4): pass half-weight fit flags into the
  TensorOps pair (R1-6)
 
 The gate/up pair entry assumed both weight ranges fit binary16 instead
@@ -57,7 +57,7 @@ index 60bf8edc..9d9ce9a6 100644
  /* TensorOps prefill numerics: -1 follows DS4_BONSAI25_MPP_ROUNDED, 0 forces
   * compensated, 1 forces rounded single-product. Process-wide. */
 diff --git a/ds4_metal.m b/ds4_metal.m
-index a9665de8..f62af04b 100644
+index 81c2a609..0effd1d1 100644
 --- a/ds4_metal.m
 +++ b/ds4_metal.m
 @@ -56175,10 +56175,13 @@ int ds4_gpu_bonsai25_pq2_0_mpp_tensor(ds4_gpu_tensor *out, const ds4_gpu_tensor
@@ -99,6 +99,3 @@ index 6ec1b517..d1adfeed 100644
      require(ds4_gpu_tensor_read(gate, 0, got, ny * sizeof(float)) &&
              ds4_gpu_tensor_read(up, 0, got + ny, ny * sizeof(float)), "gate/up pair readback");
      check_close(got, want, ny, 3e-4, "PQ2_0 TensorOps gate/up pair gate");
--- 
-2.56.1
-

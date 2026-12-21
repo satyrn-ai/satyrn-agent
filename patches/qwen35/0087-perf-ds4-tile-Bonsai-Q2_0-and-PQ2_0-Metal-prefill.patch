@@ -1,7 +1,7 @@
-From 77c91be6d7cc4473c0527e780582742ab52deab1 Mon Sep 17 00:00:00 2001
+From Mon Sep 17 00:00:00 2001
 From: Koudai Aono <koxudaxi@gmail.com>
 Date: Sat, 5 Dec 2026 20:48:35 +0900
-Subject: [PATCH 87/90] perf(ds4): tile Bonsai Q2_0 and PQ2_0 Metal prefill
+Subject: [PATCH 87] perf(ds4): tile Bonsai Q2_0 and PQ2_0 Metal prefill
 
 Instantiate the existing tiled matrix kernel with Bonsai block dequantizers and route prompt batches larger than eight tokens through it while decode and short verification keep the scalar product path.
 
@@ -362,6 +362,3 @@ index 7e3093ae..2dcd00b0 100644
      check_mtp_stage();
      puts("Bonsai 2.5 Metal transforms and Q2_0 graph: pass");
      ds4_gpu_cleanup();
--- 
-2.56.1
-
