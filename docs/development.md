@@ -177,7 +177,7 @@ unzip -l dist/*.whl | grep 'satyrn_agent/'
 ```
 
 The package pins ds4-py companion commit
-`783b5c0327dab3a1f7d9268e9f3787908e35d75b` with the `agent` extra,
+`a11c7aed3e857dfaafd416baa23b5ba456b062e2` with the `agent` extra,
 including generic harness composition, file-payload guards, tentative decode
 transactions, and fatal-state poisoning. Rebuild the ds4 ABI manifest after
 installing or updating `satyrn_agent`; optional symbols still need a fresh probe

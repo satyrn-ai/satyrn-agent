@@ -28,7 +28,7 @@ series in addition to the test suite.
 ## Agent package
 
 The package uses the ds4-py companion APIs at commit
-`783b5c0327dab3a1f7d9268e9f3787908e35d75b` with the `agent` extra. Installing it registers 19
+`a11c7aed3e857dfaafd416baa23b5ba456b062e2` with the `agent` extra. Installing it registers 19
 optional bindings through `ds4py.bindings`. Rebuild the ds4 ABI manifest after
 installing or updating the package so the new probes are recorded.
 
@@ -219,6 +219,51 @@ export SATYRN_TEST_DRAFTER="$HOME/models/dflash-Qwen3.8-27B-Q4_0.gguf"
 
 See [tests/e2e/README.md](tests/e2e/README.md) for the other required inputs and
 the test command.
+
+### Experimental Pax frontend
+
+The stock prompt-toolkit interface remains the default. Opt in to Pax explicitly
+with `--ui pax`; Satyrn uses the same project settings, CLI precedence, native
+engine configuration, and runtime controls as the stock frontend:
+
+```bash
+uv run --frozen satyrn-agent \
+  --ui pax \
+  --model "$HOME/models/Qwen3.8-27B-Q4_K_M.gguf" \
+  --lib /absolute/path/to/libds4.dylib \
+  --metal \
+  --dflash on \
+  --drafter "$HOME/models/dflash-Qwen3.8-27B-Q4_0.gguf" \
+  --think-budget 256 \
+  --seed 1 \
+  --read-only
+```
+
+For one headless prompt, add `--non-interactive --prompt "Explain this
+repository"`, or replace the prompt with `--prompt-file PATH`. Interactive Pax
+sessions do not accept an initial prompt; the launcher rejects `--prompt` and
+`--prompt-file` unless `--non-interactive` is present.
+
+Pax provides `/dflash`, `/mtp`, and `/think-budget` with the same query and update
+forms as the stock commands. Its status row reports DFlash requested/resolved
+mode and acceptance metrics. MTP status follows the stock visibility rule: it is
+hidden for an inactive automatic Qwen configuration and shown for Bonsai or an
+explicitly selected or active MTP policy.
+
+Pax starts with fresh conversation history and does not import existing stock
+sessions. Use Pax's `/resume` command to continue a Pax conversation.
+Configuration, Pax history, and native save records live under
+`${XDG_CACHE_HOME:-$HOME/.cache}/ds4py/pax`. Set `DS4_PAX_HOME` to use another
+location. The launcher uses Pax's minimal profile and disables automatic session
+naming, code mode, and speculative code mode so another agent cannot share the
+one native session.
+
+The Pax frontend rejects `--trace`, `--prefix-file`,
+`--trust-project-settings`, and rolling context paging, including
+`--context-strategy rolling`, `--context-token-budget`, and
+`--context-trim-to`. It supports one
+native session at a time without background execution. Pax remains experimental
+and opt-in; omit `--ui` or use `--ui stock` for the standard interface.
 
 ## Bonsai 2.5 on CUDA
 

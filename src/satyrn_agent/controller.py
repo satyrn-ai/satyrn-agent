@@ -377,6 +377,11 @@ class RuntimeController:
         acceptance = _acceptance(metrics.drafts_accepted, metrics.drafts_offered)
         return f"mtp: {mode}, {acceptance}"
 
+    @property
+    def mtp_visible(self) -> bool:
+        """Whether the current model and requested policy expose MTP status."""
+        return self._mtp_visible(self.state)
+
     def _mtp_visible(self, state: RuntimeState) -> bool:
         return (
             self._family is ModelFamily.BONSAI25

@@ -8,8 +8,12 @@ version = "0.1.0"
 description = "Downstream Satyrn agent and ds4 patch tooling"
 requires-python = ">=3.14"
 dependencies = [
-  "ds4py[agent] @ git+https://github.com/rochecompaan/ds4-py.git@783b5c0327dab3a1f7d9268e9f3787908e35d75b",
-  "pydantic-ai-slim==2.79.0",
+  "ds4py[agent] @ git+https://github.com/rochecompaan/ds4-py.git@a11c7aed3e857dfaafd416baa23b5ba456b062e2",
+  """\
+  pydantic-ai-slim @ \
+  git+https://github.com/rochecompaan/pydantic-ai@396e93f27c3c4e44513f2471cc90ba0fd5d57348#subdirectory=pydantic_ai_sli\
+  m\
+  """,
   "typing-extensions>=4.16.0,<5",
 ]
 scripts.satyrn-agent = "satyrn_agent.cli:main"
