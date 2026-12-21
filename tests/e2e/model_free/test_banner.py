@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import importlib
 import re
 import runpy
 import subprocess
@@ -103,6 +104,20 @@ def test_pax_entrypoint_installs_renderer_before_normal_main(monkeypatch: pytest
         welcome.print_banner = previous
 
     assert stream.getvalue() == "SATYRN\n"
+
+
+def test_pax_entrypoint_normal_import_does_not_start_pax(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Importing the entrypoint for tooling must not install branding or start PAX."""
+    previous = welcome.print_banner
+
+    def unexpected_pax_main() -> None:
+        raise AssertionError("PAX main ran during a normal import")
+
+    monkeypatch.setattr(pax_main_module, "main", unexpected_pax_main)
+
+    importlib.import_module("satyrn_agent.pax_entrypoint")
+
+    assert welcome.print_banner is previous
 
 
 def test_pax_launcher_substitutes_only_entrypoint_and_restores_subprocess(
@@ -236,6 +251,17 @@ def test_stock_cli_supplies_default_satyrn_extension(
     assert len(calls) == 1
     extension, _ = calls[0]
     assert isinstance(extension, SatyrnAgentExtension)
+
+
+def test_noninteractive_cli_still_requires_a_prompt(capsys: pytest.CaptureFixture[str]) -> None:
+    """The Satyrn driver adaptation must retain ds4-py's parser validation."""
+    from satyrn_agent.cli import SatyrnAgentExtension, main
+
+    with pytest.raises(SystemExit) as error:
+        main(["--non-interactive"], extension=SatyrnAgentExtension())
+
+    assert error.value.code == 2
+    assert "--non-interactive requires --prompt or --prompt-file" in capsys.readouterr().err
 
 
 def test_pax_cli_preserves_missing_pax_error(
