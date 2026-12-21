@@ -1,7 +1,7 @@
-From ce630451547dea8e50812938f8fd53596d17a464 Mon Sep 17 00:00:00 2001
+From Mon Sep 17 00:00:00 2001
 From: Koudai Aono <koxudaxi@gmail.com>
 Date: Thu, 17 Dec 2026 12:02:48 +0900
-Subject: [PATCH 79/85] fix(ds4): preserve backend packing and MTP live gates
+Subject: [PATCH 79] fix(ds4): preserve backend packing and MTP live gates
 
 Keep PQ2_0 admission Apple-only so CUDA refuses the Metal packing before graph construction, and preserve each backend's resolved multi-row verification requirement in the shared live harness.
 
@@ -79,6 +79,3 @@ index ec329139..ac99240a 100644
  /* The CUDA model-residency margin is a budget, not a constant. The copy into
   * device memory has no release path, so the room it leaves has to cover the
   * graph the session allocates next -- KV plus transients, which follow the
--- 
-2.56.1
-

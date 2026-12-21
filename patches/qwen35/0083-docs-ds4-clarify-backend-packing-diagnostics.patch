@@ -1,7 +1,7 @@
-From a0dea0d1383105b1cf0108a5cfeb5642aaf612cf Mon Sep 17 00:00:00 2001
+From Mon Sep 17 00:00:00 2001
 From: Koudai Aono <koxudaxi@gmail.com>
 Date: Fri, 18 Dec 2026 00:57:26 +0900
-Subject: [PATCH 83/85] docs(ds4): clarify backend packing diagnostics
+Subject: [PATCH 83] docs(ds4): clarify backend packing diagnostics
 
 Describe backend-specific PQ2_0 and PTQ1_0 requirements without claiming that an implemented packing has no dispatch, and document every Bonsai packing accepted by the graph gate.
 
@@ -56,6 +56,3 @@ index 2fcf547b..d412883a 100644
  static bool qwen35_graph_dense_ok(const ds4_tensor *t) {
      return qwen4_graph_dense_ok(t) ||
             (t && (t->type == DS4_TENSOR_Q4_K || t->type == DS4_TENSOR_Q6_K) && (t->dim[0] % 256u) == 0) ||
--- 
-2.56.1
-

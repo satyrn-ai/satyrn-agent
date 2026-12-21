@@ -1,7 +1,7 @@
-From 3435e7cab7b781fe8821e0422bd44afa157052be Mon Sep 17 00:00:00 2001
+From Mon Sep 17 00:00:00 2001
 From: Koudai Aono <koxudaxi@gmail.com>
 Date: Sat, 5 Dec 2026 07:36:01 +0900
-Subject: [PATCH 77/85] Add Bonsai 2.5 built-in MTP on Metal
+Subject: [PATCH 77] Add Bonsai 2.5 built-in MTP on Metal
 
 Enable the existing NextN ABI on Metal and implement the enorm/hnorm concatenation kernel. The shared draft/verify/commit path now uses the PQ2_0 Metal products and the existing multi-row qwen35 target graph.
 
@@ -486,6 +486,3 @@ index 00000000..dcdacfb5
 +/* Metal device half of the shared built-in MTP acceptance suite. */
 +#define DS4_MTP_METAL_TEST
 +#include "test_bonsai25_mtp.c"
--- 
-2.56.1
-
