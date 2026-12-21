@@ -280,6 +280,22 @@ def test_reference_rejects_missing_stock_metal_evidence() -> None:
     assert not bonsai.is_reference(document)
 
 
+@pytest.mark.parametrize(
+    "run_id",
+    ["stock-q2_0-off-ordinary", "prism-q2_0-off-ordinary", "prism-metal-on-ordinary"],
+)
+@pytest.mark.parametrize("field", ["token_ids", "selected_logprobs"])
+def test_reference_rejects_unbound_metal_capture_mutations(run_id: str, field: str) -> None:
+    document = bonsai.load_reference()
+    run = next(run for prompt in document["prompts"] for run in prompt["runs"] if run["id"] == run_id)
+    if field == "token_ids":
+        run["token_ids"] = [0]
+    else:
+        run["selected_logprobs"] = [-999.0] * len(run["selected_logprobs"])
+
+    assert not bonsai.is_reference(document)
+
+
 def test_reference_rejects_missing_required_blocked_gates() -> None:
     for gate in ("prism-ptq1_0-mtp-off-run", "consumer-cuda-profile"):
         document = bonsai.load_reference()
