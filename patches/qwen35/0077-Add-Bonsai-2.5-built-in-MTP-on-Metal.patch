@@ -14,14 +14,14 @@ Retire-when: upstream supports Bonsai 2.5 built-in MTP on Metal
 Carried-commits: none (authored here)
 ---
  Makefile                        | 10 +++++++
- ds4.c                           | 25 +++++++++---------
- ds4_metal.m                     | 22 +++++++++++-----
- metal/bonsai25.metal            | 46 +++++++++++++++++++++++++++++++++
- tests/test_bonsai25_live.c      | 25 ++++++++++++------
- tests/test_bonsai25_metal.c     | 45 ++++++++++++++++++++++++++++++++
- tests/test_bonsai25_mtp.c       | 45 +++++++++++++++++++++++---------
- tests/test_bonsai25_mtp_metal.c |  3 +++
- 8 files changed, 183 insertions(+), 38 deletions(-)
+ ds4.c                           | 25 +++++++++--------
+ ds4_metal.m                     | 22 +++++++++++----
+ metal/bonsai25.metal            | 46 ++++++++++++++++++++++++++++++
+ tests/test_bonsai25_live.c      | 41 ++++++++++++++++++++-------
+ tests/test_bonsai25_metal.c     | 45 +++++++++++++++++++++++++++++
+ tests/test_bonsai25_mtp.c       | 50 ++++++++++++++++++++++++---------
+ tests/test_bonsai25_mtp_metal.c |  3 ++
+ 8 files changed, 201 insertions(+), 41 deletions(-)
  create mode 100644 tests/test_bonsai25_mtp_metal.c
 
 diff --git a/Makefile b/Makefile
@@ -217,10 +217,43 @@ index b7b5efbf..ae8a0d97 100644
 +    }
 +}
 diff --git a/tests/test_bonsai25_live.c b/tests/test_bonsai25_live.c
-index 1a1b108b..69cdcbbd 100644
+index 52b0b52a..80e0faad 100644
 --- a/tests/test_bonsai25_live.c
 +++ b/tests/test_bonsai25_live.c
-@@ -1032,6 +1032,7 @@ int main(int argc, char **argv) {
+@@ -573,6 +573,12 @@ typedef struct {
+     int max_token_mismatches;
+ } live_packing;
+ 
++enum { LIVE_TOKEN_CAPACITY = 256 };
++
++static int max_tokens_supported(int max_tokens) {
++    return max_tokens <= LIVE_TOKEN_CAPACITY;
++}
++
+ /* Identify the artifact by its recorded target hash.  Q2_0 keeps the Stage 0
+  * stock-vs-Prism tolerance.  Both default packings have five token-id
+  * captures, `token_comparison: "token_ids"` records, and a frozen
+@@ -786,6 +792,11 @@ static int expect_contract_failure(js_value *root, const char *sha) {
+ 
+ static int contract_self_test(void) {
+     int failures = 0;
++    if (!max_tokens_supported(LIVE_TOKEN_CAPACITY) ||
++            max_tokens_supported(LIVE_TOKEN_CAPACITY + 1)) {
++        fprintf(stderr, "live contract self-test: max-token capacity boundary failed\n");
++        failures++;
++    }
+     js_value *root = contract_doc();
+     failures += expect_tolerance(root, "aaa", "q2_0", 0.097, 0.053, 1);
+     failures += expect_tolerance(root, "bbb", "PTQ1_0", 0.12, 0.066, 0);
+@@ -916,6 +927,7 @@ int main(int argc, char **argv) {
+         else if (!strcmp(argv[i], "--self-test")) self_test = 1;
+         else die("unknown option", argv[i]);
+     }
++    if (!max_tokens_supported(max_tokens)) die("--max-tokens must not exceed 256", NULL);
+     if (self_test) return contract_self_test();
+     const char *mtp_mode = getenv("BONSAI25_MTP_MODE");
+     if (!mtp_mode || !mtp_mode[0]) mtp_mode = "off";
+@@ -1029,6 +1041,7 @@ int main(int argc, char **argv) {
          die("the MTP checkpoint did not expose its built-in head", NULL);
      }
      uint64_t total_offered = 0, total_verify_calls = 0, total_serial_calls = 0, total_verify_rows = 0;
@@ -228,15 +261,19 @@ index 1a1b108b..69cdcbbd 100644
      uint32_t total_max_rows = 0;
  
      float *logits = malloc((size_t)vocab * sizeof(float));
-@@ -1104,6 +1105,7 @@ int main(int argc, char **argv) {
-         int got_tokens[256];
+@@ -1098,9 +1111,10 @@ int main(int argc, char **argv) {
+             }
+         }
+ 
+-        int got_tokens[256];
++        int got_tokens[LIVE_TOKEN_CAPACITY];
          int n_got = 0, mismatches = 0;
          uint64_t offered = 0, verify_calls = 0, serial_calls = 0, verify_rows = 0;
 +        uint64_t blocks = 0, discarded = 0, accepted_total = 0;
          uint32_t max_rows = 0;
          bonsai25_mtp_counters before = {0, 0, 0, 0}, after = {0, 0, 0, 0};
          bonsai25_mtp_counters delta = {0, 0, 0, 0};
-@@ -1148,7 +1150,7 @@ int main(int argc, char **argv) {
+@@ -1145,7 +1159,7 @@ int main(int argc, char **argv) {
              int anchor = ds4_session_argmax(session);
              while (n_got < n_generate) {
                  int cap = n_generate - n_got - 1;
@@ -245,7 +282,7 @@ index 1a1b108b..69cdcbbd 100644
                  int drafts[8];
                  const double t_dr0 = now_ms();
                  const int k = ds4_session_builtin_mtp_draft(session, anchor, cap, drafts,
-@@ -1194,6 +1196,9 @@ int main(int argc, char **argv) {
+@@ -1191,12 +1205,15 @@ int main(int argc, char **argv) {
              verify_rows = delta.verify_rows;
              serial_calls = delta.serial_calls;
              total_offered += offered;
@@ -255,7 +292,14 @@ index 1a1b108b..69cdcbbd 100644
              total_verify_calls += verify_calls;
              total_verify_rows += verify_rows;
              total_serial_calls += serial_calls;
-@@ -1357,10 +1362,12 @@ int main(int argc, char **argv) {
+             if (max_rows > total_max_rows) total_max_rows = max_rows;
+         } else {
+-            for (int k = 0; k < n_generate && n_got < 256; k++) {
++            for (int k = 0; k < n_generate && n_got < LIVE_TOKEN_CAPACITY; k++) {
+                 const int next = ds4_session_argmax(session);
+                 if (next < 0 || next >= vocab) die("argmax out of range", name);
+                 got_tokens[n_got++] = next;
+@@ -1354,10 +1371,12 @@ int main(int argc, char **argv) {
          printf("],\"reference_token_ids\":[");
          for (int k = 0; k < want_len; k++) printf("%s%d", k ? "," : "", want_tokens[k]);
          printf("],\"stock_max_abs_logprob_delta\":%.6f,\"prompt_tokens\":%d,\"prefill_ms\":%.1f,"
@@ -270,7 +314,7 @@ index 1a1b108b..69cdcbbd 100644
                 (unsigned long long)verify_rows, max_rows, (unsigned long long)serial_calls);
          free(tokens.v);
      }
-@@ -1368,18 +1375,20 @@ int main(int argc, char **argv) {
+@@ -1365,18 +1384,20 @@ int main(int argc, char **argv) {
      printf("{\"harness\":\"bonsai25-live\",\"backend\":\"%s\",\"device\":\"%s\",\"packing\":\"%s\","
             "\"mtp_mode\":\"%s\",\"resolved_draft_tokens\":%d,\"resolved_p_min\":%.6f,"
             "\"prompts\":%d,\"passed\":%d,"
@@ -295,7 +339,7 @@ index 1a1b108b..69cdcbbd 100644
                 ? "true" : "false");
  
      free(logprobs);
-@@ -1388,5 +1397,5 @@ int main(int argc, char **argv) {
+@@ -1385,5 +1406,5 @@ int main(int argc, char **argv) {
      ds4_engine_close(engine);
      js_free(ref);
      return checked > 0 && passed == checked &&
@@ -364,7 +408,7 @@ index 8c48a7a7..bc567d01 100644
      ds4_gpu_cleanup();
      if (q2_weight_map) munmap(q2_weight_map, q2_weight_map_bytes);
 diff --git a/tests/test_bonsai25_mtp.c b/tests/test_bonsai25_mtp.c
-index bc17dd8a..63facfb4 100644
+index bc17dd8a..b41089c8 100644
 --- a/tests/test_bonsai25_mtp.c
 +++ b/tests/test_bonsai25_mtp.c
 @@ -272,6 +272,8 @@ static void check_resolve(void) {
@@ -459,7 +503,19 @@ index bc17dd8a..63facfb4 100644
          if (ds4_session_builtin_mtp_verify(session, anchor, drafts, k, err, sizeof(err)) != 0) fail(err);
          uint64_t calls = 0, rows = 0, serial = 0;
          uint32_t max_rows = 0;
-@@ -1221,7 +1242,7 @@ int main(int argc, char **argv) {
+@@ -1192,7 +1213,10 @@ static void check_plain(const char *path) {
+     int mode = -1, cap = 0;
+     float pmin = 0.0f;
+     if (ds4_session_builtin_mtp_resolved(session, &mode, &cap, &pmin) != 0) fail("resolved config failed");
+-    if (mode != DS4_BUILTIN_MTP_OFF || cap != 3 || pmin != 0.1f) fail("plain AUTO must resolve off at 3/0.1");
++    if (mode != DS4_BUILTIN_MTP_OFF || cap != BONSAI_TEST_AUTO_CAP ||
++            fabsf(pmin - BONSAI_TEST_AUTO_P_MIN) > 1e-6f) {
++        fail("plain AUTO must resolve off with the backend's defaults");
++    }
+     err[0] = 0;
+     if (ds4_session_builtin_mtp_configure(session, DS4_BUILTIN_MTP_ON, 0, NAN, err, sizeof(err)) == 0) {
+         fail("ON must fail on a plain checkpoint");
+@@ -1221,7 +1245,7 @@ int main(int argc, char **argv) {
      ds4_engine *engine = open_engine(model);
      if (ds4_engine_model_variant(engine) != DS4_VARIANT_BONSAI25) fail("the model is not Bonsai 2.5");
      if (!ds4_engine_has_builtin_mtp(engine)) fail("the MTP checkpoint does not expose the built-in head");
@@ -468,7 +524,7 @@ index bc17dd8a..63facfb4 100644
      check_auto_defaults(engine);
      if (getenv("BONSAI25_MTP_SANITIZER")) {
          check_sanitizer(engine);
-@@ -1265,7 +1286,7 @@ int main(int argc, char **argv) {
+@@ -1265,7 +1289,7 @@ int main(int argc, char **argv) {
  
      const char *plain = argc > 1 ? argv[1] : getenv("BONSAI25_PLAIN_MODEL");
      if (plain && plain[0]) check_plain(plain);
