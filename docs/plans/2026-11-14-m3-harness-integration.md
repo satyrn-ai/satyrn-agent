@@ -14,7 +14,7 @@
 
 - Use only ds4-py's public composition seams at `95d52cbb9f189c9a940e777e9fab6baa15eac622`; do not copy or monkeypatch ds4-py internals or change ds4-py.
 - Do not modify `patches/`, `devenv*`, or `tools/`; satyrn-agent PR #24 owns those areas.
-- Preserve ADR 0002: no `--yolo`, approval argument, approval prompt, or approval capability.
+- Preserve ds4-py ADR 0002: no `--yolo`, approval argument, approval prompt, or approval capability.
 - No second engine/model/runtime/token loop/TUI/persistence format, no re-rendering text for token IDs, and no mid-round DFlash changes or failure-driven plain fallback.
 - Read only the invocation CWD's `pyproject.toml`; precedence is domain defaults → `[tool.satyrn]` → explicit CLI, with explicit zero preserved.
 - Keep drafter path and draft count process-lifetime; slash changes affect only DFlash mode and the soft think budget and are not persisted.
@@ -41,7 +41,7 @@
 - `src/satyrn_agent/engine.py`: construct/expose the controller during the first/only session setup; close it with the wrapper.
 - `src/satyrn_agent/__init__.py`: export only deliberate new public types needed by consumers/tests.
 - `tests/e2e/model_free/_harness.py`: real extension/runtime/TUI fixture using `ScenarioFakeNative`; only native/DFlash externals are scripted.
-- `tests/e2e/model_free/test_harness_cli.py`: configuration, parser, open/close, sampling, ADR 0002, noninteractive and tool-flow tests.
+- `tests/e2e/model_free/test_harness_cli.py`: configuration, parser, open/close, sampling, ds4-py ADR 0002, noninteractive and tool-flow tests.
 - `tests/e2e/model_free/test_harness_commands.py`: real TUI command, footer, policy-failure, and active-run queue tests.
 - `tests/e2e/model_free/test_harness_lifecycle.py`: identity/reset/fork/close and supported/unsupported public persistence tests.
 - `tests/e2e/live/test_harness_tui.py`: real Metal end-to-end TUI acceptance, including supported compaction.
@@ -261,7 +261,7 @@ Use `~/.agents/skills/pr-review-loop`, alternating `deepseek/deepseek-v4-pro` an
 | §7 one controller/state/recorder/stable hook and close semantics | Tasks 2–4 ownership, reset/fork/close tests |
 | §8 slash query/set/usage, between-prompt execution, exact footer and triggers | Task 3 real-TUI command/status/queue tests |
 | §9 verify-mode and failure invariants, no transcript mutation/fallback | Task 3 policy and post-MMA failure matrix |
-| §11 ADR 0002 unchanged | Task 1 parser/runtime composition assertions |
+| §11 ds4-py ADR 0002 unchanged | Task 1 parser/runtime composition assertions |
 | §12.2 real public model-free stack and 100% branch coverage | Tasks 1–4 model-free E2E; Task 6 gate |
 | §12.3 existing live regressions and ABI records | Task 5 ABI assertion; Task 6 full abnormal/live suite |
 | §12.4 real Metal TUI, tools, controls, persistence, token/metric alignment, compaction | Task 5 `test_harness_tui.py`; Task 4 unsupported compaction persistence |

@@ -7,5 +7,5 @@ Domain language for the Satyrn model harness and its model-support work.
 **Open-weight model**:
 A model with distributed weights whose license permits Satyrn's intended harness
 development and fine-tuning use, as required by
-[ADR 0001](docs/adr/0001-use-open-weight-models.md).
+[ADR 0002](docs/adr/0002-frontier-model-consultation.md).
 _Avoid_: Open-source model, open model
