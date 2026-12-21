@@ -1,7 +1,7 @@
-From 8a66bfd54fc994719b2048091d9739892571971e Mon Sep 17 00:00:00 2001
+From Mon Sep 17 00:00:00 2001
 From: Koudai Aono <koxudaxi@gmail.com>
 Date: Thu, 17 Dec 2026 19:31:26 +0900
-Subject: [PATCH 80/85] refactor(ds4): share named Metal dispatch
+Subject: [PATCH 80] refactor(ds4): share named Metal dispatch
 
 Use one command-buffer dispatcher for DFlash and Bonsai, including optional threadgroup memory, so backend wrappers share lifecycle handling without changing dispatch behavior.
 
@@ -162,6 +162,3 @@ index 49c1875f..ad11765e 100644
 +    return ds4_gpu_named_dispatch("kernel_bonsai25_mtp_stage", &args, sizeof(args), b, 5,
                                       MTLSizeMake(rows, 1, 1), MTLSizeMake(256, 1, 1), 0u);
  }
--- 
-2.56.1
-
