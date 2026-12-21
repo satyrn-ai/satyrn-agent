@@ -1,7 +1,7 @@
-From d10233c0dad164dadae942f5c6b86ad801bb996c Mon Sep 17 00:00:00 2001
+From Mon Sep 17 00:00:00 2001
 From: Koudai Aono <koxudaxi@gmail.com>
 Date: Sun, 6 Dec 2026 00:42:54 +0900
-Subject: [PATCH 89/90] perf(ds4): decode Bonsai through base-4 coefficients
+Subject: [PATCH 89] perf(ds4): decode Bonsai through base-4 coefficients
 
 Collapse each activation group into a sum and base-4 coefficients before applying packed weights, matching the reference decode strategy and keeping an environment-gated scalar path for A/B checks.
 
@@ -108,6 +108,3 @@ index ff0fc2c3..b6abda4a 100644
  struct bonsai25_mtp_stage_args {
      uint rows;
      uint width;
--- 
-2.56.1
-

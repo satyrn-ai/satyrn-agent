@@ -1,7 +1,7 @@
-From 78c24bb41e947a618bbd3dee806c96e5911f33d2 Mon Sep 17 00:00:00 2001
+From Mon Sep 17 00:00:00 2001
 From: Koudai Aono <koxudaxi@gmail.com>
 Date: Sat, 19 Dec 2026 00:37:27 +0900
-Subject: [PATCH 90/90] refactor(ds4): share Bonsai product validation
+Subject: [PATCH 90] refactor(ds4): share Bonsai product validation
 
 Use one shape and bounds validator for scalar and tiled products, exercise the refusal matrix through both tiled entry points with an overflowing shape that reaches the arithmetic guards, and share the PQ2_0 product oracle between scalar and tiled tests.
 
@@ -452,6 +452,3 @@ index 2dcd00b0..96d00b4b 100644
      check_tiled_refusals();
  }
  
--- 
-2.56.1
-
