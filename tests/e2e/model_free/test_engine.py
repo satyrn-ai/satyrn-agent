@@ -1,3 +1,4 @@
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -252,16 +253,12 @@ def test_qwen4_embedded_mtp_still_rejects_satyrn_mtp_on() -> None:
         ).session()
 
 
-@pytest.mark.parametrize("missing", ["symbol", "capacity", "capacity-binding"])
+@pytest.mark.parametrize("missing", ["symbol", "capacity"])
 def test_qwen4_embedded_mtp_missing_capabilities_stay_plain(missing: str) -> None:
     native = ScenarioFakeNative({"script": [10], "calls": [], "model_family": "qwen4_35b"})
     if missing == "symbol":
-        native.absent.add("ds4_session_eval_speculative")
-    elif missing == "capacity-binding":
-        native.absent.add("ds4_engine_mtp_draft_tokens")
+        native._info = replace(native._info, has_speculative=False)
     else:
-        from dataclasses import replace
-
         native._info = replace(native._info, mtp_draft_tokens=1)
     wrapper = satyrn_agent.open("scenario.gguf", native=native, embedded_mtp=True)
 

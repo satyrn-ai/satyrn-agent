@@ -105,8 +105,6 @@ class ScenarioFakeNative(FakeNative):
                 "ds4_session_builtin_mtp_verify_select": self._mtp_select,
                 "ds4_session_builtin_mtp_verify_commit": self._mtp_commit,
                 "ds4_session_builtin_mtp_metrics": self._mtp_metrics,
-                "ds4_session_eval_speculative": lambda *args: 0,
-                "ds4_engine_mtp_draft_tokens": lambda raw: self._info.mtp_draft_tokens,
             }
         )
 

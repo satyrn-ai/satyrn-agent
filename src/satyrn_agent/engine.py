@@ -75,6 +75,7 @@ class SatyrnEngine:
         self._session = session
         try:
             native = self._native
+            info = self._engine.info
             model_family = self._model_family(session, native)
             supports_effort = session.on_worker(lambda handles: native.has_reasoning_effort(handles.engine)).result()
             think = resolve_think_mode(
@@ -95,10 +96,10 @@ class SatyrnEngine:
                 self._engine.native.backend,
                 model_family,
                 interactive=self._interactive,
-                embedded_mtp=self._embedded_mtp,
+                qwen4_speculative=(self._embedded_mtp and info.has_speculative and info.mtp_draft_tokens > 1),
                 end_think_token=resolve_end_think(self._engine),
                 closing_tokens=self._engine.tokenize(THINKING_BUDGET_CLOSE, rendered=True),
-                vocab_size=self._engine.info.vocab_size,
+                vocab_size=info.vocab_size,
             )
             session.add_logits_hook(self._controller.think_hook)
             self._engine.configure_sampling(

@@ -90,8 +90,6 @@ class DFlashPolicyNative(DFlashNative, Protocol):
     def mtp_bindings(self) -> tuple[str, ...]: ...
 
     def model_variant(self, engine_raw: int) -> int | None: ...
-    def has_speculative(self, engine_raw: int) -> bool: ...
-    def mtp_draft_tokens(self, engine_raw: int) -> int: ...
     def has_reasoning_effort(self, engine_raw: int) -> bool | None: ...
     def has_builtin_mtp(self, engine_raw: int) -> bool: ...
     def mtp_verify_rows(self, engine_raw: int) -> int: ...
@@ -153,20 +151,6 @@ class CtypesDFlashNative:
             function = self._bind("ds4_engine_model_variant")
         except MissingBinding:
             return None
-        return int(function(engine_raw))
-
-    def has_speculative(self, engine_raw: int) -> bool:
-        try:
-            self._bind("ds4_session_eval_speculative")
-        except MissingBinding:
-            return False
-        return True
-
-    def mtp_draft_tokens(self, engine_raw: int) -> int:
-        try:
-            function = self._bind("ds4_engine_mtp_draft_tokens")
-        except MissingBinding:
-            return 0
         return int(function(engine_raw))
 
     def has_reasoning_effort(self, engine_raw: int) -> bool | None:
