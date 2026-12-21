@@ -2,11 +2,20 @@
 
 from __future__ import annotations
 
+import argparse
 import re
+import runpy
+import subprocess
+from collections.abc import Sequence
 from io import StringIO
+from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
-from pydantic_ai_pax.ui.rendering import theme
+from ds4py import pax_launcher as upstream_pax_launcher
+from ds4py.agent_composition import AgentExtension
+from pydantic_ai_pax import __main__ as pax_main_module
+from pydantic_ai_pax.ui.rendering import theme, welcome
 from rich.console import Console
 
 from satyrn_agent.banner import print_banner
@@ -76,3 +85,167 @@ def test_no_color_environment_preserves_unicode_artwork_without_escapes(
     assert "\x1b" not in output
     assert [len(line) for line in output.splitlines()] == _ART_ROW_WIDTHS
     assert "⣿" in output
+
+
+def test_pax_entrypoint_installs_renderer_before_normal_main(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Patching a different PAX module would leave the stock banner in place."""
+    stream = StringIO()
+    console = Console(file=stream, width=80, no_color=True)
+
+    def fake_pax_main() -> None:
+        welcome.print_banner(console)
+
+    monkeypatch.setattr(pax_main_module, "main", fake_pax_main)
+    previous = welcome.print_banner
+    try:
+        runpy.run_module("satyrn_agent.pax_entrypoint", run_name="__main__")
+    finally:
+        welcome.print_banner = previous
+
+    assert stream.getvalue() == "SATYRN\n"
+
+
+def test_pax_launcher_substitutes_only_entrypoint_and_restores_subprocess(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Changing another command argument or leaking the facade would alter PAX behavior."""
+    from satyrn_agent import pax_launcher
+    from satyrn_agent.cli import SatyrnAgentExtension
+
+    calls: list[tuple[list[str], dict[str, str]]] = []
+    process = object()
+    environment = {"DS4_PAX_HOME": "/tmp/pax-home"}
+
+    def fake_popen(command: list[str], *, env: dict[str, str]) -> object:
+        calls.append((command, env))
+        return process
+
+    original = SimpleNamespace(Popen=fake_popen, TimeoutExpired=subprocess.TimeoutExpired)
+    monkeypatch.setattr(upstream_pax_launcher, "subprocess", original)
+    args = argparse.Namespace()
+    extension = SatyrnAgentExtension()
+
+    def fake_run_pax(
+        received_args: argparse.Namespace,
+        *,
+        extension: AgentExtension | None = None,
+        argv: Sequence[str] = (),
+    ) -> int:
+        assert received_args is args
+        assert extension is not None
+        assert tuple(argv) == ("--ui", "pax", "--read-only")
+        assert (
+            upstream_pax_launcher.subprocess.Popen(
+                ["python", "-m", "ds4py.pax_entrypoint", "--minimal"], env=environment
+            )
+            is process
+        )
+        return 23
+
+    monkeypatch.setattr(upstream_pax_launcher, "run_pax", fake_run_pax)
+
+    result = pax_launcher.run_pax(args, extension=extension, argv=["--ui", "pax", "--read-only"])
+
+    assert result == 23
+    assert calls == [(["python", "-m", "satyrn_agent.pax_entrypoint", "--minimal"], environment)]
+    assert calls[0][1] is environment
+    assert upstream_pax_launcher.subprocess is original
+
+
+def test_pax_launcher_restores_subprocess_after_failure(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A failed child launch must not affect later users of ds4-py's launcher."""
+    from satyrn_agent import pax_launcher
+
+    original = upstream_pax_launcher.subprocess
+
+    def fail_run_pax(
+        args: argparse.Namespace,
+        *,
+        extension: AgentExtension | None = None,
+        argv: Sequence[str] = (),
+    ) -> int:
+        raise RuntimeError("launch failed")
+
+    monkeypatch.setattr(upstream_pax_launcher, "run_pax", fail_run_pax)
+
+    with pytest.raises(RuntimeError, match="launch failed"):
+        pax_launcher.run_pax(argparse.Namespace())
+
+    assert upstream_pax_launcher.subprocess is original
+
+
+@pytest.mark.parametrize("explicit_extension", [True, False])
+def test_pax_cli_routes_through_satyrn_launcher(
+    monkeypatch: pytest.MonkeyPatch,
+    explicit_extension: bool,
+) -> None:
+    """The parent CLI must select the child entrypoint that owns the Satyrn banner."""
+    from satyrn_agent import pax_launcher
+    from satyrn_agent.cli import SatyrnAgentExtension, main
+
+    calls: list[tuple[argparse.Namespace, AgentExtension | None, tuple[str, ...]]] = []
+
+    def fake_run_pax(
+        args: argparse.Namespace,
+        *,
+        extension: AgentExtension | None = None,
+        argv: Sequence[str] = (),
+    ) -> int:
+        calls.append((args, extension, tuple(argv)))
+        return 0
+
+    monkeypatch.setattr(pax_launcher, "run_pax", fake_run_pax)
+    extension = SatyrnAgentExtension() if explicit_extension else None
+
+    assert main(["--ui", "pax"], extension=extension) == 0
+    assert len(calls) == 1
+    args, received_extension, argv = calls[0]
+    assert args.ui == "pax"
+    if explicit_extension:
+        assert received_extension is extension
+    else:
+        assert isinstance(received_extension, SatyrnAgentExtension)
+    assert argv == ("--ui", "pax")
+
+
+def test_stock_cli_supplies_default_satyrn_extension(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """Copying the driver must not replace Satyrn's default stock engine with ds4-py's."""
+    from ds4py import agent_cli
+
+    from satyrn_agent.cli import SatyrnAgentExtension, main
+
+    monkeypatch.chdir(tmp_path)
+    calls: list[tuple[AgentExtension | None, object]] = []
+
+    def fake_command(
+        args: argparse.Namespace,
+        *,
+        extension: AgentExtension | None = None,
+        extension_config: object = None,
+        project_dir: Path | None = None,
+    ) -> int:
+        calls.append((extension, extension_config))
+        return 0
+
+    monkeypatch.setattr(agent_cli, "command", fake_command)
+
+    assert main([]) == 0
+    assert len(calls) == 1
+    extension, _ = calls[0]
+    assert isinstance(extension, SatyrnAgentExtension)
+
+
+def test_pax_cli_preserves_missing_pax_error(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Satyrn's launcher routing must retain ds4-py's optional-dependency diagnostic."""
+    from satyrn_agent import cli
+
+    monkeypatch.setattr(cli, "find_spec", lambda name: None)
+
+    assert cli.main(["--ui", "pax"], extension=cli.SatyrnAgentExtension()) == 1
+    assert capsys.readouterr().err == ("satyrn-agent: pydantic-ai-pax not found; install ds4py with the agent extra\n")

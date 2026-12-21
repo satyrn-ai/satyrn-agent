@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 import sys
+from importlib.util import find_spec
+from pathlib import Path
 from typing import TYPE_CHECKING, Protocol
 
 from ds4py import agent_cli
 from ds4py.agent_composition import ConfiguredSession, PaxContributions
+from ds4py.errors import Ds4pyError
 
 from .engine import SatyrnEngine
 from .engine import open as open_satyrn
@@ -15,7 +18,7 @@ from .settings import configure_parser, resolve_config, resolve_settings
 
 if TYPE_CHECKING:
     import argparse
-    from pathlib import Path
+    from collections.abc import Sequence
 
     from ds4py.agent_composition import EngineOpenOptions
     from ds4py.runtime import AgentRuntime
@@ -110,12 +113,40 @@ class SatyrnAgentExtension:
             self._wrapper.controller.after_identity_change()
 
 
+def _run_pax(
+    args: argparse.Namespace,
+    *,
+    extension: SatyrnAgentExtension | None,
+    argv: Sequence[str],
+) -> int:
+    """Launch PAX through Satyrn's branded entrypoint with ds4-py's validation."""
+    if find_spec("pydantic_ai_pax") is None:
+        raise Ds4pyError("pydantic-ai-pax not found; install ds4py with the agent extra")
+    from .pax_launcher import run_pax  # noqa: PLC0415 - Keep PAX imports out of stock CLI startup.
+
+    return run_pax(args, extension=extension, argv=argv)
+
+
 def main(argv: list[str] | None = None, *, extension: SatyrnAgentExtension | None = None) -> int:
     """Run ds4-py's canonical agent driver with one Satyrn extension."""
     active = SatyrnAgentExtension() if extension is None else extension
+    arguments = sys.argv[1:] if argv is None else argv
+    arg_parser = agent_cli.parser(active)
+    args = arg_parser.parse_args(arguments)
+    if args.non_interactive and args.prompt is None and args.prompt_file is None:
+        arg_parser.error("--non-interactive requires --prompt or --prompt-file")
+    project_dir = Path.cwd()
     try:
-        return agent_cli.main(sys.argv[1:] if argv is None else argv, extension=active)
-    except SatyrnError as error:
+        if args.ui == "pax":
+            return _run_pax(args, extension=active, argv=arguments)
+        extension_config = active.resolve_extension_config(args, project_dir)
+        return agent_cli.command(
+            args,
+            extension=active,
+            extension_config=extension_config,
+            project_dir=project_dir,
+        )
+    except (Ds4pyError, SatyrnError, OSError, UnicodeError, ValueError) as error:
         print(f"{active.program}: {error}", file=sys.stderr)
         return 1
 
