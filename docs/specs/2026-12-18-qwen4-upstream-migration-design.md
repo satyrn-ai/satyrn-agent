@@ -153,16 +153,17 @@ defaults do not apply to upstream Qwen4 merely because
 `ds4_engine_is_qwen4(e)` is true. Presence penalty remains in the shared
 ds4-py policy for every family.
 
-Satyrn installs its think-budget logits hook on each configured round. Because
-that hook makes ds4-py replace `SpeculativeStep` with `PlainStep`, Qwen4
-embedded MTP is explicitly rejected in Satyrn in this migration. The
+Satyrn installs its think-budget logits hook on each configured round. The
 `RuntimeController` passes the actual family into policy resolution and has an
-explicit Qwen4 branch: no DFlash automatic selection, no Bonsai `MTPStep`, and
-no active status/counters. Explicit `--embedded-mtp`, `--mtp on`, and `/mtp on`
-are rejected for Qwen4; default/off and `--mtp auto` do not enable it. Do not
-report MTP active from options, `EngineInfo`, or timing. A later
-change may enable it only by adapting/disabling the hook for Qwen4 and proving
-actual `SpeculativeStep` selection and multi-token native returns.
+explicit Qwen4 branch: no DFlash automatic selection and no Bonsai `MTPStep`.
+Explicit `--embedded-mtp` selects ds4-py's native `SpeculativeStep` only when
+the native speculative symbol exists and draft capacity is greater than one;
+open configured think-budget regions, raw/no-stream rounds, and capability
+misses use plain decode. Satyrn's separate external-draft `--mtp on` and
+`/mtp on` remain rejected for Qwen4; default/off and `--mtp auto` do not enable
+either path. Do not report MTP active from options, `EngineInfo`, or timing;
+only actual `SpeculativeStep` selection with multi-token native returns is
+evidence of active cooperative MTP.
 
 Bonsai retains its separate tri-state `--mtp` and `MTPStep`; dense qwen35
 retains DFlash. The families never share acceptance counters or decode-step
@@ -176,12 +177,14 @@ The local `gh stack` is:
 main
 └─ qwen4-upstream/04-native-patches
    └─ qwen4-upstream/05-ds4py-adoption
+      └─ qwen4-upstream/06-cooperative-mtp
 ```
 
 PR 4 contains the native pin, patch audit/reconstruction, variant migration,
-artifact documentation, and explicit Qwen4-MTP rejection needed to prevent a
-false active claim. Its native build uses the external ds4-py PR 1 checkout
-and records that dependency; it does not change the permanent Python pin.
+artifact documentation, and the initial Qwen4-MTP rejection that prevents a
+false active claim until the cooperative predicate lands. Its native build uses
+the external ds4-py PR 1 checkout and records that dependency; it does not
+change the permanent Python pin.
 
 PR 5 starts only after ds4-py PRs 1–3 merge. It updates `pyproject.toml` and
 `uv.lock` to the merged commit and changes `SatyrnAgentExtension.open_session`
@@ -189,9 +192,16 @@ and `satyrn_agent.open` to carry the distinct boolean. It rejects rather than
 forwards explicit Qwen4 embedded MTP, while preserving non-Qwen4/default-off
 forwarding and avoiding duplicate Satyrn `--mtp`. It preserves the per-family
 sampling ownership above, updates scenarios and native E2E coverage, and
-retains the 100% branch/line coverage gate. If the
-companion PRs are not merged, PR 5 remains an uncommitted stack placeholder;
-no unmerged feature-branch dependency is substituted.
+retains the 100% branch/line coverage gate.
+
+PR 6 (PR #72) enables cooperative Qwen4 MTP: explicit `--embedded-mtp` selects
+ds4-py's `SpeculativeStep` only when the native speculative symbol exists and
+draft capacity is greater than one, with plain decode for open configured
+think-budget regions, raw/no-stream rounds, and capability misses. It
+temporarily pins unmerged ds4-py PR #73 head
+`0298effe5ded6389128d5e5503e19633ac56a5bf` for stacked validation and must
+update to the merged main commit after #73 merges. It must not merge before
+ds4-py #73.
 
 ## 8. Verification and evidence
 
