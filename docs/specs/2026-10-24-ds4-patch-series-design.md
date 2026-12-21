@@ -203,28 +203,29 @@ open failure and is not part of the adoption claim.
 
 ### 2.4 Bonsai 2.5 on Metal
 
-`patches/qwen35/0103`-`0106` add the Q2_0 graph, PQ2_0 products, built-in MTP
+`patches/qwen35/0075`-`0078` add the Q2_0 graph, PQ2_0 products, built-in MTP
 and their review fixes on Metal. They are **adopted for the recorded Metal
 gates** on the Apple M6 and Mac Studio in the validation report: SDK 15
 reconstructs and runs; a local SDK 26 override also builds and passes the native
 and live gates. The exact PQ2_0 artifact passes MTP-off/on parity, two-row and
 wider verification, and the Satyrn live matrix passes. PTQ1_0 on Metal is
-explicitly refused. `0107` keeps PQ2_0 refused on CUDA and requires each
+explicitly refused. `0079` keeps PQ2_0 refused on CUDA and requires each
 backend's resolved MTP draft cap plus one verification row in the shared live
-harness. `0108` shares one named command-buffer dispatcher between DFlash and
-Bonsai. `0109` updates the backend coverage comments, and `0110` guards the
-corresponding Metal-only product call on CUDA. `0111` keeps the packing
-diagnostics accurate on both backends. `0112` removes the obsolete Darwin MTP
-staging stub and audits Metal provider symbols. `0113` covers the shimmed Metal
-link audit.
+harness, and reports accepted drafts, discarded tails and committed blocks from
+the checked counter delta. `0080` shares one named command-buffer dispatcher
+between DFlash and Bonsai. `0081` updates the backend coverage comments, and
+`0082` guards the corresponding Metal-only product call on CUDA. `0083` keeps
+the packing diagnostics accurate on both backends. `0084` removes the obsolete
+Darwin MTP staging stub and audits Metal provider symbols. `0085` covers the
+shimmed Metal link audit, and `0086` restores the non-CUDA backend link guards.
 
 This adoption does not complete the full-support gate. The pinned Qwen Metal
 live regression passes on the Mac Studio, but the mandatory datacenter/
 Blackwell CUDA AUTO `3/0.1` live gate remains pending on matching hardware, so
-the Bonsai design status must not become `Implemented` yet. Patch `0106` folds
+the Bonsai design status must not become `Implemented` yet. Patch `0078` folds
 the native contract documentation correction and accepted-draft cache-position
 fix into the final Metal patch and carries the standard trailers. The generated
-series now contains 113 qwen35 patches; export refreshes generated `From` and
+series now contains 86 qwen35 patches; export refreshes generated `From` and
 stable `[PATCH n]` headers without hand-editing or renumbering earlier work.
 
 ## 3. Goals, non-goals, anti-goals
