@@ -10,11 +10,11 @@
 
 **Spec:** `docs/specs/2026-12-05-bonsai-2-5-27b-metal-prefill-design.md`
 
-*Historical pre-stack numbering: `0031`-`0033` are `0114`-`0116` in the
+*Historical pre-stack numbering: `0031`-`0033` are `0087`-`0089` in the
 current series; the removed `0034` fp16 experiment was replaced by shared
-validation in `0117`. Patch `0116` makes the coefficient kernel the decode
+validation in `0090`. Patch `0089` makes the coefficient kernel the decode
 default; the earlier scalar kernel remains available through
-`DS4_BONSAI25_COEFF_OFF`.*
+`DS4_BONSAI25_COEFF_OFF=1`.*
 
 ## Global Constraints
 

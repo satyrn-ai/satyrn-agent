@@ -17,9 +17,9 @@ Carried-commits: none (authored here)
  ds4_gpu.h                   |   7 +++
  ds4_metal.m                 |  22 ++++++--
  metal/bonsai25.metal        |  10 ++--
- tests/test_bonsai25_live.c  |  27 +++++-----
+ tests/test_bonsai25_live.c  |  38 ++++++--------
  tests/test_bonsai25_metal.c | 101 +++++++++++++++++++++++++++++++++++-
- 6 files changed, 164 insertions(+), 26 deletions(-)
+ 6 files changed, 168 insertions(+), 33 deletions(-)
 
 diff --git a/ds4.c b/ds4.c
 index a9aebb39..4d2fd58c 100644
@@ -172,10 +172,26 @@ index 02b4a5cd..b7b5efbf 100644
                  acc[t] += value * x[(ulong)(token0 + t) * args.cols + k];
              }
 diff --git a/tests/test_bonsai25_live.c b/tests/test_bonsai25_live.c
-index 7bd6a89e..1a1b108b 100644
+index 7bd6a89e..52b0b52a 100644
 --- a/tests/test_bonsai25_live.c
 +++ b/tests/test_bonsai25_live.c
-@@ -586,10 +586,9 @@ static const live_packing *packing_for_sha(const js_value *models, const char *s
+@@ -574,22 +574,18 @@ typedef struct {
+ } live_packing;
+ 
+ /* Identify the artifact by its recorded target hash.  Q2_0 keeps the Stage 0
+- * stock-vs-Prism tolerance.  PTQ1_0 has log-probability bounds only: the
+- * reference's packing tolerance leaves max_token_mismatches null because the
+- * PQ2_0 capture returned no token ids, while every PTQ1_0 comparison records
+- * `token_comparison: "token_ids"` with zero mismatches and the conclusion
+- * calls the packing token-id equivalent on all five prompts.  A CUDA run
+- * therefore requires exact greedy-token equality, the strictest reading of
+- * that recorded result, rather than silently dropping the token check. */
++ * stock-vs-Prism tolerance.  Both default packings have five token-id
++ * captures, `token_comparison: "token_ids"` records, and a frozen
++ * zero-mismatch tolerance.  CUDA PTQ1_0 and Metal PQ2_0 runs therefore require
++ * exact greedy-token equality in addition to their log-probability bounds. */
+ static const live_packing *packing_for_sha(const js_value *models, const char *sha,
+                                              const char **why) {
      static const live_packing packings[] = {
          {"q2_0", "q2_0", "stock_vs_prism_q2_0", -1},
          {"PTQ1_0", "cuda", "q2_0_vs_default_packing", 0},
@@ -189,7 +205,7 @@ index 7bd6a89e..1a1b108b 100644
      };
      static const char *const keys[] = {"q2_0", "cuda", "metal"};
      const live_packing *found = NULL;
-@@ -648,11 +647,12 @@ static bool tolerance_for(const js_value *ref, const live_packing *packing,
+@@ -648,11 +644,12 @@ static bool tolerance_for(const js_value *ref, const live_packing *packing,
      }
      const js_value *tv = js_get(tols, "max_token_mismatches");
      if (packing->max_token_mismatches >= 0) {
@@ -207,7 +223,7 @@ index 7bd6a89e..1a1b108b 100644
              return false;
          }
          out->max_tokens = packing->max_token_mismatches;
-@@ -681,7 +681,7 @@ static const char contract_json[] =
+@@ -681,7 +678,7 @@ static const char contract_json[] =
      "\"stock_vs_prism_q2_0\":{\"max_abs_logprob_delta\":0.097,"
      "\"max_rel_logprob_delta\":0.053,\"max_token_mismatches\":1},"
      "\"q2_0_vs_default_packing\":{\"max_abs_logprob_delta\":0.12,"
@@ -216,7 +232,7 @@ index 7bd6a89e..1a1b108b 100644
  
  static js_value *contract_doc(void) {
      js_value *root = js_parse_buf(contract_json, sizeof(contract_json) - 1u);
-@@ -792,7 +792,7 @@ static int contract_self_test(void) {
+@@ -792,7 +789,7 @@ static int contract_self_test(void) {
      js_value *root = contract_doc();
      failures += expect_tolerance(root, "aaa", "q2_0", 0.097, 0.053, 1);
      failures += expect_tolerance(root, "bbb", "PTQ1_0", 0.12, 0.066, 0);
@@ -225,7 +241,7 @@ index 7bd6a89e..1a1b108b 100644
      js_free(root);
  
      root = contract_doc();
-@@ -852,9 +852,8 @@ static int contract_self_test(void) {
+@@ -852,9 +849,8 @@ static int contract_self_test(void) {
      failures += expect_contract_failure(root, "aaa");
      js_free(root);
  
