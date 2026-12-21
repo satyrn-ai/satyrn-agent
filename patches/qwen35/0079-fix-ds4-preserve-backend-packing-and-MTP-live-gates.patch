@@ -132,7 +132,7 @@ index e163ce74..e5fb908f 100644
  
  static void check_q2_0_layout(void) {
 diff --git a/tests/test_bonsai25_live.c b/tests/test_bonsai25_live.c
-index 91e066a7..08b8c47e 100644
+index 80e0faad..39c9fc98 100644
 --- a/tests/test_bonsai25_live.c
 +++ b/tests/test_bonsai25_live.c
 @@ -351,10 +351,9 @@ static void die(const char *what, const char *detail) {
@@ -148,7 +148,7 @@ index 91e066a7..08b8c47e 100644
          ds4_session_builtin_mtp_verify_stats(session, &out->verify_calls, &out->verify_rows,
                                               &out->serial_calls, &call_max_rows) != 0) {
          die("built-in MTP metrics failed", name);
-@@ -1104,8 +1103,8 @@ int main(int argc, char **argv) {
+@@ -1116,8 +1115,8 @@ int main(int argc, char **argv) {
          uint64_t offered = 0, verify_calls = 0, serial_calls = 0, verify_rows = 0;
          uint64_t blocks = 0, discarded = 0, accepted_total = 0;
          uint32_t max_rows = 0;
@@ -159,7 +159,7 @@ index 91e066a7..08b8c47e 100644
          if (mtp_on) read_mtp_counters(session, &before, &max_rows, name);
          profile_decode_control(1);
          /* Profiling spike only: give the LD_PRELOAD monitor a poll to arm. */
-@@ -1189,6 +1188,9 @@ int main(int argc, char **argv) {
+@@ -1201,6 +1200,9 @@ int main(int argc, char **argv) {
                  die("built-in MTP counters moved backward", name);
              }
              offered = delta.drafts_offered;
@@ -169,7 +169,7 @@ index 91e066a7..08b8c47e 100644
              verify_calls = delta.verify_calls;
              verify_rows = delta.verify_rows;
              serial_calls = delta.serial_calls;
-@@ -1385,7 +1387,8 @@ int main(int argc, char **argv) {
+@@ -1397,7 +1399,8 @@ int main(int argc, char **argv) {
             (unsigned long long)total_serial_calls, worst_abs,
             worst_rel, worst_mismatch, any_truncated ? "true" : "false",
             checked > 0 && passed == checked &&
@@ -179,7 +179,7 @@ index 91e066a7..08b8c47e 100644
                 ? "true" : "false");
  
      free(logprobs);
-@@ -1394,5 +1397,6 @@ int main(int argc, char **argv) {
+@@ -1406,5 +1409,6 @@ int main(int argc, char **argv) {
      ds4_engine_close(engine);
      js_free(ref);
      return checked > 0 && passed == checked &&
