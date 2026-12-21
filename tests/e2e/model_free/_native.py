@@ -37,7 +37,7 @@ _OPERATIONS = (
     "mtp_commit",
     "mtp_metrics",
 )
-_MODEL_VARIANTS = {"qwen35": 7, "bonsai25": 9}
+_MODEL_VARIANTS = {"qwen4_35b": 7, "qwen35": 8, "bonsai25": 9}
 
 
 class ScenarioFakeNative(FakeNative):
@@ -70,7 +70,20 @@ class ScenarioFakeNative(FakeNative):
         super().__init__(
             script=self._next_token,
             absent=self.config.get("missing", set()),
-            info=EngineInfo("scenario", 0, "qwen", False, False, True, False, 0, 7, VOCAB_SIZE),
+            info=EngineInfo(
+                "scenario",
+                0,
+                "qwen",
+                False,
+                False,
+                True,
+                False,
+                0,
+                7,
+                VOCAB_SIZE,
+                is_qwen4_35b=config.get("model_family") == "qwen4_35b",
+                has_qwen4_sampling_defaults=True,
+            ),
         )
         self.payload_support = self.config.get("payload_support")
         self.bindings.update(
@@ -220,6 +233,13 @@ class ScenarioFakeNative(FakeNative):
 
     def _model_variant(self, raw: int) -> int:
         call = self._response("model_family")
+        raw_variant = (
+            call.get("variant") if call is not None and call.get("variant") is not None else self.config.get("variant")
+        )
+        if raw_variant is not None:
+            variant = int(raw_variant)
+            self.call_log.append({"op": "model_family", "variant": variant})
+            return variant
         family = (
             str(call.get("family"))
             if call is not None and call.get("family") is not None
@@ -361,6 +381,7 @@ class ScenarioFakeNative(FakeNative):
         return call["status"] if call is not None and "status" in call else 0
 
     def _sampling_defaults(self, raw: int, temperature: Any, top_k: Any, top_p: Any, min_p: Any) -> None:
+        self.call_log.append({"op": "sampling_defaults"})
         defaults = self.config.get("sampling_defaults")
         call = self._response("sampling_defaults")
         if call is not None:

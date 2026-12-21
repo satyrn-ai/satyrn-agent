@@ -1,7 +1,7 @@
-From Mon Sep 17 00:00:00 2001
+From 44ad9d5747c2f6bdffe8652dc18dca9b06c66351 Mon Sep 17 00:00:00 2001
 From: pauleveritt <pauleveritt@me.com>
 Date: Sun, 20 Dec 2026 08:48:49 -0500
-Subject: [PATCH 130] perf(ds4): add four-row single-token Bonsai PQ2_0
+Subject: [PATCH 130/139] perf(ds4): add four-row single-token Bonsai PQ2_0
  decode kernel
 
 Route single-token PQ2_0 products by default to a kernel computing four weight rows per SIMD group from one shared coefficient vector. Keep the one-row kernel via DS4_BONSAI25_PQ2_SINGLE_ROWS=1 and the generic coefficient kernel via DS4_BONSAI25_PQ2_SINGLE_OFF=1, expose a native setter and launch counters, and test bitwise equality between one- and four-row results.
@@ -18,10 +18,10 @@ Carried-commits: none (authored here)
  4 files changed, 219 insertions(+), 13 deletions(-)
 
 diff --git a/ds4_gpu.h b/ds4_gpu.h
-index 2760bc2a..cbf8af3c 100644
+index 71c8d079..18dfb2c2 100644
 --- a/ds4_gpu.h
 +++ b/ds4_gpu.h
-@@ -4002,6 +4002,12 @@ typedef struct {
+@@ -4176,6 +4176,12 @@ typedef struct {
  } ds4_bonsai25_mpp_stats;
  void ds4_gpu_bonsai25_mpp_stats(ds4_bonsai25_mpp_stats *stats);
  
@@ -35,10 +35,10 @@ index 2760bc2a..cbf8af3c 100644
   * weight_offset: out[t][row] = sum_k w[row][k] * x[t][k], where a block
   * stores an fp16 magnitude, five base-3 trits per byte in 24 bytes and four
 diff --git a/ds4_metal.m b/ds4_metal.m
-index 3b9427fb..aa1990b0 100644
+index 9aaecd42..7199b40a 100644
 --- a/ds4_metal.m
 +++ b/ds4_metal.m
-@@ -51627,6 +51627,33 @@ static bool ds4_gpu_bonsai25_product_shape_valid(ds4_gpu_tensor *out, const ds4_
+@@ -55818,6 +55818,33 @@ static bool ds4_gpu_bonsai25_product_shape_valid(ds4_gpu_tensor *out, const ds4_
             ds4_gpu_tensor_bytes(out) >= shape->out_floats * sizeof(float);
  }
  
@@ -72,7 +72,7 @@ index 3b9427fb..aa1990b0 100644
  static int ds4_gpu_bonsai25_q2x_0_mm_tensor(ds4_gpu_tensor *out, const ds4_gpu_tensor *x,
          const void *map, uint64_t size, uint64_t off, uint32_t T, uint32_t K, uint32_t M,
          uint32_t block_elems, uint32_t block_bytes) {
-@@ -51651,6 +51678,16 @@ static int ds4_gpu_bonsai25_q2x_0_mm_tensor(ds4_gpu_tensor *out, const ds4_gpu_t
+@@ -55842,6 +55869,16 @@ static int ds4_gpu_bonsai25_q2x_0_mm_tensor(ds4_gpu_tensor *out, const ds4_gpu_t
       * original scalar kernel stays available for A/B comparison. */
      const bool scalar = getenv("DS4_BONSAI25_COEFF_OFF") != NULL;
      const char *name = scalar ? "kernel_bonsai25_q2_0" : "kernel_bonsai25_q2_0_coeff";
@@ -89,7 +89,7 @@ index 3b9427fb..aa1990b0 100644
      const char *verify_rows = getenv("DS4_BONSAI25_VERIFY2_ROWS");
      if (T == 2u && block_elems == 128u && !scalar && verify_rows) {
          const bool two = strcmp(verify_rows, "2") == 0;
-@@ -51663,8 +51700,12 @@ static int ds4_gpu_bonsai25_q2x_0_mm_tensor(ds4_gpu_tensor *out, const ds4_gpu_t
+@@ -55854,8 +55891,12 @@ static int ds4_gpu_bonsai25_q2x_0_mm_tensor(ds4_gpu_tensor *out, const ds4_gpu_t
                      MTLSizeMake(64, 1, 1), 0u);
          }
      }
@@ -328,3 +328,6 @@ index 24dbfe6b..7df8c192 100644
      check_pq2_refusals();
  }
  
+-- 
+2.56.1
+

@@ -1,7 +1,7 @@
-From Mon Sep 17 00:00:00 2001
+From 52bffba6a6bea8347c94c54801678a806d180f28 Mon Sep 17 00:00:00 2001
 From: pauleveritt <pauleveritt@me.com>
 Date: Sun, 20 Dec 2026 16:10:51 -0500
-Subject: [PATCH 133] perf(ds4): split Bonsai TensorOps prefill tails off
+Subject: [PATCH 133/139] perf(ds4): split Bonsai TensorOps prefill tails off
  the 128-token tile
 
 With DS4_BONSAI25_MPP_TAILS=1, a PQ2_0 TensorOps prefill product above
@@ -41,10 +41,10 @@ Carried-commits: none (authored here)
  4 files changed, 189 insertions(+), 7 deletions(-)
 
 diff --git a/ds4_gpu.h b/ds4_gpu.h
-index 149159cb..a97e85e0 100644
+index a917a7dc..19f9c517 100644
 --- a/ds4_gpu.h
 +++ b/ds4_gpu.h
-@@ -4021,6 +4021,16 @@ uint64_t ds4_gpu_bonsai25_pq2_single_launches(int rows);
+@@ -4195,6 +4195,16 @@ uint64_t ds4_gpu_bonsai25_pq2_single_launches(int rows);
  int ds4_gpu_bonsai25_verify2_set_rows(int rows);
  uint64_t ds4_gpu_bonsai25_verify2_launches(int rows);
  
@@ -62,10 +62,10 @@ index 149159cb..a97e85e0 100644
   * weight_offset: out[t][row] = sum_k w[row][k] * x[t][k], where a block
   * stores an fp16 magnitude, five base-3 trits per byte in 24 bytes and four
 diff --git a/ds4_metal.m b/ds4_metal.m
-index 4c7a476b..d8366b04 100644
+index f7127386..0a1772fa 100644
 --- a/ds4_metal.m
 +++ b/ds4_metal.m
-@@ -51874,6 +51874,34 @@ static int ds4_gpu_bonsai25_mpp_env_rounded(void) {
+@@ -56065,6 +56065,34 @@ static int ds4_gpu_bonsai25_mpp_env_rounded(void) {
      return value && strcmp(value, "1") == 0;
  }
  
@@ -100,7 +100,7 @@ index 4c7a476b..d8366b04 100644
  static int ds4_gpu_bonsai25_pq2_0_mpp_product(ds4_gpu_tensor *out, const ds4_gpu_tensor *x,
          const void *map, uint64_t size, uint64_t off, uint32_t T, uint32_t K, uint32_t M,
          bool half_weights_fit, bool reuse_residual) {
-@@ -51883,7 +51911,41 @@ static int ds4_gpu_bonsai25_pq2_0_mpp_product(ds4_gpu_tensor *out, const ds4_gpu
+@@ -56074,7 +56102,41 @@ static int ds4_gpu_bonsai25_pq2_0_mpp_product(ds4_gpu_tensor *out, const ds4_gpu
      if (T % 32u && !allow_tails) return 0;
      if ((!g_initialized && !ds4_gpu_init()) || !ds4_gpu_mpp_available() ||
          !g_metal4_m5_neural_accelerators_hint) return 0;
@@ -347,3 +347,6 @@ index c3719ee1..a6e72e60 100644
          }
          check_mpp_split_cancellation(32u, 31u);
          check_mpp_split_cancellation(128u, 127u);
+-- 
+2.56.1
+

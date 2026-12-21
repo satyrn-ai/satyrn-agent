@@ -1,0 +1,56 @@
+From Mon Sep 17 00:00:00 2001
+From: Runpod Agent <runpod@satyrn.local>
+Date: Sun, 20 Dec 2026 17:41:42 +0000
+Subject: [PATCH 71] perf(ds4): cache the CUDA attention tile arch check
+
+ds4_cuda_attn_tokentile_arch_ok called cudaGetDeviceProperties on every
+short-row attention dispatch. On the RunPod RTX 4090 with driver
+595.112.13 each call costs 1.49 ms and runs 16 times per generated token,
+so decode sat at 34.5 tok/s with most of the decode window in host gaps.
+
+Cache the major-version predicate per device. Parity is unchanged (5/5
+prompts, zero mismatches) and MTP-off decode rises to 100.8 tok/s in the
+five-prompt benchmark.
+
+Upstream: not offered, fork only
+Native-change: ds4_cuda.cu caches the attention tile architecture predicate per device instead of querying cudaGetDeviceProperties on each dispatch
+Retire-when: upstream caches the CUDA attention tile architecture predicate or removes the per-dispatch device query
+Carried-commits: none (authored here)
+---
+ ds4_cuda.cu | 19 +++++++++++++++----
+ 1 file changed, 15 insertions(+), 4 deletions(-)
+
+diff --git a/ds4_cuda.cu b/ds4_cuda.cu
+index 12757bb1..106ba9b3 100644
+--- a/ds4_cuda.cu
++++ b/ds4_cuda.cu
+@@ -12776,14 +12776,25 @@ static_assert(tt_TokentileSmemBudget<kTTStageRows, kTTG>::total == 88576ull,
+ static_assert(tt_TokentileSmemBudget<kTTStageRows, kTTG>::total <= kTTSmemHardCap,
+               "token-tile dynamic shared memory must stay under the 90 KiB pass gate");
+ static int ds4_cuda_attn_tokentile_arch_ok(void) {
++    /* cudaGetDeviceProperties is millisecond-scale on some drivers and this
++     * predicate runs in every short-row attention dispatch.  Cache per device. */
++    static int cached_device = -1;
++    static int cached_ok = 0;
+     int device = 0;
+-    cudaDeviceProp prop;
+-    if (cudaGetDevice(&device) != cudaSuccess ||
+-        cudaGetDeviceProperties(&prop, device) != cudaSuccess) {
++    if (cudaGetDevice(&device) != cudaSuccess) {
+         (void)cudaGetLastError();
+         return 0;
+     }
+-    return prop.major >= 8;
++    if (device != cached_device) {
++        cudaDeviceProp prop;
++        if (cudaGetDeviceProperties(&prop, device) != cudaSuccess) {
++            (void)cudaGetLastError();
++            return 0;
++        }
++        cached_ok = prop.major >= 8;
++        cached_device = device;
++    }
++    return cached_ok;
+ }
+ 
+ /* Online decode attention: each warp walks one head's visible KV rows in

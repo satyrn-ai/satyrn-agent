@@ -18,11 +18,11 @@ in
 {
   languages.c.enable = true;
 
-  # The pinned ds4 source uses macOS 15 Metal APIs; the Metal build needs the
-  # matching SDK (the default clang SDK is older and lacks them).
+  # Metal 4's tensor path is compiled only with macOS 26+ SDK headers. Use
+  # the newest SDK in the pinned nixpkgs; the deployment target stays at 15.0.
   apple.sdk =
     if pkgs.stdenv.hostPlatform.isDarwin
-    then pkgs.apple-sdk_15
+    then pkgs.apple-sdk_27
     else null;
 
   languages.python = {

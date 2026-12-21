@@ -1,7 +1,7 @@
-From Mon Sep 17 00:00:00 2001
+From 800633b3864e2df39cd8f7a6c439b5ffdf564990 Mon Sep 17 00:00:00 2001
 From: pauleveritt <pauleveritt@me.com>
 Date: Sun, 20 Dec 2026 08:45:48 -0500
-Subject: [PATCH 123] perf(ds4): route Bonsai QKV, recurrent and attention
+Subject: [PATCH 123/139] perf(ds4): route Bonsai QKV, recurrent and attention
  prefill to TensorOps
 
 Generalize the TensorOps opt-in helper and route fused QKV, recurrent gate/output, and full-attention projections through compensated PQ2_0 products when their environment flags are enabled, checking half-weight range at load time for each.
@@ -21,10 +21,10 @@ Carried-commits: none (authored here)
  create mode 100644 tests/test_bonsai25_recurrent_mpp_route.sh
 
 diff --git a/ds4.c b/ds4.c
-index 86937358..41240184 100644
+index a025593c..90be9cb7 100644
 --- a/ds4.c
 +++ b/ds4.c
-@@ -8317,11 +8317,12 @@ static bool bonsai25_name_has_suffix(ds4_str name, const char *suffix) {
+@@ -8374,11 +8374,12 @@ static bool bonsai25_name_has_suffix(ds4_str name, const char *suffix) {
  }
  
  #ifdef DS4_HAS_QWEN4_GPU
@@ -39,7 +39,7 @@ index 86937358..41240184 100644
      return false;
  #endif
  }
-@@ -8350,7 +8351,10 @@ static bool bonsai25_validate_fingerprint(const ds4_model *m, const char **error
+@@ -8407,7 +8408,10 @@ static bool bonsai25_validate_fingerprint(const ds4_model *m, const char **error
      bool qkv_forward = false;
      bool ffn_down_forward = false;
  #if defined(__APPLE__) && defined(DS4_HAS_QWEN4_GPU)
@@ -51,7 +51,7 @@ index 86937358..41240184 100644
  #endif
      for (uint64_t i = 0; i < names.len; i++) {
          ds4_str name;
-@@ -8368,10 +8372,17 @@ static bool bonsai25_validate_fingerprint(const ds4_model *m, const char **error
+@@ -8425,10 +8429,17 @@ static bool bonsai25_validate_fingerprint(const ds4_model *m, const char **error
          mutable_t->bonsai_transform = bonsai25_gdn_v_grouped(m) &&
              bonsai25_name_has_suffix(name, ".ssm_out.weight") ? 3u : 1u;
  #if defined(__APPLE__) && defined(DS4_HAS_QWEN4_GPU)
@@ -73,7 +73,7 @@ index 86937358..41240184 100644
              mutable_t->bonsai_mpp_half_weights_fit =
                  ds4_bonsai25_pq2_0_half_weights_fit(tensor_data(m, t), t->bytes);
          }
-@@ -61598,7 +61609,7 @@ static bool bonsai25_graph_transform(const ds4_qwen4_gpu_graph *g, const ds4_ten
+@@ -63452,7 +63463,7 @@ static bool bonsai25_graph_transform(const ds4_qwen4_gpu_graph *g, const ds4_ten
  /* A matvec of the graph's forward in progress: under a qwen35 verify, its
   * mode's kernels; otherwise qwen4_gemv. */
  static bool qwen4_graph_gemv_route(const ds4_qwen4_gpu_graph *g, ds4_gpu_tensor *out, const ds4_model *m,
@@ -82,7 +82,7 @@ index 86937358..41240184 100644
      if (g->bonsai_signs && w->bonsai_transform) {
  #if !defined(__APPLE__)
          /* The forward ternary projection can take the fused transform-and-Q8
-@@ -61657,13 +61668,13 @@ static bool qwen4_graph_gemv_route(const ds4_qwen4_gpu_graph *g, ds4_gpu_tensor
+@@ -63511,13 +63522,13 @@ static bool qwen4_graph_gemv_route(const ds4_qwen4_gpu_graph *g, ds4_gpu_tensor
      }
  #endif
  #if defined(__APPLE__)
@@ -98,7 +98,7 @@ index 86937358..41240184 100644
  #endif
      return qwen4_gemv_rows(out, m, w, x, n_tok, 0u, g->qwen35_verify_now);
  }
-@@ -61863,8 +61874,10 @@ static bool qwen4_graph_linear_encode(ds4_qwen4_gpu_graph *g, const ds4_model *m
+@@ -63719,8 +63730,10 @@ static bool qwen4_graph_linear_encode(ds4_qwen4_gpu_graph *g, const ds4_model *m
              l->lin_qkv->abs_offset, l->lin_gate->abs_offset, DS4_N_EMBD,
              l->lin_qkv->dim[1], l->lin_gate->dim[1], g->mixed, T) != 0;
      }
@@ -111,7 +111,7 @@ index 86937358..41240184 100644
          return false;
      }
      bool ok;
-@@ -61897,7 +61910,7 @@ static bool qwen4_graph_linear_encode(ds4_qwen4_gpu_graph *g, const ds4_model *m
+@@ -63753,7 +63766,7 @@ static bool qwen4_graph_linear_encode(ds4_qwen4_gpu_graph *g, const ds4_model *m
          ok = ds4_gpu_qwen4_gdn_out_tensor(g->lin_o, g->z, m->map, m->size, l->lin_norm->abs_offset, T,
                                            DS4_N_LIN_V_HEAD, DS4_N_LIN_HEAD_DIM, DS4_RMS_EPS) != 0;
      }
@@ -120,7 +120,7 @@ index 86937358..41240184 100644
      return ok;
  }
  
-@@ -62299,11 +62312,13 @@ static bool qwen35_graph_rms_norm_weight_rows(ds4_gpu_tensor *out, const ds4_gpu
+@@ -64423,11 +64436,13 @@ static bool qwen35_graph_rms_norm_weight_rows(ds4_gpu_tensor *out, const ds4_gpu
  static bool qwen35_graph_attn_prefix_encode(ds4_qwen4_gpu_graph *g, const ds4_model *m,
                                              const ds4_layer_weights *l, uint32_t T) {
      const uint32_t E = DS4_N_EMBD;
@@ -137,7 +137,7 @@ index 86937358..41240184 100644
  }
  
  /* Decode island 3.  Same contract as the other islands: capture once, replay
-@@ -62387,7 +62402,9 @@ static bool qwen35_graph_attention(ds4_qwen4_gpu_graph *g, const ds4_model *m, c
+@@ -64511,7 +64526,9 @@ static bool qwen35_graph_attention(ds4_qwen4_gpu_graph *g, const ds4_model *m, c
                                             g->attn_part, T <= 2u, T,
                                             DS4_N_HEAD, DS4_N_HEAD_KV, DS4_N_HEAD_DIM, pos0, scale)) != 0;
  #endif
@@ -148,7 +148,7 @@ index 86937358..41240184 100644
  }
  
  #if defined(DS4_HAS_QWEN4_GPU)
-@@ -62842,7 +62859,7 @@ static bool qwen35_graph_rms_norm_weight_rows(
+@@ -64966,7 +64983,7 @@ static bool qwen35_graph_rms_norm_weight_rows(
  static bool qwen35_graph_mlp_tail_encode(ds4_qwen4_gpu_graph *g, const ds4_model *m,
                                           const ds4_layer_weights *l, uint32_t T) {
      const uint32_t E = DS4_N_EMBD, F = DS4_N_FF_DENSE;
@@ -281,3 +281,6 @@ index 00000000..f1aca25c
 +check_route 1 128 48
 +check_route 0 32 0
 +check_route 1 31 0
+-- 
+2.56.1
+

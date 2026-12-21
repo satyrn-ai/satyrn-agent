@@ -23,7 +23,7 @@ class MTPMode(StrEnum):
 
 
 class ReasoningEffort(StrEnum):
-    """The reasoning-effort values exposed by Bonsai's chat template."""
+    """Reasoning-effort values exposed by the Qwen4 and Bonsai chat templates."""
 
     XHIGH = "xhigh"
     MEDIUM = "medium"
@@ -44,18 +44,21 @@ class PrefillNumerics(StrEnum):
 class ModelFamily(StrEnum):
     """Satyrn's model family, derived from the native variant identity."""
 
+    QWEN4_35B = "qwen4_35b"
     QWEN35 = "qwen35"
     BONSAI25 = "bonsai25"
 
     @classmethod
     def from_variant(cls, variant: int) -> ModelFamily:
-        """Choose host policy for a known native model variant.
+        """Map the rebased Qwen4=7, dense qwen35=8, and Bonsai=9 identities.
 
-        Dense Qwen (7) and stock Qwen4 35B (8) use Qwen controls. Bonsai
-        2.5 (9) uses its own controls. Other values are explicit errors.
+        The rebased native header owns these values. Any other variant is an
+        explicit configuration error rather than a model-family guess.
         """
         match variant:
-            case 7 | 8:
+            case 7:
+                return cls.QWEN4_35B
+            case 8:
                 return cls.QWEN35
             case 9:
                 return cls.BONSAI25

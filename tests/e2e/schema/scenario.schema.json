@@ -136,9 +136,13 @@
             "type": "integer"
           }
         },
+        "variant": {
+          "type": "integer"
+        },
         "model_family": {
           "type": "string",
           "enum": [
+            "qwen4_35b",
             "qwen35",
             "bonsai25"
           ],
@@ -238,9 +242,13 @@
         "family": {
           "type": "string",
           "enum": [
+            "qwen4_35b",
             "qwen35",
             "bonsai25"
           ]
+        },
+        "variant": {
+          "type": "integer"
         },
         "mode": {
           "type": "integer",
@@ -515,6 +523,7 @@
         "family": {
           "type": "string",
           "enum": [
+            "qwen4_35b",
             "qwen35",
             "bonsai25"
           ]

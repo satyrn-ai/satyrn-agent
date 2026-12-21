@@ -14,7 +14,7 @@ source "$TEST_DIR/ds4_test_helpers.sh"
 test_load_pin_requires_exact_url_and_commit() {
     ds4_load_pin
     assert_eq "https://github.com/antirez/ds4.git" "$UPSTREAM_URL" "UPSTREAM_URL"
-    assert_eq "5379c1c9ac315f1540371b06a3db88491d4059ff" "$UPSTREAM_COMMIT" \
+    assert_eq "f9d70f7b2b962523c4d93624d1ff1651153031df" "$UPSTREAM_COMMIT" \
         "UPSTREAM_COMMIT"
 
     # The pin is parsed, not sourced: a command-substitution marker must be
@@ -401,9 +401,27 @@ test_state_write_accepts_explicit_exported_head() {
         "explicit EXPORTED_HEAD override"
 }
 
+test_devenv_darwin_sdk_supports_metal4() {
+    if [[ "$(uname -s)" != "Darwin" ]]; then
+        return 0
+    fi
+
+    if ! devenv shell -- clang -x objective-c -fsyntax-only -Wno-unused-command-line-argument - <<'EOF'
+#include <AvailabilityMacros.h>
+#if !defined(__MAC_OS_X_VERSION_MAX_ALLOWED) || __MAC_OS_X_VERSION_MAX_ALLOWED < 260000
+#error "The Metal 4 tensor path requires the macOS 26 SDK"
+#endif
+EOF
+    then
+        devenv shell -- xcrun --sdk macosx --show-sdk-version >&2
+        return 1
+    fi
+}
+
 # The runner reads this registry after sourcing the module.
 # shellcheck disable=SC2034
 DS4_MODULE_TESTS=(
+    test_devenv_darwin_sdk_supports_metal4
     test_load_pin_requires_exact_url_and_commit
     test_model_names_use_c_locale_order
     test_empty_common_or_model_directory_fails

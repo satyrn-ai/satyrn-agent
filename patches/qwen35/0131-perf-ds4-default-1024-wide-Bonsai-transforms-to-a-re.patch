@@ -1,7 +1,7 @@
-From Mon Sep 17 00:00:00 2001
+From c6ff76bc4f5071163579c0eef79cb82b0bc25a23 Mon Sep 17 00:00:00 2001
 From: pauleveritt <pauleveritt@me.com>
 Date: Sun, 20 Dec 2026 08:49:17 -0500
-Subject: [PATCH 131] perf(ds4): default 1024-wide Bonsai transforms to a
+Subject: [PATCH 131/139] perf(ds4): default 1024-wide Bonsai transforms to a
  register kernel
 
 Run 1024-wide transform blocks on a 256-thread register/shuffle kernel that preserves the generic kernel's butterfly pairs and stage order, so output bits match. Keep the generic kernel with DS4_BONSAI25_XFORM_FAST_OFF=1, expose a native setter and launch counter, and test bitwise parity across forward, grouped and inverse paths.
@@ -18,10 +18,10 @@ Carried-commits: none (authored here)
  4 files changed, 202 insertions(+)
 
 diff --git a/ds4_gpu.h b/ds4_gpu.h
-index cbf8af3c..60bd0a62 100644
+index 18dfb2c2..c5ebe7b6 100644
 --- a/ds4_gpu.h
 +++ b/ds4_gpu.h
-@@ -3929,6 +3929,12 @@ int ds4_gpu_bonsai25_transform_rows_tensor(
+@@ -4103,6 +4103,12 @@ int ds4_gpu_bonsai25_transform_rows_tensor(
          uint32_t sign_offset, uint32_t rows, uint32_t width, uint32_t block,
          uint32_t perm_hd, uint32_t perm_nk, uint32_t perm_rep, int inverse);
  
@@ -35,10 +35,10 @@ index cbf8af3c..60bd0a62 100644
   * [enorm(e[t]); hnorm(h[t])] with per-row RMS norms from the mapped
   * enorm/hnorm weights.  `e` is [rows][width] and `h` is [rows][width]; the
 diff --git a/ds4_metal.m b/ds4_metal.m
-index aa1990b0..33f8f19b 100644
+index 7199b40a..daa7967f 100644
 --- a/ds4_metal.m
 +++ b/ds4_metal.m
-@@ -51559,6 +51559,30 @@ int ds4_gpu_dflash_selector_tensor(
+@@ -55750,6 +55750,30 @@ int ds4_gpu_dflash_selector_tensor(
  /* Bonsai 2.5 kernels (metal/bonsai25.metal). Every public wrapper validates
   * shape, buffer and model-range arithmetic before joining the active batch. */
  
@@ -69,7 +69,7 @@ index aa1990b0..33f8f19b 100644
  int ds4_gpu_bonsai25_transform_rows_tensor(ds4_gpu_tensor *out, const ds4_gpu_tensor *x,
          const ds4_gpu_tensor *signs, uint32_t sign_offset, uint32_t rows, uint32_t width,
          uint32_t block, uint32_t perm_hd, uint32_t perm_nk, uint32_t perm_rep, int inverse) {
-@@ -51598,6 +51622,15 @@ int ds4_gpu_bonsai25_transform_rows_tensor(ds4_gpu_tensor *out, const ds4_gpu_te
+@@ -55789,6 +55813,15 @@ int ds4_gpu_bonsai25_transform_rows_tensor(ds4_gpu_tensor *out, const ds4_gpu_te
      const uint32_t blocks_per_row = width / block;
      if (rows > UINT32_MAX / blocks_per_row) return 0;
      const uint32_t threads = block < 1024u ? block : 1024u;
@@ -277,3 +277,6 @@ index 7df8c192..4a1a91de 100644
      check_refusals();
      check_q2_products();
      check_pq2_products();
+-- 
+2.56.1
+

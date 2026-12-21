@@ -1,7 +1,7 @@
-From Mon Sep 17 00:00:00 2001
+From 78307fa1e2410e391bc76cb182696a421f4c7dab Mon Sep 17 00:00:00 2001
 From: pauleveritt <pauleveritt@me.com>
 Date: Sun, 20 Dec 2026 08:46:30 -0500
-Subject: [PATCH 125] perf(ds4): add opt-in two-token Bonsai PQ2_0 verify
+Subject: [PATCH 125/139] perf(ds4): add opt-in two-token Bonsai PQ2_0 verify
  kernels
 
 Under DS4_BONSAI25_VERIFY2_ROWS=2 or 4, run the two-token PQ2_0 verify product with shared activation coefficients across 2 or 4 rows per simdgroup and one weight-byte unpack per pair. Add oracle cases and a route script.
@@ -19,10 +19,10 @@ Carried-commits: none (authored here)
  create mode 100644 tests/test_bonsai25_verify2_route.sh
 
 diff --git a/ds4_metal.m b/ds4_metal.m
-index 4e0b655a..97819f67 100644
+index b19cbeda..6f84abf5 100644
 --- a/ds4_metal.m
 +++ b/ds4_metal.m
-@@ -51602,7 +51602,20 @@ static int ds4_gpu_bonsai25_q2x_0_mm_tensor(ds4_gpu_tensor *out, const ds4_gpu_t
+@@ -55799,7 +55799,20 @@ static int ds4_gpu_bonsai25_q2x_0_mm_tensor(ds4_gpu_tensor *out, const ds4_gpu_t
      if (groups > UINT32_MAX) return 0;
      /* The coefficient kernel is the default for decode-sized batches; the
       * original scalar kernel stays available for A/B comparison. */
@@ -173,3 +173,6 @@ index 00000000..ac29cec6
 +        }
 +    ' "$trace"
 +done
+-- 
+2.56.1
+

@@ -1,7 +1,7 @@
-From Mon Sep 17 00:00:00 2001
+From ec71545f740a16c544de79c0a6b7e30a5297e3ef Mon Sep 17 00:00:00 2001
 From: pauleveritt <pauleveritt@me.com>
 Date: Sun, 20 Dec 2026 16:10:24 -0500
-Subject: [PATCH 132] perf(ds4): default Bonsai two-token verify to four
+Subject: [PATCH 132/139] perf(ds4): default Bonsai two-token verify to four
  rows per SIMD group
 
 Two-token PQ2_0 products, the built-in MTP verify shape, now run the
@@ -35,10 +35,10 @@ Carried-commits: none (authored here)
  4 files changed, 166 insertions(+), 24 deletions(-)
 
 diff --git a/ds4_gpu.h b/ds4_gpu.h
-index 60bd0a62..149159cb 100644
+index c5ebe7b6..a917a7dc 100644
 --- a/ds4_gpu.h
 +++ b/ds4_gpu.h
-@@ -4014,6 +4014,13 @@ void ds4_gpu_bonsai25_mpp_stats(ds4_bonsai25_mpp_stats *stats);
+@@ -4188,6 +4188,13 @@ void ds4_gpu_bonsai25_mpp_stats(ds4_bonsai25_mpp_stats *stats);
  int ds4_gpu_bonsai25_pq2_single_set_rows(int rows);
  uint64_t ds4_gpu_bonsai25_pq2_single_launches(int rows);
  
@@ -53,10 +53,10 @@ index 60bd0a62..149159cb 100644
   * weight_offset: out[t][row] = sum_k w[row][k] * x[t][k], where a block
   * stores an fp16 magnitude, five base-3 trits per byte in 24 bytes and four
 diff --git a/ds4_metal.m b/ds4_metal.m
-index 33f8f19b..4c7a476b 100644
+index daa7967f..f7127386 100644
 --- a/ds4_metal.m
 +++ b/ds4_metal.m
-@@ -51687,6 +51687,32 @@ uint64_t ds4_gpu_bonsai25_pq2_single_launches(int rows) {
+@@ -55878,6 +55878,32 @@ uint64_t ds4_gpu_bonsai25_pq2_single_launches(int rows) {
      return rows == 1 ? g_bonsai25_pq2_single_launches[0] : rows == 4 ? g_bonsai25_pq2_single_launches[1] : 0u;
  }
  
@@ -89,7 +89,7 @@ index 33f8f19b..4c7a476b 100644
  static int ds4_gpu_bonsai25_q2x_0_mm_tensor(ds4_gpu_tensor *out, const ds4_gpu_tensor *x,
          const void *map, uint64_t size, uint64_t off, uint32_t T, uint32_t K, uint32_t M,
          uint32_t block_elems, uint32_t block_bytes) {
-@@ -51721,17 +51747,21 @@ static int ds4_gpu_bonsai25_q2x_0_mm_tensor(ds4_gpu_tensor *out, const ds4_gpu_t
+@@ -55912,17 +55938,21 @@ static int ds4_gpu_bonsai25_q2x_0_mm_tensor(ds4_gpu_tensor *out, const ds4_gpu_t
          return 1;
      }
      if (single_rows == 1) name = "kernel_bonsai25_pq2_0_coeff_single";
@@ -287,3 +287,6 @@ index ac29cec6..b6d264f6 100644
              exit (unexpected || (rows != 0 && !matched))
          }
      ' "$trace"
+-- 
+2.56.1
+

@@ -1,7 +1,7 @@
-From Mon Sep 17 00:00:00 2001
+From 15d002653c683d5f97c67fad5b91617abc4715b6 Mon Sep 17 00:00:00 2001
 From: pauleveritt <pauleveritt@me.com>
 Date: Sun, 20 Dec 2026 08:46:12 -0500
-Subject: [PATCH 124] perf(ds4): share the Bonsai FFN gate/up TensorOps
+Subject: [PATCH 124/139] perf(ds4): share the Bonsai FFN gate/up TensorOps
  residual
 
 Under DS4_BONSAI25_FFN_MPP=1 and DS4_BONSAI25_FFN_MPP_REUSE=1, transform the FFN input once and reuse the TF32 residual between the gate and up products. Add a profiling split for the residual launch.
@@ -19,10 +19,10 @@ Carried-commits: none (authored here)
  create mode 100644 tests/test_bonsai25_ffn_reuse_route.sh
 
 diff --git a/ds4.c b/ds4.c
-index 41240184..f3888bcd 100644
+index 90be9cb7..e44afce6 100644
 --- a/ds4.c
 +++ b/ds4.c
-@@ -62860,10 +62860,25 @@ static bool qwen35_graph_mlp_tail_encode(ds4_qwen4_gpu_graph *g, const ds4_model
+@@ -64984,10 +64984,25 @@ static bool qwen35_graph_mlp_tail_encode(ds4_qwen4_gpu_graph *g, const ds4_model
                                           const ds4_layer_weights *l, uint32_t T) {
      const uint32_t E = DS4_N_EMBD, F = DS4_N_FF_DENSE;
      const bool ffn_mpp = T >= 32u && bonsai25_mpp_requested("DS4_BONSAI25_FFN_MPP");
@@ -53,10 +53,10 @@ index 41240184..f3888bcd 100644
             qwen4_graph_gemv_route(g, g->blk, m, l->ffn_down, g->ffn_mid, T, ffn_mpp);
  }
 diff --git a/ds4_gpu.h b/ds4_gpu.h
-index a4d7b324..d5846ce0 100644
+index 7f796909..97c72d87 100644
 --- a/ds4_gpu.h
 +++ b/ds4_gpu.h
-@@ -3986,6 +3986,12 @@ int ds4_gpu_bonsai25_pq2_0_mpp_tensor(
+@@ -4160,6 +4160,12 @@ int ds4_gpu_bonsai25_pq2_0_mpp_tensor(
          const void *model_map, uint64_t model_size, uint64_t weight_offset,
          uint32_t n_tokens, uint32_t in_dim, uint32_t out_rows, bool half_weights_fit);
  
@@ -70,10 +70,10 @@ index a4d7b324..d5846ce0 100644
   * weight_offset: out[t][row] = sum_k w[row][k] * x[t][k], where a block
   * stores an fp16 magnitude, five base-3 trits per byte in 24 bytes and four
 diff --git a/ds4_metal.m b/ds4_metal.m
-index 5d3d3cea..4e0b655a 100644
+index b70777d8..b19cbeda 100644
 --- a/ds4_metal.m
 +++ b/ds4_metal.m
-@@ -51627,7 +51627,7 @@ int ds4_gpu_bonsai25_pq2_0_mm_tensor(ds4_gpu_tensor *out, const ds4_gpu_tensor *
+@@ -55824,7 +55824,7 @@ int ds4_gpu_bonsai25_pq2_0_mm_tensor(ds4_gpu_tensor *out, const ds4_gpu_tensor *
  static int ds4_gpu_bonsai25_q2x_0_tiled_tensor(ds4_gpu_tensor *out, const ds4_gpu_tensor *x,
          const void *map, uint64_t size, uint64_t off, uint32_t T, uint32_t K, uint32_t M,
          uint32_t block_elems, uint32_t block_bytes, const char *name,
@@ -82,7 +82,7 @@ index 5d3d3cea..4e0b655a 100644
      if (!g_initialized && !ds4_gpu_init()) return 0;
      if (T <= 8u) return 0;
      ds4_bonsai25_product_shape shape;
-@@ -51645,7 +51645,9 @@ static int ds4_gpu_bonsai25_q2x_0_tiled_tensor(ds4_gpu_tensor *out, const ds4_gp
+@@ -55842,7 +55842,9 @@ static int ds4_gpu_bonsai25_q2x_0_tiled_tensor(ds4_gpu_tensor *out, const ds4_gp
          if (!xbuf || !outbuf || !wbuf || !pipeline) return 0;
          id<MTLComputePipelineState> residual_pipeline = nil;
          const uint64_t vectors = shape.x_floats / 4u;
@@ -93,7 +93,7 @@ index 5d3d3cea..4e0b655a 100644
              if (vectors > UINT32_MAX || ds4_gpu_tensor_offset(x) % 16u) return 0;
              residual_pipeline = ds4_gpu_get_pipeline("kernel_bonsai25_tf32_residual");
              if (!residual_pipeline) return 0;
-@@ -51659,7 +51661,7 @@ static int ds4_gpu_bonsai25_q2x_0_tiled_tensor(ds4_gpu_tensor *out, const ds4_gp
+@@ -55856,7 +55858,7 @@ static int ds4_gpu_bonsai25_q2x_0_tiled_tensor(ds4_gpu_tensor *out, const ds4_gp
          id<MTLCommandBuffer> cb = ds4_gpu_command_buffer(&owned);
          if (!cb) return 0;
          id<MTLComputeCommandEncoder> enc = ds4_gpu_compute_encoder(cb);
@@ -102,7 +102,7 @@ index 5d3d3cea..4e0b655a 100644
              const uint32_t count = (uint32_t)vectors;
              [enc setComputePipelineState:residual_pipeline];
              [enc setBytes:&count length:sizeof(count) atIndex:0];
-@@ -51668,6 +51670,11 @@ static int ds4_gpu_bonsai25_q2x_0_tiled_tensor(ds4_gpu_tensor *out, const ds4_gp
+@@ -55865,6 +55867,11 @@ static int ds4_gpu_bonsai25_q2x_0_tiled_tensor(ds4_gpu_tensor *out, const ds4_gp
              [enc dispatchThreadgroups:MTLSizeMake((vectors + 255u) / 256u, 1, 1)
                  threadsPerThreadgroup:MTLSizeMake(256, 1, 1)];
              [enc memoryBarrierWithScope:MTLBarrierScopeBuffers];
@@ -114,7 +114,7 @@ index 5d3d3cea..4e0b655a 100644
          }
          [enc setComputePipelineState:pipeline];
          [enc setBytes:&args length:sizeof(args) atIndex:0];
-@@ -51688,17 +51695,18 @@ static int ds4_gpu_bonsai25_q2x_0_tiled_tensor(ds4_gpu_tensor *out, const ds4_gp
+@@ -55885,17 +55892,18 @@ static int ds4_gpu_bonsai25_q2x_0_tiled_tensor(ds4_gpu_tensor *out, const ds4_gp
  int ds4_gpu_bonsai25_q2_0_tiled_tensor(ds4_gpu_tensor *out, const ds4_gpu_tensor *x,
          const void *map, uint64_t size, uint64_t off, uint32_t T, uint32_t K, uint32_t M) {
      return ds4_gpu_bonsai25_q2x_0_tiled_tensor(out, x, map, size, off, T, K, M, 64u, 18u,
@@ -137,7 +137,7 @@ index 5d3d3cea..4e0b655a 100644
      if (!half_weights_fit || T < 32u || M % 64u || T > INT32_MAX || K > INT32_MAX || M > INT32_MAX) return 0;
      const char *tails = getenv("DS4_BONSAI25_MPP_TAILS");
      const bool allow_tails = tails && strcmp(tails, "1") == 0;
-@@ -51714,7 +51722,19 @@ int ds4_gpu_bonsai25_pq2_0_mpp_tensor(ds4_gpu_tensor *out, const ds4_gpu_tensor
+@@ -55911,7 +55919,19 @@ int ds4_gpu_bonsai25_pq2_0_mpp_tensor(ds4_gpu_tensor *out, const ds4_gpu_tensor
          name = bounded ? "kernel_bonsai25_pq2_0_mpp_split_bounded_n32" : "kernel_bonsai25_pq2_0_mpp_split_n32";
      }
      return ds4_gpu_bonsai25_q2x_0_tiled_tensor(out, x, map, size, off, T, K, M, 128u, 34u,
@@ -185,3 +185,6 @@ index 00000000..aedfa3df
 +        }
 +    ' "$trace"
 +done
+-- 
+2.56.1
+

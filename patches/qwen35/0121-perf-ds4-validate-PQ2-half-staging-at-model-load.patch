@@ -1,7 +1,7 @@
-From Mon Sep 17 00:00:00 2001
+From 52ecfce8ee7df868fc4dd6687a5d6de535d70d19 Mon Sep 17 00:00:00 2001
 From: pauleveritt <pauleveritt@me.com>
 Date: Sun, 20 Dec 2026 08:45:03 -0500
-Subject: [PATCH 121] perf(ds4): validate PQ2 half staging at model load
+Subject: [PATCH 121/139] perf(ds4): validate PQ2 half staging at model load
 
 Scan opted-in FFN PQ2_0 tensors once and enable half-weight TensorOps only when every block scale stays finite after the +2 code doubles it.
 
@@ -18,10 +18,10 @@ Carried-commits: none (authored here)
  5 files changed, 73 insertions(+), 21 deletions(-)
 
 diff --git a/ds4.c b/ds4.c
-index 5ab60c29..86937358 100644
+index 8af2abba..a025593c 100644
 --- a/ds4.c
 +++ b/ds4.c
-@@ -2514,6 +2514,7 @@ typedef struct {
+@@ -2611,6 +2611,7 @@ typedef struct {
       * table read back with D (H x), 3 folded after the GDN value-head
       * permutation.  The fingerprint sets it; the graph reads it. */
      uint8_t bonsai_transform;
@@ -29,7 +29,7 @@ index 5ab60c29..86937358 100644
  } ds4_tensor;
  
  typedef struct ds4_model {
-@@ -8315,6 +8316,17 @@ static bool bonsai25_name_has_suffix(ds4_str name, const char *suffix) {
+@@ -8372,6 +8373,17 @@ static bool bonsai25_name_has_suffix(ds4_str name, const char *suffix) {
      return name.len >= len && memcmp(name.ptr + name.len - len, suffix, len) == 0;
  }
  
@@ -47,7 +47,7 @@ index 5ab60c29..86937358 100644
  static ds4_tensor *bonsai25_find_mutable(const ds4_model *m, const char *name) {
      /* The loader owns the tensor array and the fingerprint runs before any
       * graph binds a weight, so recording a role here is the one write. */
-@@ -8337,6 +8349,9 @@ static bool bonsai25_validate_fingerprint(const ds4_model *m, const char **error
+@@ -8394,6 +8406,9 @@ static bool bonsai25_validate_fingerprint(const ds4_model *m, const char **error
      bool output_forward = false;
      bool qkv_forward = false;
      bool ffn_down_forward = false;
@@ -57,7 +57,7 @@ index 5ab60c29..86937358 100644
      for (uint64_t i = 0; i < names.len; i++) {
          ds4_str name;
          if (!cursor_string(&nc, &name)) {
-@@ -8352,6 +8367,15 @@ static bool bonsai25_validate_fingerprint(const ds4_model *m, const char **error
+@@ -8409,6 +8424,15 @@ static bool bonsai25_validate_fingerprint(const ds4_model *m, const char **error
          ds4_tensor *mutable_t = (ds4_tensor *)t;
          mutable_t->bonsai_transform = bonsai25_gdn_v_grouped(m) &&
              bonsai25_name_has_suffix(name, ".ssm_out.weight") ? 3u : 1u;
@@ -73,7 +73,7 @@ index 5ab60c29..86937358 100644
          if (ds4_streq(name, "token_embd.weight")) token_embd_forward = true;
          if (ds4_streq(name, "output.weight")) output_forward = true;
          if (ds4_streq(name, "blk.0.attn_qkv.weight")) qkv_forward = true;
-@@ -61636,7 +61660,8 @@ static bool qwen4_graph_gemv_route(const ds4_qwen4_gpu_graph *g, ds4_gpu_tensor
+@@ -63490,7 +63514,8 @@ static bool qwen4_graph_gemv_route(const ds4_qwen4_gpu_graph *g, ds4_gpu_tensor
      if (ffn_mpp && w->type == DS4_TENSOR_PQ2_0 && w->ndim >= 2 &&
          w->dim[0] <= UINT32_MAX && w->dim[1] <= UINT32_MAX &&
          ds4_gpu_bonsai25_pq2_0_mpp_tensor(out, x, m->map, m->size, w->abs_offset, n_tok,
@@ -83,7 +83,7 @@ index 5ab60c29..86937358 100644
  #else
      (void)ffn_mpp;
  #endif
-@@ -62817,8 +62842,7 @@ static bool qwen35_graph_rms_norm_weight_rows(
+@@ -64941,8 +64966,7 @@ static bool qwen35_graph_rms_norm_weight_rows(
  static bool qwen35_graph_mlp_tail_encode(ds4_qwen4_gpu_graph *g, const ds4_model *m,
                                           const ds4_layer_weights *l, uint32_t T) {
      const uint32_t E = DS4_N_EMBD, F = DS4_N_FF_DENSE;
@@ -94,10 +94,10 @@ index 5ab60c29..86937358 100644
                                               E, T, DS4_RMS_EPS) &&
             qwen4_graph_gemv_route(g, g->ffn_gate, m, l->ffn_gate, g->mixed, T, ffn_mpp) &&
 diff --git a/ds4_gpu.h b/ds4_gpu.h
-index 1471671c..a4d7b324 100644
+index 487be565..7f796909 100644
 --- a/ds4_gpu.h
 +++ b/ds4_gpu.h
-@@ -3969,11 +3969,22 @@ int ds4_gpu_bonsai25_pq2_0_tiled_tensor(
+@@ -4143,11 +4143,22 @@ int ds4_gpu_bonsai25_pq2_0_tiled_tensor(
          const void *model_map, uint64_t model_size, uint64_t weight_offset,
          uint32_t n_tokens, uint32_t in_dim, uint32_t out_rows);
  
@@ -123,10 +123,10 @@ index 1471671c..a4d7b324 100644
  /* Bonsai 2.5 PTQ1_0 projection over the group-128 ternary rows at
   * weight_offset: out[t][row] = sum_k w[row][k] * x[t][k], where a block
 diff --git a/ds4_metal.m b/ds4_metal.m
-index 6ec45e91..cbbe5efc 100644
+index 32822565..39b7d824 100644
 --- a/ds4_metal.m
 +++ b/ds4_metal.m
-@@ -51698,15 +51698,15 @@ int ds4_gpu_bonsai25_pq2_0_tiled_tensor(ds4_gpu_tensor *out, const ds4_gpu_tenso
+@@ -55895,15 +55895,15 @@ int ds4_gpu_bonsai25_pq2_0_tiled_tensor(ds4_gpu_tensor *out, const ds4_gpu_tenso
  }
  
  int ds4_gpu_bonsai25_pq2_0_mpp_tensor(ds4_gpu_tensor *out, const ds4_gpu_tensor *x,
@@ -257,3 +257,6 @@ index 4ed72333..b61cd82d 100644
          }
      }
      check_mtp_stage();
+-- 
+2.56.1
+

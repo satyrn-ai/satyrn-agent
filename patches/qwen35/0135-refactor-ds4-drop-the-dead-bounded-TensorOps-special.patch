@@ -1,7 +1,7 @@
-From Mon Sep 17 00:00:00 2001
+From a0c53144a763b3be66ba84d0e26dfaa078b1bcfe Mon Sep 17 00:00:00 2001
 From: pauleveritt <pauleveritt@me.com>
 Date: Sun, 20 Dec 2026 16:32:47 -0500
-Subject: [PATCH 135] refactor(ds4): drop the dead bounded TensorOps
+Subject: [PATCH 135/139] refactor(ds4): drop the dead bounded TensorOps
  specialization (R1-3)
 
 The compensated TensorOps kernel already clamps each SIMD group to the
@@ -27,10 +27,10 @@ Carried-commits: none (authored here)
  5 files changed, 18 insertions(+), 30 deletions(-)
 
 diff --git a/ds4_gpu.h b/ds4_gpu.h
-index a97e85e0..e3033aa4 100644
+index 19f9c517..60bf8edc 100644
 --- a/ds4_gpu.h
 +++ b/ds4_gpu.h
-@@ -4003,7 +4003,7 @@ int ds4_gpu_bonsai25_pq2_0_mpp_pair(
+@@ -4177,7 +4177,7 @@ int ds4_gpu_bonsai25_pq2_0_mpp_pair(
  int ds4_gpu_bonsai25_mpp_set_rounded(int mode);
  
  typedef struct {
@@ -40,10 +40,10 @@ index a97e85e0..e3033aa4 100644
  } ds4_bonsai25_mpp_stats;
  void ds4_gpu_bonsai25_mpp_stats(ds4_bonsai25_mpp_stats *stats);
 diff --git a/ds4_metal.m b/ds4_metal.m
-index d8366b04..457c66e5 100644
+index 0a1772fa..a9665de8 100644
 --- a/ds4_metal.m
 +++ b/ds4_metal.m
-@@ -51946,21 +51946,18 @@ static int ds4_gpu_bonsai25_pq2_0_mpp_product(ds4_gpu_tensor *out, const ds4_gpu
+@@ -56137,21 +56137,18 @@ static int ds4_gpu_bonsai25_pq2_0_mpp_product(ds4_gpu_tensor *out, const ds4_gpu
  static int ds4_gpu_bonsai25_pq2_0_mpp_tiles(ds4_gpu_tensor *out, const ds4_gpu_tensor *x,
          const void *map, uint64_t size, uint64_t off, uint32_t T, uint32_t K, uint32_t M,
          bool reuse_residual, uint32_t tile_tokens) {
@@ -164,3 +164,6 @@ index 669bbef3..6ec1b517 100644
              }
          }
          const uint64_t want = want_prepasses[r];
+-- 
+2.56.1
+

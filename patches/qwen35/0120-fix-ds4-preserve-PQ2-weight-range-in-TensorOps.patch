@@ -1,7 +1,7 @@
-From Mon Sep 17 00:00:00 2001
+From 03845d30979932c575799bbe832251b1c486ac79 Mon Sep 17 00:00:00 2001
 From: pauleveritt <pauleveritt@me.com>
 Date: Sun, 20 Dec 2026 08:44:31 -0500
-Subject: [PATCH 120] fix(ds4): preserve PQ2 weight range in TensorOps
+Subject: [PATCH 120/139] fix(ds4): preserve PQ2 weight range in TensorOps
 
 Stage dequantized PQ2_0 TensorOps weights in FP32, reject shapes outside the shader index range, and test the opt-in FFN route end to end.
 
@@ -19,10 +19,10 @@ Carried-commits: none (authored here)
  create mode 100644 tests/test_bonsai25_ffn_mpp_route.sh
 
 diff --git a/Makefile b/Makefile
-index e7daeda4..cc005756 100644
+index 7b6b044f..1ce4bfcc 100644
 --- a/Makefile
 +++ b/Makefile
-@@ -821,6 +821,10 @@ tests/test_bonsai25_metal: tests/test_bonsai25_metal.o tests/bonsai25_test.o $(C
+@@ -955,6 +955,10 @@ tests/test_bonsai25_metal: tests/test_bonsai25_metal.o tests/bonsai25_test.o $(C
  test-bonsai25-metal: tests/test_bonsai25_metal
  	./tests/test_bonsai25_metal
  
@@ -34,10 +34,10 @@ index e7daeda4..cc005756 100644
  	$(CC) $(QUALITY_CFLAGS) -D_GNU_SOURCE -I. -c -o $@ $<
  
 diff --git a/ds4_metal.m b/ds4_metal.m
-index 08897d84..6ec45e91 100644
+index d6c4923b..32822565 100644
 --- a/ds4_metal.m
 +++ b/ds4_metal.m
-@@ -51699,14 +51699,14 @@ int ds4_gpu_bonsai25_pq2_0_tiled_tensor(ds4_gpu_tensor *out, const ds4_gpu_tenso
+@@ -55896,14 +55896,14 @@ int ds4_gpu_bonsai25_pq2_0_tiled_tensor(ds4_gpu_tensor *out, const ds4_gpu_tenso
  
  int ds4_gpu_bonsai25_pq2_0_mpp_tensor(ds4_gpu_tensor *out, const ds4_gpu_tensor *x,
          const void *map, uint64_t size, uint64_t off, uint32_t T, uint32_t K, uint32_t M) {
@@ -183,3 +183,6 @@ index d800648f..4ed72333 100644
          check_mpp_split_cancellation(32u, 31u);
          check_mpp_split_cancellation(128u, 127u);
          for (uint32_t seed = 1; seed <= 4; seed++) {
+-- 
+2.56.1
+

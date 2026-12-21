@@ -6,7 +6,7 @@ import sys
 from typing import TYPE_CHECKING, Protocol
 
 from ds4py import agent_cli
-from ds4py.agent_composition import ConfiguredSession
+from ds4py.agent_composition import ConfiguredSession, PaxContributions
 
 from .engine import SatyrnEngine
 from .engine import open as open_satyrn
@@ -20,6 +20,7 @@ if TYPE_CHECKING:
     from ds4py.agent_composition import EngineOpenOptions
     from ds4py.runtime import AgentRuntime
     from ds4py.tui_commands import SlashCommandRegistry
+    from pydantic_ai_pax.plugins import PluginHost
 
     from .config import SatyrnConfig
 
@@ -37,6 +38,7 @@ class OpenEngine(Protocol):
         threads: int = 0,
         lib: str | Path | None = None,
         interactive: bool = False,
+        embedded_mtp: bool = False,
     ) -> SatyrnEngine: ...
 
 
@@ -72,14 +74,32 @@ class SatyrnAgentExtension:
             threads=options.threads,
             lib=options.lib,
             interactive=options.interactive,
+            embedded_mtp=options.mtp,
         )
         self._wrapper = wrapper
-        session = wrapper.session()
-        return ConfiguredSession(session=session, sampling=wrapper.sampling_defaults, close=wrapper.close)
+        try:
+            wrapper.configure_sampling(options)
+            session = wrapper.session()
+        except BaseException:
+            wrapper.close()
+            raise
+        return ConfiguredSession(
+            session=session,
+            sampling=wrapper.sampling_defaults,
+            close=wrapper.close,
+            sampling_provider=lambda: wrapper.sampling_defaults,
+        )
 
     def configure_commands(self, registry: SlashCommandRegistry, runtime: AgentRuntime) -> None:
         if self._wrapper is not None:
             self._wrapper.controller.configure_commands(registry)
+
+    def configure_pax(self, host: PluginHost, runtime: AgentRuntime) -> PaxContributions:
+        from .pax import pax_contributions  # noqa: PLC0415 - Keep Pax imports out of stock CLI startup.
+
+        if self._wrapper is None:
+            return PaxContributions()
+        return pax_contributions(self._wrapper.controller)
 
     def before_identity_change(self) -> None:
         if self._wrapper is not None:

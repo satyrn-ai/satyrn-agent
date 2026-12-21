@@ -1,7 +1,7 @@
-From Mon Sep 17 00:00:00 2001
+From 7e719aa1e4b0c999331d9f9062141f3aad26327a Mon Sep 17 00:00:00 2001
 From: pauleveritt <pauleveritt@me.com>
 Date: Sun, 20 Dec 2026 08:43:56 -0500
-Subject: [PATCH 118] perf(ds4): compensate Bonsai PQ2_0 tensor prefill
+Subject: [PATCH 118/139] perf(ds4): compensate Bonsai PQ2_0 tensor prefill
 
 Add an opt-in compensated Metal TensorOps product for aligned PQ2_0 feed-forward projections, with a residual split that preserves FP32 accuracy.
 
@@ -12,19 +12,19 @@ Retire-when: upstream supports compensated PQ2_0 TensorOps prefill
 Carried-commits: none (authored here)
 ---
  Makefile                    |  2 +-
- ds4.c                       | 25 ++++++++--
+ ds4.c                       | 31 +++++++++++--
  ds4_gpu.h                   |  6 +++
  ds4_metal.m                 | 55 +++++++++++++++++++---
  metal/bonsai25.metal        | 92 +++++++++++++++++++++++++++++++++++++
  tests/test_bonsai25_live.c  |  3 ++
  tests/test_bonsai25_metal.c | 62 ++++++++++++++++++++++++-
- 7 files changed, 231 insertions(+), 14 deletions(-)
+ 7 files changed, 237 insertions(+), 14 deletions(-)
 
 diff --git a/Makefile b/Makefile
-index 65b96f64..e7daeda4 100644
+index f69da0c7..7b6b044f 100644
 --- a/Makefile
 +++ b/Makefile
-@@ -898,7 +898,7 @@ endif
+@@ -1032,7 +1032,7 @@ endif
  BONSAI25_REFERENCE ?= ../../tests/e2e/bonsai25/reference.json
  
  tests/test_bonsai25_live.o: tests/test_bonsai25_live.c ds4.h
@@ -34,10 +34,10 @@ index 65b96f64..e7daeda4 100644
  tests/test_bonsai25_live: tests/test_bonsai25_live.o $(CORE_OBJS)
  ifeq ($(UNAME_S),Darwin)
 diff --git a/ds4.c b/ds4.c
-index 58dfefeb..5ab60c29 100644
+index b49f8aa1..8af2abba 100644
 --- a/ds4.c
 +++ b/ds4.c
-@@ -61573,8 +61573,8 @@ static bool bonsai25_graph_transform(const ds4_qwen4_gpu_graph *g, const ds4_ten
+@@ -63427,8 +63427,8 @@ static bool bonsai25_graph_transform(const ds4_qwen4_gpu_graph *g, const ds4_ten
  
  /* A matvec of the graph's forward in progress: under a qwen35 verify, its
   * mode's kernels; otherwise qwen4_gemv. */
@@ -48,7 +48,7 @@ index 58dfefeb..5ab60c29 100644
      if (g->bonsai_signs && w->bonsai_transform) {
  #if !defined(__APPLE__)
          /* The forward ternary projection can take the fused transform-and-Q8
-@@ -61631,10 +61631,23 @@ static bool qwen4_graph_gemv(const ds4_qwen4_gpu_graph *g, ds4_gpu_tensor *out,
+@@ -63485,10 +63485,29 @@ static bool qwen4_graph_gemv(const ds4_qwen4_gpu_graph *g, ds4_gpu_tensor *out,
                  (int)w->name.len, w->name.ptr, n_tok, w->dim[0]);
          return false;
      }
@@ -69,10 +69,16 @@ index 58dfefeb..5ab60c29 100644
 +    return qwen4_graph_gemv_route(g, out, m, w, x, n_tok, false);
 +}
 +
- /* The MTP draft only needs its argmax, and the tokenizer assigns ids in
-  * merge order, so the frequent tokens sit at low ids: DS4_QWEN4_MTP_DRAFT_ROWS
-  * scores the draft over that leading prefix of the output head only.  The
-@@ -62804,12 +62817,14 @@ static bool qwen35_graph_rms_norm_weight_rows(
++/* The MTP draft only needs its argmax, and the tokenizer assigns ids in
++ * merge order, so the frequent tokens sit at low ids: DS4_QWEN4_MTP_DRAFT_ROWS
++ * scores the draft over that leading prefix of the output head only.  The
++ * verify rows always use the full head, so committed tokens and every
++ * teacher-forced logit are unchanged; only which draft is proposed can differ
++ * when the true argmax lies beyond the prefix.  Default: the full vocabulary. */
+ /* DS4_QWEN4_MTP_DRAFT_VOCAB=<file>: token ids, one per line, most frequent
+  * first (the MTPLX FR-Spec idea).  The draft head becomes a gathered copy of
+  * those output rows, so the draft is scored over that subset and the argmax
+@@ -64922,12 +64941,14 @@ static bool qwen35_graph_rms_norm_weight_rows(
  static bool qwen35_graph_mlp_tail_encode(ds4_qwen4_gpu_graph *g, const ds4_model *m,
                                           const ds4_layer_weights *l, uint32_t T) {
      const uint32_t E = DS4_N_EMBD, F = DS4_N_FF_DENSE;
@@ -91,10 +97,10 @@ index 58dfefeb..5ab60c29 100644
  
  /* Decode island 2: the dense feed-forward tail of one trunk layer (post-attention
 diff --git a/ds4_gpu.h b/ds4_gpu.h
-index 4c9f65d1..1471671c 100644
+index d7bdd323..487be565 100644
 --- a/ds4_gpu.h
 +++ b/ds4_gpu.h
-@@ -3969,6 +3969,12 @@ int ds4_gpu_bonsai25_pq2_0_tiled_tensor(
+@@ -4143,6 +4143,12 @@ int ds4_gpu_bonsai25_pq2_0_tiled_tensor(
          const void *model_map, uint64_t model_size, uint64_t weight_offset,
          uint32_t n_tokens, uint32_t in_dim, uint32_t out_rows);
  
@@ -108,19 +114,19 @@ index 4c9f65d1..1471671c 100644
   * weight_offset: out[t][row] = sum_k w[row][k] * x[t][k], where a block
   * stores an fp16 magnitude, five base-3 trits per byte in 24 bytes and four
 diff --git a/ds4_metal.m b/ds4_metal.m
-index 8a88408b..08897d84 100644
+index 149a67d2..d6c4923b 100644
 --- a/ds4_metal.m
 +++ b/ds4_metal.m
-@@ -679,6 +679,8 @@ static id<MTLBuffer> g_router_weight_sum_buffer;
- static id<MTLBuffer> g_indexer_head_scores_buffer;
- static id<MTLBuffer> g_indexer_topk_buffer;
+@@ -737,6 +737,8 @@ static NSUInteger g_topk_select_bytes;
+ static uint32_t g_topk_select_parity;
+ static uint32_t g_topk_select_rows;
  static id<MTLBuffer> g_indexed_topk_buffer;
 +static id<MTLBuffer> g_bonsai25_residual_scratch;
 +static NSUInteger g_bonsai25_residual_capacity;
  static id<MTLBuffer> g_f16_round_scratch_buffer;
  static id<MTLBuffer> g_q8_prefill_scratch_buffer;
  static id<MTLBuffer> g_qwen4_conv_halo_buffer;
-@@ -11843,6 +11845,8 @@ void ds4_gpu_cleanup(void) {
+@@ -12274,6 +12276,8 @@ void ds4_gpu_cleanup(void) {
          g_indexer_topk_buffer = nil;
          g_indexed_topk_buffer = nil;
          g_stream_expert_validate_status_buffer = nil;
@@ -129,7 +135,7 @@ index 8a88408b..08897d84 100644
          g_f16_round_scratch_buffer = nil;
          g_q8_prefill_scratch_buffer = nil;
          g_qwen4_conv_halo_buffer = nil;
-@@ -51622,7 +51626,8 @@ int ds4_gpu_bonsai25_pq2_0_mm_tensor(ds4_gpu_tensor *out, const ds4_gpu_tensor *
+@@ -55819,7 +55823,8 @@ int ds4_gpu_bonsai25_pq2_0_mm_tensor(ds4_gpu_tensor *out, const ds4_gpu_tensor *
   * scalar kernel and makes the routing seam testable. */
  static int ds4_gpu_bonsai25_q2x_0_tiled_tensor(ds4_gpu_tensor *out, const ds4_gpu_tensor *x,
          const void *map, uint64_t size, uint64_t off, uint32_t T, uint32_t K, uint32_t M,
@@ -139,7 +145,7 @@ index 8a88408b..08897d84 100644
      if (!g_initialized && !ds4_gpu_init()) return 0;
      if (T <= 8u) return 0;
      ds4_bonsai25_product_shape shape;
-@@ -51634,22 +51639,46 @@ static int ds4_gpu_bonsai25_q2x_0_tiled_tensor(ds4_gpu_tensor *out, const ds4_gp
+@@ -55831,22 +55836,46 @@ static int ds4_gpu_bonsai25_q2x_0_tiled_tensor(ds4_gpu_tensor *out, const ds4_gp
          id<MTLBuffer> outbuf = ds4_gpu_tensor_buffer(out);
          uint64_t inner = 0;
          id<MTLBuffer> wbuf = ds4_gpu_wrap_model_range(map, size, off, shape.weight_bytes, &inner);
@@ -190,7 +196,7 @@ index 8a88408b..08897d84 100644
          ds4_gpu_end_compute_encoder(cb, enc);
          if (!ds4_gpu_finish_command_buffer(cb, owned, name)) return 0;
      }
-@@ -51659,13 +51688,25 @@ static int ds4_gpu_bonsai25_q2x_0_tiled_tensor(ds4_gpu_tensor *out, const ds4_gp
+@@ -55856,13 +55885,25 @@ static int ds4_gpu_bonsai25_q2x_0_tiled_tensor(ds4_gpu_tensor *out, const ds4_gp
  int ds4_gpu_bonsai25_q2_0_tiled_tensor(ds4_gpu_tensor *out, const ds4_gpu_tensor *x,
          const void *map, uint64_t size, uint64_t off, uint32_t T, uint32_t K, uint32_t M) {
      return ds4_gpu_bonsai25_q2x_0_tiled_tensor(out, x, map, size, off, T, K, M, 64u, 18u,
@@ -431,3 +437,6 @@ index 96d00b4b..d800648f 100644
      check_mtp_stage();
      puts("Bonsai 2.5 Metal transforms and Q2_0 graph: pass");
      ds4_gpu_cleanup();
+-- 
+2.56.1
+

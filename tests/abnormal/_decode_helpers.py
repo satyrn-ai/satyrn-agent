@@ -54,6 +54,9 @@ class FakeSession:
         self.evaluated.append(token)
         self.position += 1
 
+    def note_output(self, token: int) -> None:
+        """Accept the retained-output notification used by current ds4-py."""
+
     def sample(self, temperature: float, top_k: int, top_p: float, min_p: float, rng: C.c_uint64) -> int:
         self.sampling_calls.append((temperature, top_k, top_p, min_p))
         if self.sample_error is not None and len(self.sampling_calls) == self.sample_error_at:

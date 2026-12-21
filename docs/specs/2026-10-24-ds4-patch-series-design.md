@@ -8,6 +8,13 @@
 | Migration source | `https://github.com/pauleveritt/ds4.git` at `3e61e09`, the fork's merge of upstream `5379c1c`. Its carried commits are `0aaea5a..cfb2faf` |
 | Related | `ds4-py/docs/specs/2026-10-21-ds4-py-design.md` §18–19 (the downstream agent and the `libds4` build this repo feeds) |
 
+**Migration update (2026-12-18):** the active pin is now
+`f9d70f7b2b962523c4d93624d1ff1651153031df`. The audit and new patch mapping
+live in `docs/reports/2026-12-18-qwen4-upstream-patch-retirement.md`. The
+historical old-pin and old-range tables below remain provenance, not the
+current patch inventory. Variant identities after migration are Qwen4=7,
+dense qwen35=8, and Bonsai25=9.
+
 ## 1. Intent
 
 satyrn-agent will hold the downstream agent described in the ds4-py spec: a

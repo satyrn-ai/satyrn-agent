@@ -1,7 +1,7 @@
-From Mon Sep 17 00:00:00 2001
+From 46e2697c82c1a24edf0a5843a096b2c75b6af5ea Mon Sep 17 00:00:00 2001
 From: pauleveritt <pauleveritt@me.com>
 Date: Sun, 20 Dec 2026 16:33:41 -0500
-Subject: [PATCH 136] test(ds4): wire Bonsai Metal route scripts and pin
+Subject: [PATCH 136/139] test(ds4): wire Bonsai Metal route scripts and pin
  their environment (R1-5)
 
 Each route script now clears inherited Bonsai Metal switches before
@@ -30,10 +30,10 @@ Carried-commits: none (authored here)
  7 files changed, 55 insertions(+), 10 deletions(-)
 
 diff --git a/Makefile b/Makefile
-index d6065504..6bf3ae0e 100644
+index 91ad8ff4..43033413 100644
 --- a/Makefile
 +++ b/Makefile
-@@ -830,10 +830,17 @@ tests/test_bonsai25_metal: tests/test_bonsai25_metal.o tests/bonsai25_test.o $(C
+@@ -964,10 +964,17 @@ tests/test_bonsai25_metal: tests/test_bonsai25_metal.o tests/bonsai25_test.o $(C
  test-bonsai25-metal: tests/test_bonsai25_metal
  	./tests/test_bonsai25_metal
  
@@ -52,7 +52,7 @@ index d6065504..6bf3ae0e 100644
  tests/test_bonsai25_mtp_metal.o: tests/test_bonsai25_mtp_metal.c tests/test_bonsai25_mtp.c ds4.h ds4_gpu.h
  	$(CC) $(QUALITY_CFLAGS) -D_GNU_SOURCE -I. -c -o $@ $<
  
-@@ -844,6 +851,12 @@ tests/test_bonsai25_mtp_metal: tests/test_bonsai25_mtp_metal.o $(CORE_OBJS)
+@@ -978,6 +985,12 @@ tests/test_bonsai25_mtp_metal: tests/test_bonsai25_mtp_metal.o $(CORE_OBJS)
  test-bonsai25-mtp-metal: tests/test_bonsai25_mtp_metal
  	BONSAI25_MTP_MODEL="$(BONSAI25_MTP_MODEL)" ./tests/test_bonsai25_mtp_metal $(BONSAI25_PLAIN_MODEL)
  
@@ -188,3 +188,6 @@ index b6d264f6..6b5bb364 100644
      fi
      awk -v option="$option" -v rows="$rows" '
          $1 == "E" && $NF ~ /kernel_bonsai25_pq2_verify2_r[24]/ {
+-- 
+2.56.1
+

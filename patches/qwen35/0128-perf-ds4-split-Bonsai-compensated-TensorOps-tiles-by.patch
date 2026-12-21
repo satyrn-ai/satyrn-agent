@@ -1,7 +1,7 @@
-From Mon Sep 17 00:00:00 2001
+From 0f1b4ee44547c1c332875992bf50b61cb7c0dbb6 Mon Sep 17 00:00:00 2001
 From: pauleveritt <pauleveritt@me.com>
 Date: Sun, 20 Dec 2026 08:47:14 -0500
-Subject: [PATCH 128] perf(ds4): split Bonsai compensated TensorOps tiles
+Subject: [PATCH 128/139] perf(ds4): split Bonsai compensated TensorOps tiles
  by token
 
 Give each of the four SIMD groups its own token-column slice and single-group matmul2d, clamped to the token count so full and bounded tiles share one kernel body. Inactive groups still stage weights and join the barriers, but skip products and stores.
@@ -98,3 +98,6 @@ index e6c49e8a..cceaa3de 100644
      }
  }
  
+-- 
+2.56.1
+

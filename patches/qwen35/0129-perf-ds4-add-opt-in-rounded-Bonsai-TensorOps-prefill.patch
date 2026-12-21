@@ -1,7 +1,7 @@
-From Mon Sep 17 00:00:00 2001
+From 60293a0a7971b93197a5ab9fcaa932e0da2d8a33 Mon Sep 17 00:00:00 2001
 From: pauleveritt <pauleveritt@me.com>
 Date: Sun, 20 Dec 2026 08:48:15 -0500
-Subject: [PATCH 129] perf(ds4): add opt-in rounded Bonsai TensorOps
+Subject: [PATCH 129/139] perf(ds4): add opt-in rounded Bonsai TensorOps
  prefill numerics
 
 Add DS4_BONSAI25_MPP_ROUNDED=1 and ds4_engine_set_bonsai25_mpp_rounded to select one TensorOps product on activations rounded once to 10 mantissa bits. Expose launch counters, print them from the live harness, and test the override and counters in both numerics modes. The default stays compensated.
@@ -22,10 +22,10 @@ Carried-commits: none (authored here)
  8 files changed, 287 insertions(+), 9 deletions(-)
 
 diff --git a/ds4.c b/ds4.c
-index f3888bcd..1b0c1704 100644
+index e44afce6..195297ea 100644
 --- a/ds4.c
 +++ b/ds4.c
-@@ -77320,6 +77320,16 @@ bool ds4_engine_has_builtin_mtp(ds4_engine *e) {
+@@ -79903,6 +79903,16 @@ bool ds4_engine_has_builtin_mtp(ds4_engine *e) {
             DS4_N_NEXTN_PREDICT == 1u;
  }
  
@@ -43,10 +43,10 @@ index f3888bcd..1b0c1704 100644
      return ds4_engine_has_builtin_mtp(e) ? (int)DS4_BUILTIN_MTP_ROWS : 0;
  }
 diff --git a/ds4.h b/ds4.h
-index 28f8923a..30a95d25 100644
+index 5f31e5b1..8df32532 100644
 --- a/ds4.h
 +++ b/ds4.h
-@@ -338,6 +338,10 @@ int ds4_engine_model_variant(const ds4_engine *e);
+@@ -352,6 +352,10 @@ int ds4_engine_model_variant(const ds4_engine *e);
  /* The opened CUDA device's compute capability as major * 10 + minor (86 for
   * sm_86), or -1 when the backend has no CUDA device identity. */
  int ds4_engine_device_compute_capability(ds4_engine *e);
@@ -58,10 +58,10 @@ index 28f8923a..30a95d25 100644
   * capability, not the rendered text: medium is a supported effort whose
   * template text is empty. */
 diff --git a/ds4_gpu.h b/ds4_gpu.h
-index d5846ce0..2760bc2a 100644
+index 97c72d87..71c8d079 100644
 --- a/ds4_gpu.h
 +++ b/ds4_gpu.h
-@@ -3992,6 +3992,16 @@ int ds4_gpu_bonsai25_pq2_0_mpp_pair(
+@@ -4166,6 +4166,16 @@ int ds4_gpu_bonsai25_pq2_0_mpp_pair(
          const void *model_map, uint64_t model_size, uint64_t gate_offset, uint64_t up_offset,
          uint32_t n_tokens, uint32_t in_dim, uint32_t out_rows);
  
@@ -79,10 +79,10 @@ index d5846ce0..2760bc2a 100644
   * weight_offset: out[t][row] = sum_k w[row][k] * x[t][k], where a block
   * stores an fp16 magnitude, five base-3 trits per byte in 24 bytes and four
 diff --git a/ds4_metal.m b/ds4_metal.m
-index 0f1c7785..3b9427fb 100644
+index 1597c9cc..9aaecd42 100644
 --- a/ds4_metal.m
 +++ b/ds4_metal.m
-@@ -681,6 +681,9 @@ static id<MTLBuffer> g_indexer_topk_buffer;
+@@ -739,6 +739,9 @@ static uint32_t g_topk_select_rows;
  static id<MTLBuffer> g_indexed_topk_buffer;
  static id<MTLBuffer> g_bonsai25_residual_scratch;
  static NSUInteger g_bonsai25_residual_capacity;
@@ -92,7 +92,7 @@ index 0f1c7785..3b9427fb 100644
  static id<MTLBuffer> g_f16_round_scratch_buffer;
  static id<MTLBuffer> g_q8_prefill_scratch_buffer;
  static id<MTLBuffer> g_qwen4_conv_halo_buffer;
-@@ -6944,6 +6947,10 @@ int ds4_gpu_init(void) {
+@@ -7084,6 +7087,10 @@ int ds4_gpu_init(void) {
              macros[@"DS4_METAL_HAS_TENSOR"] = @"1";
              fprintf(stderr, "ds4: Metal 4 tensor API enabled for Tensor kernels\n");
          }
@@ -103,7 +103,7 @@ index 0f1c7785..3b9427fb 100644
  
          const int drift_hc_stable        = ds4_gpu_env_bool("DS4_METAL_HC_STABLE")          != 0; // default ON
          const int drift_norm_unify       = ds4_gpu_env_bool("DS4_METAL_NORM_RSQRT_DISABLE") != 0; // default ON
-@@ -51680,7 +51687,7 @@ int ds4_gpu_bonsai25_pq2_0_mm_tensor(ds4_gpu_tensor *out, const ds4_gpu_tensor *
+@@ -55871,7 +55878,7 @@ int ds4_gpu_bonsai25_pq2_0_mm_tensor(ds4_gpu_tensor *out, const ds4_gpu_tensor *
  static int ds4_gpu_bonsai25_q2x_0_tiled_tensor(ds4_gpu_tensor *out, const ds4_gpu_tensor *x,
          const void *map, uint64_t size, uint64_t off, uint32_t T, uint32_t K, uint32_t M,
          uint32_t block_elems, uint32_t block_bytes, const char *name,
@@ -112,7 +112,7 @@ index 0f1c7785..3b9427fb 100644
      if (!g_initialized && !ds4_gpu_init()) return 0;
      if (T <= 8u) return 0;
      ds4_bonsai25_product_shape shape;
-@@ -51702,7 +51709,8 @@ static int ds4_gpu_bonsai25_q2x_0_tiled_tensor(ds4_gpu_tensor *out, const ds4_gp
+@@ -55893,7 +55900,8 @@ static int ds4_gpu_bonsai25_q2x_0_tiled_tensor(ds4_gpu_tensor *out, const ds4_gp
                                shape.x_floats * sizeof(float) > g_bonsai25_residual_capacity)) return 0;
          if (compensate && !reuse_residual) {
              if (vectors > UINT32_MAX || ds4_gpu_tensor_offset(x) % 16u) return 0;
@@ -122,7 +122,7 @@ index 0f1c7785..3b9427fb 100644
              if (!residual_pipeline) return 0;
              if (g_bonsai25_residual_scratch && shape.x_floats * sizeof(float) > g_bonsai25_residual_capacity)
                  [g_transient_buffers addObject:g_bonsai25_residual_scratch];
-@@ -51748,13 +51756,18 @@ static int ds4_gpu_bonsai25_q2x_0_tiled_tensor(ds4_gpu_tensor *out, const ds4_gp
+@@ -55939,13 +55947,18 @@ static int ds4_gpu_bonsai25_q2x_0_tiled_tensor(ds4_gpu_tensor *out, const ds4_gp
  int ds4_gpu_bonsai25_q2_0_tiled_tensor(ds4_gpu_tensor *out, const ds4_gpu_tensor *x,
          const void *map, uint64_t size, uint64_t off, uint32_t T, uint32_t K, uint32_t M) {
      return ds4_gpu_bonsai25_q2x_0_tiled_tensor(out, x, map, size, off, T, K, M, 64u, 18u,
@@ -143,7 +143,7 @@ index 0f1c7785..3b9427fb 100644
  }
  
  static int ds4_gpu_bonsai25_pq2_0_mpp_product(ds4_gpu_tensor *out, const ds4_gpu_tensor *x,
-@@ -51768,14 +51781,38 @@ static int ds4_gpu_bonsai25_pq2_0_mpp_product(ds4_gpu_tensor *out, const ds4_gpu
+@@ -55959,14 +55972,38 @@ static int ds4_gpu_bonsai25_pq2_0_mpp_product(ds4_gpu_tensor *out, const ds4_gpu
          !g_metal4_m5_neural_accelerators_hint) return 0;
      const uint32_t tile_tokens = T % 128u == 0u || (allow_tails && T >= 128u) ? 128u : 32u;
      const bool bounded = T % tile_tokens != 0u;
@@ -282,10 +282,10 @@ index cceaa3de..7cf05c77 100644
  
  // Four output rows and eight token columns per threadgroup. The scalar and
 diff --git a/tests/test_bonsai25_host.c b/tests/test_bonsai25_host.c
-index 52b85460..8b7f9550 100644
+index e5fb908f..6b2875f9 100644
 --- a/tests/test_bonsai25_host.c
 +++ b/tests/test_bonsai25_host.c
-@@ -2145,6 +2145,19 @@ static void check_real_ptq1_0_metadata(void) {
+@@ -2161,6 +2161,19 @@ static void check_real_ptq1_0_metadata(void) {
      printf("bonsai25 host test: real PTQ1_0 metadata/fingerprint/template check passed\n");
  }
  
@@ -305,7 +305,7 @@ index 52b85460..8b7f9550 100644
  int main(void) {
      check_fwht();
      check_signs();
-@@ -2176,6 +2189,7 @@ int main(void) {
+@@ -2192,6 +2205,7 @@ int main(void) {
      check_real_q2_0_metadata();
      check_real_pq2_0_metadata();
      check_real_ptq1_0_metadata();
@@ -489,3 +489,6 @@ index eca09e74..24dbfe6b 100644
          for (uint32_t seed = 1; seed <= 4; seed++) {
              rng_state = seed * 0x9e3779b9u;
              check_pq2_product_with_entry(128u, 5120u, 0, 128u,
+-- 
+2.56.1
+
