@@ -88,6 +88,44 @@ def _tolerance_covers(tolerance: ToleranceSet, observed: tuple[float, float, int
     return allowed is None or mismatches <= allowed
 
 
+def _capture_pair_matches(baseline: ReferenceRun, candidate: ReferenceRun, tolerance: ToleranceSet) -> bool:
+    if (
+        baseline["token_ids"] != candidate["token_ids"]
+        or baseline["selected_token_ids"] != candidate["selected_token_ids"]
+    ):
+        return False
+    max_abs = 0.0
+    max_rel = 0.0
+    for baseline_value, candidate_value in zip(
+        baseline["selected_logprobs"], candidate["selected_logprobs"], strict=True
+    ):
+        delta = abs(baseline_value - candidate_value)
+        max_abs = max(max_abs, delta)
+        if baseline_value == 0.0:
+            if delta != 0.0:
+                return False
+        else:
+            max_rel = max(max_rel, delta / abs(baseline_value))
+    return _tolerance_covers(tolerance, (max_abs, max_rel, 0))
+
+
+def _metal_captures_match(runs: dict[str, ReferenceRun], tolerances: NumericalTolerances) -> bool:
+    for prompt_id in _PROMPT_IDS:
+        stock_off = runs.get(f"stock-q2_0-off-{prompt_id}")
+        prism_off = runs.get(f"prism-q2_0-off-{prompt_id}")
+        metal_off = runs.get(f"prism-metal-off-{prompt_id}")
+        metal_on = runs.get(f"prism-metal-on-{prompt_id}")
+        if stock_off is None or prism_off is None or metal_off is None or metal_on is None:
+            return False
+        if not _capture_pair_matches(stock_off, prism_off, tolerances["stock_vs_prism_q2_0"]):
+            return False
+        if not _capture_pair_matches(prism_off, metal_off, tolerances["q2_0_vs_default_packing"]):
+            return False
+        if not _capture_pair_matches(metal_off, metal_on, tolerances["q2_0_vs_default_packing"]):
+            return False
+    return True
+
+
 def _capture_backend_is_executed(backend: Device, builds: BuildIdentity, environment: BackendEnvironment) -> bool:
     if backend == "cpu":
         return builds["stock_cuda"]["executed"] is True
@@ -337,7 +375,11 @@ def _reference_core(value: Mapping[str, object]) -> _ReferenceCore | None:
     ):
         return None
     tolerances = value.get("numerical_tolerances")
-    if not is_numerical_tolerances(tolerances) or not _numerics_match(runtime, packing, tolerances):
+    if (
+        not is_numerical_tolerances(tolerances)
+        or not _numerics_match(runtime, packing, tolerances)
+        or not _metal_captures_match(runs, tolerances)
+    ):
         return None
     return _ReferenceCore(runtime_pins, prompts, runs, matrix, packing, runtime, tolerances)
 
