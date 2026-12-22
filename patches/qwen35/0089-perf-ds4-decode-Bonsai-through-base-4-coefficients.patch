@@ -9,22 +9,24 @@ Upstream: not offered, fork only
 Retire-when: upstream provides coefficient-based Bonsai Metal decode
 Carried-commits: none (authored here)
 ---
- ds4_metal.m          |  5 +++-
+ ds4_metal.m          |  7 ++++-
  metal/bonsai25.metal | 68 ++++++++++++++++++++++++++++++++++++++++++++
- 2 files changed, 72 insertions(+), 1 deletion(-)
+ 2 files changed, 74 insertions(+), 1 deletion(-)
 
 diff --git a/ds4_metal.m b/ds4_metal.m
-index a260211f..bf175e2c 100644
+index a260211f..6bea909a 100644
 --- a/ds4_metal.m
 +++ b/ds4_metal.m
-@@ -55778,7 +55778,10 @@ static int ds4_gpu_bonsai25_q2x_0_mm_tensor(ds4_gpu_tensor *out, const ds4_gpu_t
+@@ -55778,7 +55778,12 @@ static int ds4_gpu_bonsai25_q2x_0_mm_tensor(ds4_gpu_tensor *out, const ds4_gpu_t
      }
      const uint64_t groups = (uint64_t)((M + 3u) / 4u) * ((T + 7u) / 8u);
      if (groups > UINT32_MAX) return 0;
 -    return ds4_gpu_named_dispatch("kernel_bonsai25_q2_0", &args, sizeof(args), b, 3,
 +    /* The coefficient kernel is the default for decode-sized batches; the
 +     * original scalar kernel stays available for A/B comparison. */
-+    const char *name = getenv("DS4_BONSAI25_COEFF_OFF") ? "kernel_bonsai25_q2_0" : "kernel_bonsai25_q2_0_coeff";
++    const char *coeff_off = getenv("DS4_BONSAI25_COEFF_OFF");
++    const char *name = coeff_off && strcmp(coeff_off, "1") == 0
++        ? "kernel_bonsai25_q2_0" : "kernel_bonsai25_q2_0_coeff";
 +    return ds4_gpu_named_dispatch(name, &args, sizeof(args), b, 3,
                                       MTLSizeMake((uint32_t)groups, 1, 1), MTLSizeMake(128, 1, 1), 0u);
  }

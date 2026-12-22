@@ -48,7 +48,7 @@ default; the earlier scalar kernel remains available through
 - Test: `.ds4/tree/tests/test_bonsai25_metal.c`
 
 **Interfaces:**
-- Consumes: `kernel_mul_mm` template at `.ds4/tree/metal/dense.metal:2515`, the GLM-5.3 BF16 instantiation precedent at `.ds4/tree/metal/glm53_bf16.metal:132-144`, `ds4_gpu_get_mul_mm_pipeline(name, bc_inp, bc_out)`.
+- Consumes: the `kernel_mul_mm` template, the GLM-5.3 BF16 instantiation precedent, and `ds4_gpu_get_mul_mm_pipeline(name, bc_inp, bc_out)`.
 - Produces: `int ds4_gpu_bonsai25_q2_0_tiled_tensor(ds4_gpu_tensor *out, const ds4_gpu_tensor *x, const void *map, uint64_t size, uint64_t off, uint32_t T, uint32_t K, uint32_t M)` and the matching `ds4_gpu_bonsai25_pq2_0_tiled_tensor`. Both return 1 on dispatch, 0 on unsupported input. Both use block element counts 64 and 128 and block byte counts 18 and 34.
 
 - [ ] **Step 1: Add a failing oracle test that exercises the tiled entry points**
@@ -146,7 +146,7 @@ Expected: `patches/qwen35/0031-...patch` exists and `ds4-sync` reconstructs a tr
 ### Task 3: Measure before and after on both hosts
 
 **Files:**
-- Modify: `docs/reports/bonsai-2-5-27b-validation.md` (append section 26; section 25 already exists at line 3877)
+- Modify: `docs/reports/bonsai-2-5-27b-validation.md` (append section 26 after the existing section 25)
 
 **Interfaces:**
 - Consumes: the reconstructed library at `~/.ds4py/lib/libds4.dylib`.
