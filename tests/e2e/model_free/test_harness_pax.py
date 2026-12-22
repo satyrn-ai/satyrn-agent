@@ -199,6 +199,15 @@ def _pax_command(*args: str, interactive: bool = False) -> list[str]:
     return [*command, *args]
 
 
+def test_real_pax_child_interactive_shows_satyrn_banner(tmp_path: Path) -> None:
+    project, _, env = _pax_child_env(tmp_path, lifecycle=False, interactive=True)
+    command = _pax_command("--model", "custom.gguf", "--read-only", interactive=True)
+
+    with running_pax(command, cwd=project, env=env, artifact=tmp_path / "satyrn-banner.raw") as terminal:
+        terminal.expect("⣿")
+        terminal.expect("pydantic-ai-pax")
+
+
 def _run_pax_child(command: list[str], project: Path, env: dict[str, str]) -> None:
     result = subprocess.run(command, cwd=project, env=env, capture_output=True, text=True, timeout=90, check=False)
     assert result.returncode == 0, result.stdout + result.stderr
