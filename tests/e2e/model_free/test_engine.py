@@ -7,7 +7,15 @@ from ds4py.engine.decode import PlainStep
 
 import satyrn_agent
 from satyrn_agent._native import CtypesDFlashNative
-from satyrn_agent.config import DFlashMode, ModelFamily, MTPMode, ReasoningEffort, SamplingOverrides, SatyrnConfig
+from satyrn_agent.config import (
+    DFlashMode,
+    ModelFamily,
+    MTPMode,
+    PrefillNumerics,
+    ReasoningEffort,
+    SamplingOverrides,
+    SatyrnConfig,
+)
 from satyrn_agent.dflash import DFlashMetrics, DFlashStep, Recorder
 from satyrn_agent.errors import ConfigurationError, DFlashError, DFlashUnavailable, MTPError
 from satyrn_agent.mtp import MTPMetrics, MTPStep, resolve_think_mode
@@ -191,6 +199,29 @@ def test_bonsai_mtp_auto_without_a_head_stays_plain() -> None:
 
     assert isinstance(wrapper.decode_step, PlainStep)
     assert {"op": "configure_mtp", "mode": 0, "draft_tokens": 0, "p_min": 0.0} in native.call_log
+
+
+def test_stock_qwen4_variant_stays_on_plain_decode_without_mtp() -> None:
+    native = ScenarioFakeNative({"script": [10], "calls": []})
+    native.bindings["ds4_engine_model_variant"] = lambda _engine: 8
+
+    with satyrn_agent.open("scenario.gguf", native=native) as wrapper:
+        wrapper.session()
+
+        assert isinstance(wrapper.decode_step, PlainStep)
+        assert not {"has_builtin_mtp", "mtp_verify_rows", "configure_mtp"}.intersection(
+            call["op"] for call in native.call_log
+        )
+
+
+def test_bonsai_variant_uses_builtin_mtp_on_metal() -> None:
+    native = ScenarioFakeNative({"script": [10], "calls": [], "has_builtin_mtp": True})
+    native.bindings["ds4_engine_model_variant"] = lambda _engine: 9
+
+    with satyrn_agent.open("scenario.gguf", native=native, backend="metal") as wrapper:
+        wrapper.session()
+
+        assert isinstance(wrapper.decode_step, MTPStep)
 
 
 def test_older_qwen_library_keeps_auto_dflash_and_ignores_absent_mtp_bindings() -> None:
@@ -674,3 +705,85 @@ def test_qwen_explicit_effort_requires_the_capability_binding() -> None:
             config=SatyrnConfig(reasoning_effort=ReasoningEffort.XHIGH),
             native=native,
         ).session()
+
+
+@pytest.mark.parametrize(("numerics", "mode"), [(PrefillNumerics.ROUNDED, 1), (PrefillNumerics.COMPENSATED, 0)])
+def test_prefill_numerics_is_applied_before_the_session_is_returned(numerics: PrefillNumerics, mode: int) -> None:
+    native = bonsai_native()
+    wrapper = satyrn_agent.open("scenario.gguf", config=SatyrnConfig(prefill_numerics=numerics), native=native)
+    assert native.mpp_rounded_calls == []
+
+    wrapper.session()
+
+    assert native.mpp_rounded_calls == [mode]
+    wrapper.close()
+
+
+def test_unset_prefill_numerics_restores_the_native_default() -> None:
+    native = bonsai_native()
+    wrapper = satyrn_agent.open("scenario.gguf", config=SatyrnConfig(), native=native)
+
+    wrapper.session()
+
+    assert native.mpp_rounded_calls == [-1]
+    wrapper.close()
+
+
+def test_unset_prefill_numerics_tolerates_the_missing_setter() -> None:
+    native = bonsai_native()
+    native.absent.add("ds4_engine_set_bonsai25_mpp_rounded")
+    wrapper = satyrn_agent.open("scenario.gguf", config=SatyrnConfig(), native=native)
+
+    wrapper.session()
+
+    assert native.mpp_rounded_calls == []
+    wrapper.close()
+
+
+def test_unset_prefill_numerics_ignores_an_unsupported_backend() -> None:
+    native = bonsai_native(backend="cuda")
+    native.mpp_rounded_refused = True
+    wrapper = satyrn_agent.open("scenario.gguf", config=SatyrnConfig(), native=native)
+
+    wrapper.session()
+
+    assert native.mpp_rounded_calls == [-1]
+    wrapper.close()
+
+
+def test_unset_prefill_numerics_after_rounded_restores_the_default() -> None:
+    native = bonsai_native()
+    first = satyrn_agent.open(
+        "scenario.gguf", config=SatyrnConfig(prefill_numerics=PrefillNumerics.ROUNDED), native=native
+    )
+    first.session()
+    second = satyrn_agent.open("scenario.gguf", config=SatyrnConfig(), native=native)
+    second.session()
+
+    assert native.mpp_rounded_calls == [1, -1]
+    assert native.mpp_rounded_override is None
+    first.close()
+    second.close()
+
+
+def test_prefill_numerics_requires_the_native_setter() -> None:
+    native = bonsai_native()
+    native.absent.add("ds4_engine_set_bonsai25_mpp_rounded")
+    wrapper = satyrn_agent.open(
+        "scenario.gguf", config=SatyrnConfig(prefill_numerics=PrefillNumerics.ROUNDED), native=native
+    )
+
+    with pytest.raises(ConfigurationError, match="prefill_numerics requires ds4_engine_set_bonsai25_mpp_rounded"):
+        wrapper.session()
+
+
+def test_prefill_numerics_fails_when_the_engine_refuses_it() -> None:
+    native = bonsai_native(backend="cuda")
+    native.mpp_rounded_refused = True
+    wrapper = satyrn_agent.open(
+        "scenario.gguf", config=SatyrnConfig(prefill_numerics=PrefillNumerics.ROUNDED), native=native
+    )
+
+    with pytest.raises(ConfigurationError, match=r"Bonsai 2\.5 on Metal"):
+        wrapper.session()
+    assert native.mpp_rounded_calls == [1]

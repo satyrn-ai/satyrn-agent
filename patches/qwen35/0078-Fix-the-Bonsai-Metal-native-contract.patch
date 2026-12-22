@@ -66,7 +66,7 @@ index bc567d01..7e3093ae 100644
       * pre-quantization values, so quantization itself is not hidden. */
      for (uint32_t r = 0; r < rows; r++)
 diff --git a/tests/test_bonsai25_mtp.c b/tests/test_bonsai25_mtp.c
-index 63facfb4..05644417 100644
+index b41089c8..6efc9d25 100644
 --- a/tests/test_bonsai25_mtp.c
 +++ b/tests/test_bonsai25_mtp.c
 @@ -8,9 +8,9 @@

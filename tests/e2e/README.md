@@ -114,6 +114,159 @@ Run the binaries from the native directory when not using `make -C`. The live
 harness uses the resolved Metal default `1/0.6`, requires accepted drafts and
 two-row verification, and rejects the PTQ1_0 CUDA artifact on Metal.
 
+Repeated sessions must not grow process memory when the caller has no
+autorelease pool, as with a plain C program or a ds4-py worker thread. This
+check creates, syncs, evaluates, runs one built-in MTP round and frees
+sessions on the main thread and on a worker thread. It fails if the physical
+footprint grows by more than 128 MiB over three cycles after a warm-up cycle:
+
+```bash
+DS4_TEST_MODEL="$BONSAI25_MODEL" make test-metal-session-leak
+```
+
+### Bonsai PQ2_0 TensorOps parity on Apple M5
+
+Build the native tools and shared library with Xcode and a macOS SDK that
+provides Metal 4. The runtime log must report `tensor_matmul=on`. Set these
+environment switches before loading the model to enable compensated TensorOps:
+
+- `DS4_BONSAI25_FFN_MPP=1`: feed-forward gate, up and down projections;
+- `DS4_BONSAI25_QKV_MPP=1`: fused QKV projection;
+- `DS4_BONSAI25_RECURRENT_MPP=1`: recurrent gate and output projections;
+- `DS4_BONSAI25_FULL_ATTN_MPP=1`: full-attention Q/K/V/output projections;
+- `DS4_BONSAI25_FFN_MPP_REUSE=1`: share the FFN gate/up residual pre-pass on
+  unsplit products (also needs `DS4_BONSAI25_FFN_MPP=1`); a split product
+  recomputes the residual for each part;
+- `DS4_BONSAI25_MPP_TAILS=1`: admit token counts not divisible by 32 and split
+  unaligned products above 128 tokens into a 128-token-tile head and a 32-token
+  remainder (or the decode coefficient kernels for remainders of eight rows or
+  fewer); `DS4_BONSAI25_MPP_TAIL_SPLIT_OFF=1` keeps the single bounded tile.
+
+Without `DS4_BONSAI25_MPP_TAILS=1`, a TensorOps product requires at least 32
+tokens, a token count divisible by 32, and output rows divisible by 64. At load
+time, the engine checks that each eligible weight tensor for an enabled route
+fits binary16 after dequantization. Wider weights use the FP32 path.
+
+Set `DS4_TEST_BONSAI25_MPP=1` when running `test-bonsai25-metal` to check both
+tensor tile sizes against the same double-precision oracle. With
+`BONSAI25_MODEL` set to the pinned Metal fixture, run
+`make test-bonsai25-mpp-routes-metal` from the native tree to check the
+FFN/FFN-reuse/QKV/recurrent/full-attention route scripts with inherited
+switches cleared. With `BONSAI25_REFERENCE` also set,
+`make test-bonsai25-verify2-route-metal` checks the verify2 kernel routing
+(`test-bonsai25-routes-metal` runs both targets). For the pinned live corpus,
+set `DS4_QWEN4_PREFILL_CHUNK=32` so each prompt includes an aligned batch. Run
+`test_bonsai25_live` with `BONSAI25_MTP_MODE=off` and again with
+`BONSAI25_MTP_MODE=auto`.
+
+#### Opt-in rounded TensorOps numerics
+
+The default TensorOps product is compensated: each K tile runs two products,
+one on the activations and one on the residual that the tensor unit drops.
+`DS4_BONSAI25_MPP_ROUNDED=1`, or the native setter
+`ds4_engine_set_bonsai25_mpp_rounded`, selects a rounded mode instead. It
+rounds each activation once to the nearest value with 10 mantissa bits and runs
+one product per tile. The mode is opt-in and off by default. Whether its
+tolerance is acceptable has not been decided; that decision is pending human
+review.
+
+The rounded mode meets the existing `3e-4` oracle bound on the random-input
+product cases. On the sparse cancellation case, the error of any one-product
+kernel can reach `2^-11` (4.88e-4 at scale 1). The oracle therefore checks that
+case against `5e-4` in rounded mode only. The compensated default keeps `3e-4`
+everywhere. Run the oracle in both modes:
+
+```bash
+DS4_TEST_BONSAI25_MPP=1 DS4_TEST_BONSAI25_MPP_TAILS=1 DS4_BONSAI25_MPP_TAILS=1 \
+  ./tests/test_bonsai25_metal
+DS4_BONSAI25_MPP_ROUNDED=1 DS4_TEST_BONSAI25_MPP=1 DS4_TEST_BONSAI25_MPP_TAILS=1 \
+  DS4_BONSAI25_MPP_TAILS=1 ./tests/test_bonsai25_metal
+```
+
+`test_bonsai25_live` prints the TensorOps launch counters for each mode, so a
+run shows which kernel actually ran. On the pinned live corpus, with every
+opt-in route enabled, the rounded mode passes with no token mismatches. Its
+worst absolute log-prob delta is 0.002826, and MTP auto still accepts 53 of 59
+drafts.
+
+A wider comparison measured the drift against the compensated default with
+teacher forcing: 96 prompts, 9,792 decode steps and 289,225 prompt tokens. One
+argmax changed, at a reference margin of 0.0002. The median of the per-prompt
+worst log-prob deltas was 0.009 and the maximum was 0.24. Median prefill was
+about 1.96x faster.
+
+In satyrn-agent, the `prefill_numerics` config field selects the mode:
+`"rounded"` or `"compensated"`. `null`, the default, resets any process-wide
+override to the native default and leaves the environment variable in charge
+(it tolerates a library without the setter or a non-Metal backend). The engine
+applies the setting on its worker before the first prefill. Opening the engine
+raises `ConfigurationError` if a non-null value needs a setter the loaded
+`libds4` lacks or the model is not Bonsai 2.5 on Metal.
+
+### Bonsai PQ2_0 Metal decode and transform kernels
+
+Patch `0102` routes single-token PQ2_0 products to a dedicated kernel that
+computes four weight rows per SIMD group from one shared activation-coefficient
+vector. `DS4_BONSAI25_PQ2_SINGLE_OFF=1` returns to the generic coefficient
+kernel, and `DS4_BONSAI25_PQ2_SINGLE_ROWS=1` selects the one-row variant. The
+engine reads both variables once. The Metal oracle checks every variant against
+the reference and requires the four-row result to equal the one-row result bit
+for bit.
+
+The four-row and one-row kernels give identical live output. Against the
+generic kernel they give the same tokens and drafts, but log-probs differ by
+about 1e-6 to 1e-5. The pinned live corpus passes unchanged, with MTP off and
+auto: 0 token mismatches, 53 of 59 drafts, worst absolute log-prob delta
+0.003175 (0.003176 before). With `DS4_BONSAI25_PQ2_SINGLE_OFF=1` the corpus
+reproduces the previous output exactly. MTP-off decode of 160 tokens from a
+512-token prompt measured about 41.3 to 41.9 tok/s, against 11.6 tok/s with the
+switch off.
+
+Patch `0103` runs 1024-wide Hadamard transform blocks on a register and
+shuffle kernel by default. `DS4_BONSAI25_XFORM_FAST_OFF=1`, read once, keeps
+the generic kernel. The Metal oracle compares the two kernels byte for byte on
+forward, grouped-permutation and in-place inverse transforms. The live corpus
+output is identical with and without the patch. Paired compensated prefill was
+3.0% to 4.3% faster at the median for 255 to 4096 tokens, with byte-identical
+final logits.
+
+Patch `0104` routes two-token PQ2_0 verify, the built-in MTP shape, to the
+four-row-per-SIMD-group kernel by default. `DS4_BONSAI25_VERIFY2_ROWS=0`
+restores the generic coefficient kernel and `=2` selects two rows per SIMD
+group; the environment is read once. The verify kernels are not bit-identical
+to the generic kernel. The live corpus keeps the same output with MTP off and
+auto (0 token mismatches, 53 of 59 drafts, worst absolute and relative deltas
+0.003114 and 0.004030), and a paired 160-token decode from a 512-token prompt
+on the M5 Max measured median 46.60 tok/s with MTP auto against 42.04 tok/s
+with MTP off and 17.41 tok/s with `VERIFY2_ROWS=0`; tokens matched in every
+arm.
+
+Patch `0105` splits an unaligned TensorOps prefill product above 128 tokens,
+with `DS4_BONSAI25_MPP_TAILS=1`, into an aligned 128-token-tile head and a
+32-token-tile remainder, or on the decode coefficient kernels for remainders
+of eight rows or fewer. `DS4_BONSAI25_MPP_TAIL_SPLIT_OFF=1` keeps the single
+product; the environment is read once. With every TensorOps route and tails
+enabled, the live corpus splits 400 products per run and its output is field
+for field identical to the unsplit run with MTP off and auto, in compensated
+and rounded modes (worst deltas 0.003175/0.003992 and 0.002830/0.003889, zero
+mismatches, 53 of 59 drafts). Paired M5 Max prefill medians: 129 tokens
+526.3 -> 377.5 ms compensated and 320.1 -> 249.0 ms rounded; 257 tokens
+672.3 -> 590.1 ms and 408.8 -> 373.1 ms; 513 tokens 1248.6 -> 1136.8 ms and
+740.4 -> 702.0 ms. The split is not bit-identical for remainders of eight rows
+or fewer; for remainders above eight rows the oracle now checks split and
+unsplit outputs byte for byte (`0106`).
+
+Patch `0107` removes the dead bounded template parameter and duplicate
+pipeline names from the compensated TensorOps kernel, and reduces the launch
+statistics to `[rounded][n128]`. Patch `0108` makes all six route scripts clear
+inherited Metal switches, replaces the undefined decode-harness interface in
+the verify2 route script with the pinned live harness, and adds the route
+Makefile targets. Patch `0110` caches the route environment switches once per
+process and drops the unreachable verify-row clause from the full-attention
+route gates. Patch `0111` prints a load-time line naming any eligible weight
+range refused by the binary16 fit check and replaces the hand-written route
+suffix checks with one static table.
+
 ### Bonsai 2.5 CUDA MTP fixture
 
 `test_bonsai25_mtp.py` is the dedicated CUDA live fixture. It requires:

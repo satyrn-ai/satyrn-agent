@@ -63,6 +63,9 @@ class ScenarioFakeNative(FakeNative):
         self.verify_modes: list[int] = []
         self.verify_mode = 0
         self.mtp_configures: list[tuple[int, int, float]] = []
+        self.mpp_rounded_calls: list[int] = []
+        self.mpp_rounded_override: int | None = None
+        self.mpp_rounded_refused = False
         self.payload_load_error: Exception | None = None
         super().__init__(
             script=self._next_token,
@@ -104,6 +107,7 @@ class ScenarioFakeNative(FakeNative):
                 "ds4_session_builtin_mtp_verify_select": self._mtp_select,
                 "ds4_session_builtin_mtp_verify_commit": self._mtp_commit,
                 "ds4_session_builtin_mtp_metrics": self._mtp_metrics,
+                "ds4_engine_set_bonsai25_mpp_rounded": self._set_mpp_rounded,
             }
         )
 
@@ -262,6 +266,16 @@ class ScenarioFakeNative(FakeNative):
         value = int(call["value"]) if call is not None and "value" in call else (86 if self.backend == "cuda" else -1)
         self.call_log.append({"op": "device_compute_capability", "value": value})
         return value
+
+    def _set_mpp_rounded(self, raw: int, mode: int) -> int:
+        self.mpp_rounded_calls.append(mode)
+        if self.mpp_rounded_refused:
+            return -1
+        if mode < 0:
+            self.mpp_rounded_override = None
+            return 0
+        self.mpp_rounded_override = mode
+        return mode
 
     def _has_builtin_mtp(self, raw: int) -> bool:
         call = self._response("has_builtin_mtp")

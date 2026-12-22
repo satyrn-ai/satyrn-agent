@@ -1,0 +1,102 @@
+From Mon Sep 17 00:00:00 2001
+From: pauleveritt <pauleveritt@me.com>
+Date: Sun, 20 Dec 2026 16:48:11 -0500
+Subject: [PATCH 109] fix(ds4): pass half-weight fit flags into the
+ TensorOps pair (R1-6)
+
+The gate/up pair entry assumed both weight ranges fit binary16 instead
+of receiving the load-time fit flags that the single-product entry uses.
+Add gate_half_weights_fit and up_half_weights_fit to the pair ABI, pass
+the load-time flags from the graph caller, and check both refusal cases
+in the Metal oracle. The header documents the contract.
+
+Upstream: not offered, fork only
+Native-change: ds4.c, ds4_gpu.h, ds4_metal.m, tests/test_bonsai25_metal.c
+Retire-when: upstream supports compensated PQ2_0 TensorOps prefill
+Carried-commits: none (authored here)
+---
+ ds4.c                       |  3 ++-
+ ds4_gpu.h                   |  7 +++++--
+ ds4_metal.m                 | 10 +++++++---
+ tests/test_bonsai25_metal.c |  9 ++++++++-
+ 4 files changed, 22 insertions(+), 7 deletions(-)
+
+diff --git a/ds4.c b/ds4.c
+index 195297ea..eca460b2 100644
+--- a/ds4.c
++++ b/ds4.c
+@@ -64997,7 +64997,8 @@ static bool qwen35_graph_mlp_tail_encode(ds4_qwen4_gpu_graph *g, const ds4_model
+         gate->bonsai_mpp_half_weights_fit && up->bonsai_mpp_half_weights_fit) {
+         if (!bonsai25_graph_transform(g, gate, g->mixed, T)) return false;
+         paired = ds4_gpu_bonsai25_pq2_0_mpp_pair(g->ffn_gate, g->ffn_up, g->bonsai_xform,
+-                  m->map, m->size, gate->abs_offset, up->abs_offset, T, E, F) != 0;
++                  m->map, m->size, gate->abs_offset, up->abs_offset, T, E, F,
++                  gate->bonsai_mpp_half_weights_fit, up->bonsai_mpp_half_weights_fit) != 0;
+     }
+ #endif
+     return (paired ||
+diff --git a/ds4_gpu.h b/ds4_gpu.h
+index 60bf8edc..9d9ce9a6 100644
+--- a/ds4_gpu.h
++++ b/ds4_gpu.h
+@@ -4166,11 +4166,14 @@ int ds4_gpu_bonsai25_pq2_0_mpp_tensor(
+         const void *model_map, uint64_t model_size, uint64_t weight_offset,
+         uint32_t n_tokens, uint32_t in_dim, uint32_t out_rows, bool half_weights_fit);
+ 
+-/* Gate/up pair sharing one precomputed TF32 residual scratch buffer. */
++/* Gate/up pair sharing one precomputed TF32 residual scratch buffer. Both
++ * weight ranges must fit binary16 after dequantization, as computed at load;
++ * if either fit flag is false the pair refuses before any launch. */
+ int ds4_gpu_bonsai25_pq2_0_mpp_pair(
+         ds4_gpu_tensor *gate, ds4_gpu_tensor *up, const ds4_gpu_tensor *x,
+         const void *model_map, uint64_t model_size, uint64_t gate_offset, uint64_t up_offset,
+-        uint32_t n_tokens, uint32_t in_dim, uint32_t out_rows);
++        uint32_t n_tokens, uint32_t in_dim, uint32_t out_rows,
++        bool gate_half_weights_fit, bool up_half_weights_fit);
+ 
+ /* TensorOps prefill numerics: -1 follows DS4_BONSAI25_MPP_ROUNDED, 0 forces
+  * compensated, 1 forces rounded single-product. Process-wide. */
+diff --git a/ds4_metal.m b/ds4_metal.m
+index 3d6c050f..b2e7ca97 100644
+--- a/ds4_metal.m
++++ b/ds4_metal.m
+@@ -56176,10 +56176,14 @@ int ds4_gpu_bonsai25_pq2_0_mpp_tensor(ds4_gpu_tensor *out, const ds4_gpu_tensor
+ }
+ 
+ int ds4_gpu_bonsai25_pq2_0_mpp_pair(ds4_gpu_tensor *gate, ds4_gpu_tensor *up, const ds4_gpu_tensor *x,
+-        const void *map, uint64_t size, uint64_t gate_off, uint64_t up_off, uint32_t T, uint32_t K, uint32_t M) {
++        const void *map, uint64_t size, uint64_t gate_off, uint64_t up_off, uint32_t T, uint32_t K, uint32_t M,
++        bool gate_half_weights_fit, bool up_half_weights_fit) {
++    if (!gate_half_weights_fit || !up_half_weights_fit) return 0;
+     // The up product consumes the residual scratch written by the gate product.
+-    return ds4_gpu_bonsai25_pq2_0_mpp_product(gate, x, map, size, gate_off, T, K, M, true, false) &&
+-           ds4_gpu_bonsai25_pq2_0_mpp_product(up, x, map, size, up_off, T, K, M, true, true);
++    return ds4_gpu_bonsai25_pq2_0_mpp_product(gate, x, map, size, gate_off, T, K, M,
++                                               gate_half_weights_fit, false) &&
++           ds4_gpu_bonsai25_pq2_0_mpp_product(up, x, map, size, up_off, T, K, M,
++                                               up_half_weights_fit, true);
+ }
+ 
+ int ds4_gpu_bonsai25_mtp_stage_tensor(
+diff --git a/tests/test_bonsai25_metal.c b/tests/test_bonsai25_metal.c
+index d7191032..7baa93b7 100644
+--- a/tests/test_bonsai25_metal.c
++++ b/tests/test_bonsai25_metal.c
+@@ -957,9 +957,16 @@ static void check_mpp_pair(uint32_t tokens) {
+     ds4_gpu_bonsai25_mpp_stats(&before);
+     const uint64_t splits = ds4_gpu_bonsai25_mpp_tail_split_launches();
+     require(ds4_gpu_bonsai25_pq2_0_mpp_pair(gate, up, gx, q2_weight_map, q2_weight_map_bytes,
+-                                            0, M * row_bytes, tokens, K, M), "gate/up pair dispatch");
++                                            0, M * row_bytes, tokens, K, M, true, true),
++            "gate/up pair dispatch");
+     ds4_gpu_bonsai25_mpp_stats(&after);
+     require_mpp_launches(&before, &after, tokens, 2u, 1u, splits, "PQ2_0 TensorOps gate/up pair");
++    require(!ds4_gpu_bonsai25_pq2_0_mpp_pair(gate, up, gx, q2_weight_map, q2_weight_map_bytes,
++                                             0, M * row_bytes, tokens, K, M, false, true),
++            "gate/up pair refuses a gate weight range without binary16 fit");
++    require(!ds4_gpu_bonsai25_pq2_0_mpp_pair(gate, up, gx, q2_weight_map, q2_weight_map_bytes,
++                                             0, M * row_bytes, tokens, K, M, true, false),
++            "gate/up pair refuses an up weight range without binary16 fit");
+     require(ds4_gpu_tensor_read(gate, 0, got, ny * sizeof(float)) &&
+             ds4_gpu_tensor_read(up, 0, got + ny, ny * sizeof(float)), "gate/up pair readback");
+     check_close(got, want, ny, 3e-4, "PQ2_0 TensorOps gate/up pair gate");

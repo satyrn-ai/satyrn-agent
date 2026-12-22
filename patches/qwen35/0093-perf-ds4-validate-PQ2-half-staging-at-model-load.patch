@@ -1,0 +1,259 @@
+From Mon Sep 17 00:00:00 2001
+From: pauleveritt <pauleveritt@me.com>
+Date: Sun, 20 Dec 2026 08:45:03 -0500
+Subject: [PATCH 93] perf(ds4): validate PQ2 half staging at model load
+
+Scan opted-in FFN PQ2_0 tensors once and enable half-weight TensorOps only when every block scale stays finite after the +2 code doubles it.
+
+Upstream: not offered, fork only
+Native-change: ds4.c, ds4_gpu.h, ds4_metal.m, metal/bonsai25.metal, tests/test_bonsai25_metal.c
+Retire-when: upstream supports compensated PQ2_0 TensorOps prefill
+Carried-commits: none (authored here)
+---
+ ds4.c                       | 30 +++++++++++++++++++++++++++---
+ ds4_gpu.h                   | 15 +++++++++++++--
+ ds4_metal.m                 |  6 +++---
+ metal/bonsai25.metal        | 17 ++++++++++++-----
+ tests/test_bonsai25_metal.c | 26 ++++++++++++++++++--------
+ 5 files changed, 73 insertions(+), 21 deletions(-)
+
+diff --git a/ds4.c b/ds4.c
+index 8af2abba..a025593c 100644
+--- a/ds4.c
++++ b/ds4.c
+@@ -2611,6 +2611,7 @@ typedef struct {
+      * table read back with D (H x), 3 folded after the GDN value-head
+      * permutation.  The fingerprint sets it; the graph reads it. */
+     uint8_t bonsai_transform;
++    bool bonsai_mpp_half_weights_fit;
+ } ds4_tensor;
+ 
+ typedef struct ds4_model {
+@@ -8372,6 +8373,17 @@ static bool bonsai25_name_has_suffix(ds4_str name, const char *suffix) {
+     return name.len >= len && memcmp(name.ptr + name.len - len, suffix, len) == 0;
+ }
+ 
++#ifdef DS4_HAS_QWEN4_GPU
++static bool bonsai25_ffn_mpp_requested(void) {
++#if defined(__APPLE__)
++    const char *value = getenv("DS4_BONSAI25_FFN_MPP");
++    return value && strcmp(value, "1") == 0;
++#else
++    return false;
++#endif
++}
++#endif
++
+ static ds4_tensor *bonsai25_find_mutable(const ds4_model *m, const char *name) {
+     /* The loader owns the tensor array and the fingerprint runs before any
+      * graph binds a weight, so recording a role here is the one write. */
+@@ -8394,6 +8406,9 @@ static bool bonsai25_validate_fingerprint(const ds4_model *m, const char **error
+     bool output_forward = false;
+     bool qkv_forward = false;
+     bool ffn_down_forward = false;
++#if defined(__APPLE__) && defined(DS4_HAS_QWEN4_GPU)
++    const bool check_mpp_weights = bonsai25_ffn_mpp_requested();
++#endif
+     for (uint64_t i = 0; i < names.len; i++) {
+         ds4_str name;
+         if (!cursor_string(&nc, &name)) {
+@@ -8409,6 +8424,15 @@ static bool bonsai25_validate_fingerprint(const ds4_model *m, const char **error
+         ds4_tensor *mutable_t = (ds4_tensor *)t;
+         mutable_t->bonsai_transform = bonsai25_gdn_v_grouped(m) &&
+             bonsai25_name_has_suffix(name, ".ssm_out.weight") ? 3u : 1u;
++#if defined(__APPLE__) && defined(DS4_HAS_QWEN4_GPU)
++        if (check_mpp_weights && t->type == DS4_TENSOR_PQ2_0 &&
++            (bonsai25_name_has_suffix(name, ".ffn_gate.weight") ||
++             bonsai25_name_has_suffix(name, ".ffn_up.weight") ||
++             bonsai25_name_has_suffix(name, ".ffn_down.weight"))) {
++            mutable_t->bonsai_mpp_half_weights_fit =
++                ds4_bonsai25_pq2_0_half_weights_fit(tensor_data(m, t), t->bytes);
++        }
++#endif
+         if (ds4_streq(name, "token_embd.weight")) token_embd_forward = true;
+         if (ds4_streq(name, "output.weight")) output_forward = true;
+         if (ds4_streq(name, "blk.0.attn_qkv.weight")) qkv_forward = true;
+@@ -63490,7 +63514,8 @@ static bool qwen4_graph_gemv_route(const ds4_qwen4_gpu_graph *g, ds4_gpu_tensor
+     if (ffn_mpp && w->type == DS4_TENSOR_PQ2_0 && w->ndim >= 2 &&
+         w->dim[0] <= UINT32_MAX && w->dim[1] <= UINT32_MAX &&
+         ds4_gpu_bonsai25_pq2_0_mpp_tensor(out, x, m->map, m->size, w->abs_offset, n_tok,
+-                                          (uint32_t)w->dim[0], (uint32_t)w->dim[1])) return true;
++                                          (uint32_t)w->dim[0], (uint32_t)w->dim[1],
++                                          w->bonsai_mpp_half_weights_fit)) return true;
+ #else
+     (void)ffn_mpp;
+ #endif
+@@ -64941,8 +64966,7 @@ static bool qwen35_graph_rms_norm_weight_rows(
+ static bool qwen35_graph_mlp_tail_encode(ds4_qwen4_gpu_graph *g, const ds4_model *m,
+                                          const ds4_layer_weights *l, uint32_t T) {
+     const uint32_t E = DS4_N_EMBD, F = DS4_N_FF_DENSE;
+-    const char *mpp = T >= 32u ? getenv("DS4_BONSAI25_FFN_MPP") : NULL;
+-    const bool ffn_mpp = mpp && strcmp(mpp, "1") == 0;
++    const bool ffn_mpp = T >= 32u && bonsai25_ffn_mpp_requested();
+     return qwen35_graph_rms_norm_weight_rows(g->mixed, g->R, m, l->ffn_norm->abs_offset,
+                                              E, T, DS4_RMS_EPS) &&
+            qwen4_graph_gemv_route(g, g->ffn_gate, m, l->ffn_gate, g->mixed, T, ffn_mpp) &&
+diff --git a/ds4_gpu.h b/ds4_gpu.h
+index 487be565..7f796909 100644
+--- a/ds4_gpu.h
++++ b/ds4_gpu.h
+@@ -4143,11 +4143,22 @@ int ds4_gpu_bonsai25_pq2_0_tiled_tensor(
+         const void *model_map, uint64_t model_size, uint64_t weight_offset,
+         uint32_t n_tokens, uint32_t in_dim, uint32_t out_rows);
+ 
+-/* Opt-in Metal TensorOps product for aligned PQ2_0 prefill tiles. */
++/* The largest ternary code (+2) doubles a binary16 block scale. Require the
++ * doubled scale to stay finite before enabling half staging for a tensor. */
++static inline bool ds4_bonsai25_pq2_0_half_weights_fit(const uint8_t *weights, uint64_t bytes) {
++    if (!weights || !bytes || bytes % 34u) return false;
++    for (uint64_t off = 0; off < bytes; off += 34u) {
++        const uint16_t scale = (uint16_t)weights[off] | (uint16_t)weights[off + 1u] << 8u;
++        if ((scale & 0x7fffu) >= 0x7800u) return false;
++    }
++    return true;
++}
++
++/* Aligned Metal TensorOps prefill; half_weights_fit is computed once at load. */
+ int ds4_gpu_bonsai25_pq2_0_mpp_tensor(
+         ds4_gpu_tensor *out, const ds4_gpu_tensor *x,
+         const void *model_map, uint64_t model_size, uint64_t weight_offset,
+-        uint32_t n_tokens, uint32_t in_dim, uint32_t out_rows);
++        uint32_t n_tokens, uint32_t in_dim, uint32_t out_rows, bool half_weights_fit);
+ 
+ /* Bonsai 2.5 PTQ1_0 projection over the group-128 ternary rows at
+  * weight_offset: out[t][row] = sum_k w[row][k] * x[t][k], where a block
+diff --git a/ds4_metal.m b/ds4_metal.m
+index 19adf35e..802fe317 100644
+--- a/ds4_metal.m
++++ b/ds4_metal.m
+@@ -55897,15 +55897,15 @@ int ds4_gpu_bonsai25_pq2_0_tiled_tensor(ds4_gpu_tensor *out, const ds4_gpu_tenso
+ }
+ 
+ int ds4_gpu_bonsai25_pq2_0_mpp_tensor(ds4_gpu_tensor *out, const ds4_gpu_tensor *x,
+-        const void *map, uint64_t size, uint64_t off, uint32_t T, uint32_t K, uint32_t M) {
+-    if (T < 32u || T % 32u || M % 64u || T > INT32_MAX || K > INT32_MAX || M > INT32_MAX) return 0;
++        const void *map, uint64_t size, uint64_t off, uint32_t T, uint32_t K, uint32_t M, bool half_weights_fit) {
++    if (!half_weights_fit || T < 32u || T % 32u || M % 64u || T > INT32_MAX || K > INT32_MAX || M > INT32_MAX) return 0;
+     if ((!g_initialized && !ds4_gpu_init()) || !ds4_gpu_mpp_available() ||
+         !g_metal4_neural_accelerators_hint) return 0;
+     const uint32_t tile_tokens = T % 128u == 0u ? 128u : 32u;
+     const char *name = tile_tokens == 128u ? "kernel_bonsai25_pq2_0_mpp_split_n128"
+                                           : "kernel_bonsai25_pq2_0_mpp_split_n32";
+     return ds4_gpu_bonsai25_q2x_0_tiled_tensor(out, x, map, size, off, T, K, M, 128u, 34u,
+-                                              name, tile_tokens, 2u * 64u * 32u * sizeof(float), true);
++                                              name, tile_tokens, 2u * 64u * 32u * sizeof(uint16_t), true);
+ }
+ 
+ int ds4_gpu_bonsai25_mtp_stage_tensor(
+diff --git a/metal/bonsai25.metal b/metal/bonsai25.metal
+index af79c3a9..561b8d20 100644
+--- a/metal/bonsai25.metal
++++ b/metal/bonsai25.metal
+@@ -153,6 +153,13 @@ kernel void kernel_bonsai25_tf32_residual(
+     residual[index] = v - hi;
+ }
+ 
++void bonsai25_dequantize_pq2_0_half(device const bonsai25_pq2_0_block128 *block,
++                                   short il, thread half4x4 &reg) {
++    float4x4 values;
++    bonsai25_dequantize_pq2_0(block, il, values);
++    for (short i = 0; i < 4; i++) reg[i] = half4(values[i]);
++}
++
+ template<short NR1>
+ kernel void kernel_bonsai25_pq2_0_mpp_split(
+         constant ds4_metal_args_mul_mm &args,
+@@ -160,7 +167,7 @@ kernel void kernel_bonsai25_pq2_0_mpp_split(
+         device float *x,
+         device float *out,
+         device float *residual [[buffer(4)]],
+-        threadgroup float *stage [[threadgroup(0)]],
++        threadgroup half *stage [[threadgroup(0)]],
+         uint3 group [[threadgroup_position_in_grid]],
+         ushort tid [[thread_index_in_threadgroup]]) {
+     constexpr int NR0 = 64;
+@@ -184,14 +191,14 @@ kernel void kernel_bonsai25_pq2_0_mpp_split(
+     }
+ 
+     // Each of the 128 threads unpacks one 16-weight section of a row.
+-    auto stage_weights = [&](const int k, threadgroup float *tile) {
++    auto stage_weights = [&](const int k, threadgroup half *tile) {
+         const int k0 = k + (tid % 2) * 16;
+         device const uchar *packed = weights + (ulong)(row + tid / 2) * args.nb01;
+         device const bonsai25_pq2_0_block128 *block =
+             (device const bonsai25_pq2_0_block128 *)packed + k0 / 128;
+-        float4x4 values;
+-        bonsai25_dequantize_pq2_0(block, (k0 % 128) / 16, values);
+-        threadgroup float4 *dst = (threadgroup float4 *)(tile + tid * 16);
++        half4x4 values;
++        bonsai25_dequantize_pq2_0_half(block, (k0 % 128) / 16, values);
++        threadgroup half4 *dst = (threadgroup half4 *)(tile + tid * 16);
+         FOR_UNROLL (int i = 0; i < 4; i++) dst[i] = values[i];
+     };
+ 
+diff --git a/tests/test_bonsai25_metal.c b/tests/test_bonsai25_metal.c
+index 19acbd87..3344b0ee 100644
+--- a/tests/test_bonsai25_metal.c
++++ b/tests/test_bonsai25_metal.c
+@@ -568,6 +568,14 @@ static void check_tiled_products(void) {
+     check_tiled_refusals();
+ }
+ 
++static int check_mpp_entry(ds4_gpu_tensor *out, const ds4_gpu_tensor *x,
++        const void *map, uint64_t size, uint64_t off, uint32_t T, uint32_t K, uint32_t M) {
++    const uint64_t bytes = (uint64_t)(K / 128u) * 34u * M;
++    require(map && off <= size && bytes <= size - off, "TensorOps test weight range");
++    const bool fits = ds4_bonsai25_pq2_0_half_weights_fit((const uint8_t *)map + off, bytes);
++    return ds4_gpu_bonsai25_pq2_0_mpp_tensor(out, x, map, size, off, T, K, M, fits);
++}
++
+ static void check_mpp_split_cancellation(uint32_t tokens, uint32_t k) {
+     enum { K = 256, M = 64, ROW_BYTES = K / 128 * 34 };
+     memset(q2_weight_map, 0, M * ROW_BYTES);
+@@ -597,8 +605,8 @@ static void check_mpp_split_cancellation(uint32_t tokens, uint32_t k) {
+     ds4_gpu_tensor *gx = upload(x, (uint64_t)tokens * K);
+     ds4_gpu_tensor *gy = ds4_gpu_tensor_alloc((uint64_t)tokens * M * sizeof(float));
+     require(gy != NULL, "cancellation test output");
+-    require(ds4_gpu_bonsai25_pq2_0_mpp_tensor(gy, gx, q2_weight_map, q2_weight_map_bytes,
+-                                             0, tokens, K, M), "cancellation dispatch");
++    require(check_mpp_entry(gy, gx, q2_weight_map, q2_weight_map_bytes,
++                            0, tokens, K, M), "cancellation dispatch");
+     require(ds4_gpu_tensor_read(gy, 0, y, (uint64_t)tokens * M * sizeof(float)), "cancellation readback");
+     check_close(y, want, (uint64_t)tokens * M, 3e-4, "PQ2_0 TensorOps sparse cancellation");
+     ds4_gpu_tensor_free(gy);
+@@ -625,8 +633,10 @@ static void check_mpp_weight_range(void) {
+     ds4_gpu_tensor *gx = upload(x, T * K);
+     ds4_gpu_tensor *gy = ds4_gpu_tensor_alloc(sizeof(got));
+     require(gy != NULL, "PQ2_0 TensorOps weight range output");
+-    require(ds4_gpu_bonsai25_pq2_0_mpp_tensor(gy, gx, q2_weight_map, q2_weight_map_bytes,
+-                                              0, T, K, M), "PQ2_0 TensorOps weight range dispatch");
++    require(!check_mpp_entry(gy, gx, q2_weight_map, q2_weight_map_bytes, 0, T, K, M),
++            "PQ2_0 TensorOps refuses a decoded weight outside binary16");
++    require(ds4_gpu_bonsai25_pq2_0_tiled_tensor(gy, gx, q2_weight_map, q2_weight_map_bytes,
++                                             0, T, K, M), "PQ2_0 FP32 weight range fallback");
+     require(ds4_gpu_tensor_read(gy, 0, got, sizeof(got)), "PQ2_0 TensorOps weight range readback");
+     check_close(got, want, T * M, 3e-4, "PQ2_0 TensorOps weight range");
+     ds4_gpu_tensor_free(gy);
+@@ -641,18 +651,18 @@ int main(void) {
+     check_tiled_products();
+     if (getenv("DS4_TEST_BONSAI25_MPP")) {
+         check_pq2_product_with_entry(32u, 5120u, 0, 64u,
+-            ds4_gpu_bonsai25_pq2_0_mpp_tensor, "PQ2_0 TensorOps at FFN input width");
++            check_mpp_entry, "PQ2_0 TensorOps at FFN input width");
+         check_pq2_product_with_entry(128u, 17408u, 0, 64u,
+-            ds4_gpu_bonsai25_pq2_0_mpp_tensor, "PQ2_0 TensorOps at FFN down width");
++            check_mpp_entry, "PQ2_0 TensorOps at FFN down width");
+         check_mpp_weight_range();
+         check_mpp_split_cancellation(32u, 31u);
+         check_mpp_split_cancellation(128u, 127u);
+         for (uint32_t seed = 1; seed <= 4; seed++) {
+             rng_state = seed * 0x9e3779b9u;
+             check_pq2_product_with_entry(128u, 5120u, 0, 128u,
+-                ds4_gpu_bonsai25_pq2_0_mpp_tensor, "PQ2_0 TensorOps seeded gate");
++                check_mpp_entry, "PQ2_0 TensorOps seeded gate");
+             check_pq2_product_with_entry(32u, 17408u, 0, 64u,
+-                ds4_gpu_bonsai25_pq2_0_mpp_tensor, "PQ2_0 TensorOps seeded down");
++                check_mpp_entry, "PQ2_0 TensorOps seeded down");
+         }
+     }
+     check_mtp_stage();

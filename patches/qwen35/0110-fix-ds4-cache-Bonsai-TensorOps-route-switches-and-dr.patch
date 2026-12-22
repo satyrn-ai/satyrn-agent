@@ -1,0 +1,80 @@
+From Mon Sep 17 00:00:00 2001
+From: pauleveritt <pauleveritt@me.com>
+Date: Sun, 20 Dec 2026 16:56:54 -0500
+Subject: [PATCH 110] fix(ds4): cache Bonsai TensorOps route switches and
+ drop dead verify gate (R2-1)
+
+Cache the five opt-in route environment switches once per process instead
+of reading getenv for every projection of every layer, matching the other
+Metal switches. Remove the unreachable verify-row clause from the two
+full-attention route gates: verify shapes are at most eight rows while the
+TensorOps routes require at least 32 tokens.
+
+Upstream: not offered, fork only
+Native-change: ds4.c
+Retire-when: upstream routes Bonsai TensorOps without per-layer env checks
+Carried-commits: none (authored here)
+---
+ ds4.c | 29 +++++++++++++++++++++--------
+ 1 file changed, 21 insertions(+), 8 deletions(-)
+
+diff --git a/ds4.c b/ds4.c
+index eca460b2..29efe364 100644
+--- a/ds4.c
++++ b/ds4.c
+@@ -8374,16 +8374,31 @@ static bool bonsai25_name_has_suffix(ds4_str name, const char *suffix) {
+ }
+ 
+ #ifdef DS4_HAS_QWEN4_GPU
+-static bool bonsai25_mpp_requested(const char *flag) {
+ #if defined(__APPLE__)
+-    const char *value = getenv(flag);
+-    return value && strcmp(value, "1") == 0;
++/* The route switches are documented as set before model load. Cache them once
++ * so the per-layer graph checks do not repeat getenv on every forward. */
++static bool bonsai25_mpp_requested(const char *flag) {
++    static int ffn = -1, qkv = -1, recurrent = -1, full_attn = -1, reuse = -1;
++    int *slot = strcmp(flag, "DS4_BONSAI25_FFN_MPP") == 0           ? &ffn
++              : strcmp(flag, "DS4_BONSAI25_QKV_MPP") == 0           ? &qkv
++              : strcmp(flag, "DS4_BONSAI25_RECURRENT_MPP") == 0     ? &recurrent
++              : strcmp(flag, "DS4_BONSAI25_FULL_ATTN_MPP") == 0     ? &full_attn
++              : strcmp(flag, "DS4_BONSAI25_FFN_MPP_REUSE") == 0     ? &reuse
++              : NULL;
++    if (!slot) return false;
++    if (*slot < 0) {
++        const char *value = getenv(flag);
++        *slot = value && strcmp(value, "1") == 0;
++    }
++    return *slot != 0;
++}
+ #else
++static bool bonsai25_mpp_requested(const char *flag) {
+     (void)flag;
+     return false;
+-#endif
+ }
+ #endif
++#endif
+ 
+ static ds4_tensor *bonsai25_find_mutable(const ds4_model *m, const char *name) {
+     /* The loader owns the tensor array and the fingerprint runs before any
+@@ -64436,8 +64451,7 @@ static bool qwen35_graph_rms_norm_weight_rows(ds4_gpu_tensor *out, const ds4_gpu
+ static bool qwen35_graph_attn_prefix_encode(ds4_qwen4_gpu_graph *g, const ds4_model *m,
+                                             const ds4_layer_weights *l, uint32_t T) {
+     const uint32_t E = DS4_N_EMBD;
+-    const bool use_mpp = T >= 32u && g->qwen35_verify_now == DS4_QWEN35_VERIFY_OFF &&
+-                         bonsai25_mpp_requested("DS4_BONSAI25_FULL_ATTN_MPP");
++    const bool use_mpp = T >= 32u && bonsai25_mpp_requested("DS4_BONSAI25_FULL_ATTN_MPP");
+     return qwen35_graph_rms_norm_weight_rows(g->mixed, g->R, m, l->attn_norm->abs_offset,
+                                              E, T, DS4_RMS_EPS) &&
+            qwen4_graph_gemv_route(g, g->qg, m, l->attn_q, g->mixed, T, use_mpp) &&
+@@ -64526,8 +64540,7 @@ static bool qwen35_graph_attention(ds4_qwen4_gpu_graph *g, const ds4_model *m, c
+                                            g->attn_part, T <= 2u, T,
+                                            DS4_N_HEAD, DS4_N_HEAD_KV, DS4_N_HEAD_DIM, pos0, scale)) != 0;
+ #endif
+-    const bool use_mpp = T >= 32u && g->qwen35_verify_now == DS4_QWEN35_VERIFY_OFF &&
+-                         bonsai25_mpp_requested("DS4_BONSAI25_FULL_ATTN_MPP");
++    const bool use_mpp = T >= 32u && bonsai25_mpp_requested("DS4_BONSAI25_FULL_ATTN_MPP");
+     return attn && qwen4_graph_gemv_route(g, g->blk, m, l->attn_output, g->attn_o, T, use_mpp);
+ }
+ 

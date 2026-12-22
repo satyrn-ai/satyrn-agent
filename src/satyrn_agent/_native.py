@@ -13,7 +13,7 @@ if TYPE_CHECKING:
 from ds4py.errors import MissingBinding
 
 from .bindings import DFLASH_BINDINGS, MTP_BINDINGS
-from .errors import DFlashError, MTPError
+from .errors import ConfigurationError, DFlashError, MTPError
 
 _ERROR_BYTES = 256
 _DFLASH_NAMES = tuple(binding.name for binding in DFLASH_BINDINGS)
@@ -160,6 +160,25 @@ class CtypesDFlashNative:
             return None
         value = int(function(engine_raw))
         return value if value >= 0 else None
+
+    def set_prefill_rounded(self, engine_raw: int, *, rounded: bool | None) -> None:
+        """Select Bonsai TensorOps prefill numerics, or reset to the native default.
+
+        A None selection restores the environment default when the setter is
+        present (mode -1) and tolerates an older library without the binding or
+        a non-Metal backend, where no process-wide override exists.
+        """
+        name = "ds4_engine_set_bonsai25_mpp_rounded"
+        try:
+            function = self._bind(name)
+        except MissingBinding as error:
+            if rounded is None:
+                return
+            raise ConfigurationError(f"prefill_numerics requires {name}") from error
+        mode = -1 if rounded is None else int(rounded)
+        result = int(function(engine_raw, mode))
+        if mode >= 0 and result != mode:
+            raise ConfigurationError("prefill_numerics is supported only for Bonsai 2.5 on Metal")
 
     def mtp_configure(self, session_raw: int, mode: int, draft_tokens: int, p_min: float) -> None:
         error = C.create_string_buffer(_ERROR_BYTES)

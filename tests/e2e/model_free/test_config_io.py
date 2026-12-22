@@ -14,6 +14,7 @@ from satyrn_agent.config import (
     DFlashMode,
     ModelFamily,
     MTPMode,
+    PrefillNumerics,
     ReasoningEffort,
     SamplingOverrides,
     SatyrnConfig,
@@ -381,3 +382,40 @@ def test_qwen4_mtp_policy_is_explicitly_off_or_rejected() -> None:
 def test_both_explicit_draft_systems_are_invalid_at_construction() -> None:
     with pytest.raises(ConfigurationError, match="both be on"):
         SatyrnConfig(dflash=DFlashMode.ON, drafter_path=Path("drafter.gguf"), mtp=MTPMode.ON)
+
+
+# --- Bonsai prefill numerics --------------------------------------------------
+
+
+def test_prefill_numerics_defaults_to_the_native_default() -> None:
+    assert SatyrnConfig().prefill_numerics is None
+    assert config_from_dict({}).prefill_numerics is None
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [("rounded", PrefillNumerics.ROUNDED), ("compensated", PrefillNumerics.COMPENSATED), (None, None)],
+)
+def test_external_prefill_numerics_round_trips_through_the_schema(
+    value: str | None,
+    expected: PrefillNumerics | None,
+) -> None:
+    document = {"prefill_numerics": value}
+    Draft202012Validator(json.loads(CONFIG_SCHEMA_PATH.read_text())).validate(document)
+
+    assert config_from_dict(document).prefill_numerics is expected
+
+
+@pytest.mark.parametrize(
+    ("value", "error"),
+    [(True, TypeError), (1, TypeError), ("fast", ConfigurationError), ("ROUNDED", ConfigurationError)],
+)
+def test_external_config_rejects_invalid_prefill_numerics(value: object, error: type[Exception]) -> None:
+    with pytest.raises(error, match="prefill_numerics"):
+        config_from_dict({"prefill_numerics": value})
+
+
+@pytest.mark.parametrize("value", ["rounded", 1, True])
+def test_domain_config_rejects_raw_prefill_numerics(value: object) -> None:
+    with pytest.raises((TypeError, ValueError), match="prefill_numerics"):
+        SatyrnConfig(prefill_numerics=cast("PrefillNumerics", value))
