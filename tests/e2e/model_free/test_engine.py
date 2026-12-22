@@ -1,9 +1,11 @@
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
 import pytest
 from ds4py import EngineError, ThinkMode
 from ds4py.engine.decode import PlainStep
+from ds4py.engine.decode import SpeculativeStep as Ds4SpeculativeStep
 
 import satyrn_agent
 from satyrn_agent._native import CtypesDFlashNative
@@ -227,11 +229,42 @@ def test_qwen_explicit_mtp_on_fails_before_generation() -> None:
         satyrn_agent.open("scenario.gguf", config=SatyrnConfig(mtp=MTPMode.ON), native=native).session()
 
 
-def test_qwen4_embedded_mtp_is_rejected_before_generation() -> None:
+def test_qwen4_embedded_mtp_selects_native_step_when_supported() -> None:
+    native = ScenarioFakeNative({"script": [10], "calls": [], "model_family": "qwen4_35b"})
+    wrapper = satyrn_agent.open("scenario.gguf", native=native, embedded_mtp=True)
+
+    wrapper.session()
+
+    assert isinstance(wrapper.decode_step, Ds4SpeculativeStep)
+    assert wrapper.dflash_metrics is None
+    assert wrapper.mtp_metrics is None
+    assert wrapper.mtp_native_metrics is None
+
+
+def test_qwen4_embedded_mtp_still_rejects_satyrn_mtp_on() -> None:
     native = ScenarioFakeNative({"script": [10], "calls": [], "model_family": "qwen4_35b"})
 
-    with pytest.raises(ConfigurationError, match="embedded MTP"):
-        satyrn_agent.open("scenario.gguf", native=native, embedded_mtp=True).session()
+    with pytest.raises(ConfigurationError, match="not supported for Qwen"):
+        satyrn_agent.open(
+            "scenario.gguf",
+            native=native,
+            config=SatyrnConfig(mtp=MTPMode.ON),
+            embedded_mtp=True,
+        ).session()
+
+
+@pytest.mark.parametrize("missing", ["symbol", "capacity"])
+def test_qwen4_embedded_mtp_missing_capabilities_stay_plain(missing: str) -> None:
+    native = ScenarioFakeNative({"script": [10], "calls": [], "model_family": "qwen4_35b"})
+    if missing == "symbol":
+        native._info = replace(native._info, has_speculative=False)
+    else:
+        native._info = replace(native._info, mtp_draft_tokens=1)
+    wrapper = satyrn_agent.open("scenario.gguf", native=native, embedded_mtp=True)
+
+    wrapper.session()
+
+    assert isinstance(wrapper.decode_step, PlainStep)
 
 
 def test_qwen4_uses_native_sampling_defaults_without_legacy_merge() -> None:
@@ -465,11 +498,7 @@ def test_satyrn_open_forwards_embedded_mtp_to_ds4py(monkeypatch: pytest.MonkeyPa
     monkeypatch.setattr(satyrn_agent.engine.ds4py, "open", recording_open)
     wrapper = satyrn_agent.open("scenario.gguf", native=native, embedded_mtp=enabled)
     assert captured["mtp"] is enabled
-    if enabled:
-        with pytest.raises(ConfigurationError, match="embedded MTP"):
-            wrapper.session()
-    else:
-        wrapper.session()
+    wrapper.session()
 
 
 def test_builtin_mtp_draft_cap_never_reaches_the_dflash_open_options(monkeypatch: pytest.MonkeyPatch) -> None:
