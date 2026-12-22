@@ -1,8 +1,9 @@
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import pytest
 from ds4py import EngineError, ThinkMode
+from ds4py._native.protocol import SessionHandle
 from ds4py.engine.decode import PlainStep
 
 import satyrn_agent
@@ -11,6 +12,7 @@ from satyrn_agent.config import DFlashMode, MTPMode, ReasoningEffort, SamplingOv
 from satyrn_agent.dflash import DFlashMetrics, DFlashStep, Recorder
 from satyrn_agent.errors import ConfigurationError, DFlashError, DFlashUnavailable
 from satyrn_agent.mtp import MTPMetrics, MTPStep
+from tests.abnormal._decode_helpers import FakeMTPNative, make_decode
 from tests.e2e.model_free._harness import native_for_dflash
 from tests.e2e.model_free._native import ScenarioFakeNative
 
@@ -35,6 +37,72 @@ def test_dflash_steps_share_only_an_explicit_recorder() -> None:
     assert first.metrics == expected
     assert second.metrics == expected
     assert independent.metrics == DFlashMetrics()
+
+
+def _host_step(kind: str, native: FakeMTPNative) -> DFlashStep | MTPStep:
+    if kind == "dflash":
+        return DFlashStep(native)
+    return MTPStep(native)
+
+
+@pytest.mark.parametrize("kind", ["dflash", "mtp"])
+@pytest.mark.parametrize("presence_penalty", [1.5, -0.5])
+def test_host_speculative_presence_uses_plain_decode(kind: str, presence_penalty: float) -> None:
+    fixture = make_decode([10, 11], max_tokens=2, presence_penalty=presence_penalty)
+    native = FakeMTPNative(fixture.session, [11])
+    step = _host_step(kind, native)
+
+    step.run(cast("SessionHandle", fixture.session), fixture.ctx)
+
+    assert fixture.transcript.tokens == (10, 11)
+    assert fixture.session.evaluated == [10, 11]
+    assert fixture.session.noted == [10, 11]
+    assert fixture.ctx.reason == "max_tokens"
+    assert native.calls == []
+    assert step.metrics.committed_blocks == 0
+
+
+@pytest.mark.parametrize("kind", ["dflash", "mtp"])
+def test_host_speculative_presence_stops_before_plain_delegation(kind: str) -> None:
+    fixture = make_decode([10], max_tokens=1, presence_penalty=1.5)
+    native = FakeMTPNative(fixture.session, [11])
+    step = _host_step(kind, native)
+
+    step.run(cast("SessionHandle", fixture.session), fixture.ctx)
+
+    assert fixture.transcript.tokens == (10,)
+    assert fixture.session.evaluated == [10]
+    assert fixture.session.noted == [10]
+    assert fixture.ctx.reason == "max_tokens"
+    assert native.calls == []
+    assert step.metrics.committed_blocks == 0
+
+
+@pytest.mark.parametrize("kind", ["dflash", "mtp"])
+def test_host_speculative_zero_presence_keeps_draft_path(kind: str) -> None:
+    fixture = make_decode([10, 11], max_tokens=2)
+    native = FakeMTPNative(fixture.session, [11])
+    step = _host_step(kind, native)
+
+    step.run(cast("SessionHandle", fixture.session), fixture.ctx)
+
+    assert fixture.transcript.tokens == (10, 11)
+    assert any(call[0] == "draft" for call in native.calls)
+    assert step.metrics.committed_blocks == 1
+
+
+@pytest.mark.parametrize("kind", ["dflash", "mtp"])
+def test_host_speculative_cancel_before_anchor_is_a_noop(kind: str) -> None:
+    fixture = make_decode([], cancelled=lambda: True, presence_penalty=1.5)
+    native = FakeMTPNative(fixture.session)
+    step = _host_step(kind, native)
+
+    step.run(cast("SessionHandle", fixture.session), fixture.ctx)
+
+    assert fixture.transcript.tokens == ()
+    assert fixture.session.sampled == []
+    assert native.calls == []
+    assert fixture.ctx.reason is None
 
 
 def test_close_preserves_last_resolved_step_and_metrics() -> None:
