@@ -87,7 +87,7 @@ CUDA-only, so the Metal gate does not apply to them. The gate for those five was
 Qwen3.8-27B-Q4_K_M.gguf bash tests/ds4_e2e_test.sh` on an Apple M4 Max: the
 CUDA additions left the Metal paths working, which is what adoption required.
 
-`ds4-check --model qwen35` applies all 117 patches onto a pristine clone of the
+`ds4-check --model qwen35` applies all 90 patches onto a pristine clone of the
 pin, and the reconstructed tree matches `.ds4/tree` byte for byte in every file
 the series touches.
 
@@ -141,9 +141,9 @@ the final RTX 3090 run also passed all five qwen35 native suites and the full
 serial Qwen behavioral prompt set against the approved target identity. Metal
 and Qwen DFlash acceptance remain outside this CUDA adoption.
 
-`ds4-check --model qwen35` applies all 117 patches onto a pristine clone of the
+`ds4-check --model qwen35` applies all 90 patches onto a pristine clone of the
 pin. The reconstruction is byte-identical to the editable tree for every touched
-file, `0062`-`0117` included. Exported patch subjects use stable `[PATCH n]`
+file, `0062`-`0090` included. Exported patch subjects use stable `[PATCH n]`
 headers without a series total.
 
 ### 2.3 Stock Qwen4-35B on Metal
