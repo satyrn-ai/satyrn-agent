@@ -140,6 +140,11 @@ class SatyrnEngine:
     def _model_family(session: Session, native: CtypesDFlashNative) -> ModelFamily:
         variant = session.on_worker(lambda handles: native.model_variant(handles.engine)).result()
         if variant is None:
+            # The optional variant binding is absent. A common-only Qwen4
+            # library still identifies itself through ds4-py's EngineInfo;
+            # preserve Qwen4 sampling and MTP policy without the binding.
+            if session.engine.info.is_qwen4_35b:
+                return ModelFamily.QWEN4_35B
             # An older library predates the variant identity and can only be the
             # Qwen series; Bonsai requires the Stage 0 fingerprint.
             return ModelFamily.QWEN35

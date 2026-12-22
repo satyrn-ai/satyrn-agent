@@ -269,9 +269,14 @@ def test_older_qwen_library_keeps_auto_dflash_and_ignores_absent_mtp_bindings() 
         native=native,
     )
 
-    wrapper.session()
+    session = wrapper.session()
 
     assert isinstance(wrapper.decode_step, DFlashStep)
+    policy = session.engine.sampling_defaults
+    assert policy.temperature == pytest.approx(0.7)
+    assert policy.top_k == 20
+    assert policy.top_p == pytest.approx(0.95)
+    assert policy.min_p == pytest.approx(0.05)
 
 
 def test_qwen_dflash_on_does_not_report_mtp_bindings_as_missing_dflash() -> None:
@@ -302,6 +307,14 @@ def test_qwen4_embedded_mtp_is_rejected_before_generation() -> None:
         satyrn_agent.open("scenario.gguf", native=native, embedded_mtp=True).session()
 
 
+def test_common_only_qwen4_embedded_mtp_is_rejected() -> None:
+    native = ScenarioFakeNative({"script": [10], "calls": [], "model_family": "qwen4_35b"})
+    native.absent.add("ds4_engine_model_variant")
+
+    with pytest.raises(ConfigurationError, match="embedded MTP"):
+        satyrn_agent.open("scenario.gguf", native=native, embedded_mtp=True).session()
+
+
 def test_qwen4_uses_native_sampling_defaults_without_legacy_merge() -> None:
     native = ScenarioFakeNative({"script": [10], "calls": [], "model_family": "qwen4_35b"})
     wrapper = satyrn_agent.open("scenario.gguf", native=native, think=ThinkMode.NONE)
@@ -316,6 +329,21 @@ def test_qwen4_uses_native_sampling_defaults_without_legacy_merge() -> None:
     assert policy.presence_penalty == 1.5
     session.set_think(ThinkMode.HIGH)
     assert session.engine.sampling_defaults.presence_penalty == 0.0
+    assert not any(call["op"] == "sampling_defaults" for call in native.call_log)
+
+
+def test_common_only_qwen4_uses_engine_identity() -> None:
+    native = ScenarioFakeNative({"script": [10], "calls": [], "model_family": "qwen4_35b"})
+    native.absent.add("ds4_engine_model_variant")
+    wrapper = satyrn_agent.open("scenario.gguf", native=native, think=ThinkMode.NONE)
+
+    session = wrapper.session()
+    policy = session.engine.sampling_defaults
+
+    assert policy.temperature == pytest.approx(0.7)
+    assert policy.top_k == 20
+    assert policy.top_p == pytest.approx(0.8)
+    assert policy.presence_penalty == 1.5
     assert not any(call["op"] == "sampling_defaults" for call in native.call_log)
 
 
