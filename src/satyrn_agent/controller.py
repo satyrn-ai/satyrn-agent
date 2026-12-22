@@ -142,7 +142,6 @@ class RuntimeController:
         end_think_token: int,
         closing_tokens: Sequence[int],
         vocab_size: int,
-        qwen4_speculative: bool = False,
     ) -> None:
         self._session = session
         self._native = native
@@ -150,7 +149,6 @@ class RuntimeController:
         self._backend = backend
         self._family = model_family
         self._interactive = interactive
-        self._qwen4_speculative = qwen4_speculative
         self._closed = False
         self.think_hook = ThinkBudgetHook(config.think_budget, end_think_token, closing_tokens, vocab_size)
         self._live_state = session.state(
@@ -266,7 +264,9 @@ class RuntimeController:
             has_builtin_mtp=False,
         )
         if self._family is ModelFamily.QWEN4_35B:
-            if self._qwen4_speculative:
+            engine = self._session.engine
+            # Mirror ds4-py's default embedded-MTP gate at Satyrn's policy boundary.
+            if engine.config.mtp and engine.info.has_speculative and engine.info.mtp_draft_tokens > 1:
                 return Ds4SpeculativeStep(), _verify_off(self._native), policy
             return PlainStep(), _verify_off(self._native), policy
         if self._family is not ModelFamily.QWEN35:

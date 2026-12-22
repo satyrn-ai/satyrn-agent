@@ -96,7 +96,6 @@ class SatyrnEngine:
                 self._engine.native.backend,
                 model_family,
                 interactive=self._interactive,
-                qwen4_speculative=(self._embedded_mtp and info.has_speculative and info.mtp_draft_tokens > 1),
                 end_think_token=resolve_end_think(self._engine),
                 closing_tokens=self._engine.tokenize(THINKING_BUDGET_CLOSE, rendered=True),
                 vocab_size=info.vocab_size,
