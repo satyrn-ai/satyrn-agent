@@ -68,7 +68,7 @@ Check the target model against its pinned SHA-256 hash:
 ```bash
 printf '%s  %s\n' \
   'e00082f779fa385cee8c68a3ec8833a75778cc87272240b942f74e0b8243e520' "$TARGET_MODEL" \
-  | shasum -a 256 -c -
+  | sha256sum -c -
 ```
 
 If you will use Metal with DFlash, set the drafter path and download its pinned
@@ -82,10 +82,10 @@ uvx --from huggingface-hub hf download \
   --local-dir "$MODEL_DIR"
 printf '%s  %s\n' \
   '0a994382adf17c720c9e5d4292f57344f3b445f058d3e9d5b0f601ae7d6ca3c4' "$DRAFTER_MODEL" \
-  | shasum -a 256 -c -
+  | sha256sum -c -
 ```
 
-Each `shasum` command must report `OK`. Do not download the drafter from the
+Each `sha256sum` command must report `OK`. Do not download the drafter from the
 current `main` revision. The pinned revision contains the artifact that passes
 the corpus identity check.
 
