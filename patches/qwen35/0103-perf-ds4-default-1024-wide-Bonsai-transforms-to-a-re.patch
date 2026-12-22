@@ -184,7 +184,7 @@ index 92fce5a3..21e0f379 100644
      const ushort bits = (ushort)block[0] | ((ushort)block[1] << 8);
      return (float)as_type<half>(bits);
 diff --git a/tests/test_bonsai25_metal.c b/tests/test_bonsai25_metal.c
-index 7c2b84b4..16a9abf5 100644
+index 3fd16436..f649f543 100644
 --- a/tests/test_bonsai25_metal.c
 +++ b/tests/test_bonsai25_metal.c
 @@ -137,6 +137,81 @@ static void check_transforms(void) {
@@ -269,7 +269,7 @@ index 7c2b84b4..16a9abf5 100644
  static void check_refusals(void) {
      const uint32_t rows = 2, width = 64, block = 16;
      float x[rows * width], signs[width];
-@@ -877,6 +952,7 @@ static void check_mpp_weight_range(void) {
+@@ -889,6 +964,7 @@ static void check_mpp_weight_range(void) {
  
  int main(void) {
      check_transforms();

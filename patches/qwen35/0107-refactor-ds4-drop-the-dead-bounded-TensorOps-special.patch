@@ -112,10 +112,10 @@ index 50aa5093..f8318e08 100644
      }
      fprintf(stderr, "bonsai25 mpp tail split products %llu\n",
 diff --git a/tests/test_bonsai25_metal.c b/tests/test_bonsai25_metal.c
-index 5dc4e87f..93af3190 100644
+index 3252910b..d7191032 100644
 --- a/tests/test_bonsai25_metal.c
 +++ b/tests/test_bonsai25_metal.c
-@@ -855,21 +855,20 @@ static void require_mpp_launches(const ds4_bonsai25_mpp_stats *before, const ds4
+@@ -867,21 +867,20 @@ static void require_mpp_launches(const ds4_bonsai25_mpp_stats *before, const ds4
      const char *tails = getenv("DS4_BONSAI25_MPP_TAILS");
      const int allow_tails = tails && strcmp(tails, "1") == 0;
      const int split = mpp_expect_split && allow_tails && T > 128u && T % 128u != 0u;
@@ -141,7 +141,7 @@ index 5dc4e87f..93af3190 100644
          want_prepasses[mpp_expect_rounded] = prepasses;
      }
      const uint64_t splits = ds4_gpu_bonsai25_mpp_tail_split_launches() - splits_before;
-@@ -880,15 +879,13 @@ static void require_mpp_launches(const ds4_bonsai25_mpp_stats *before, const ds4
+@@ -892,15 +891,13 @@ static void require_mpp_launches(const ds4_bonsai25_mpp_stats *before, const ds4
      }
      for (int r = 0; r < 2; r++) {
          for (int w = 0; w < 2; w++) {

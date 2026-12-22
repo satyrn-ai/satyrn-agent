@@ -11,11 +11,11 @@ Native-change: ds4_gpu.h, ds4_metal.m, metal/bonsai25.metal, tests/test_bonsai25
 Retire-when: upstream supports a multi-row single-token PQ2_0 decode kernel
 Carried-commits: none (authored here)
 ---
- ds4_gpu.h                   |  6 +++
- ds4_metal.m                 | 45 +++++++++++++++++-
- metal/bonsai25.metal        | 88 ++++++++++++++++++++++++++++++-----
- tests/test_bonsai25_metal.c | 93 +++++++++++++++++++++++++++++++++++++
- 4 files changed, 219 insertions(+), 13 deletions(-)
+ ds4_gpu.h                   |   6 +++
+ ds4_metal.m                 |  45 +++++++++++++++-
+ metal/bonsai25.metal        |  88 ++++++++++++++++++++++++++----
+ tests/test_bonsai25_metal.c | 105 ++++++++++++++++++++++++++++++++++++
+ 4 files changed, 231 insertions(+), 13 deletions(-)
 
 diff --git a/ds4_gpu.h b/ds4_gpu.h
 index 71c8d079..18dfb2c2 100644
@@ -218,10 +218,10 @@ index 7cf05c77..92fce5a3 100644
   * coefficients across NR weight rows and unpacks each weight byte once. */
  template<uint NR>
 diff --git a/tests/test_bonsai25_metal.c b/tests/test_bonsai25_metal.c
-index e5196e05..7c2b84b4 100644
+index e5196e05..3fd16436 100644
 --- a/tests/test_bonsai25_metal.c
 +++ b/tests/test_bonsai25_metal.c
-@@ -397,6 +397,98 @@ static void check_pq2_refusals(void) {
+@@ -397,6 +397,110 @@ static void check_pq2_refusals(void) {
      ds4_gpu_tensor_free(gx);
  }
  
@@ -294,6 +294,18 @@ index e5196e05..7c2b84b4 100644
 +    run_pq2_single(xf, cols, rows, guard, sentinel, env_rows, got, label);
 +    check_close(got, want, rows, 3e-4, label);
 +    if (env_rows) require(memcmp(got, one, (size_t)rows * sizeof(float)) == 0, "PQ2_0 single-token default bits");
++
++    require(ds4_gpu_bonsai25_pq2_single_set_rows(4) == 4,
++            "coefficient opt-out route test selects four rows");
++    setenv("DS4_BONSAI25_COEFF_OFF", "0", 1);
++    snprintf(label, sizeof(label), "PQ2_0 coefficient default with explicit COEFF_OFF=0 cols=%u rows=%u", cols, rows);
++    run_pq2_single(xf, cols, rows, guard, sentinel, 4, got, label);
++    check_close(got, want, rows, 3e-4, label);
++    setenv("DS4_BONSAI25_COEFF_OFF", "1", 1);
++    snprintf(label, sizeof(label), "PQ2_0 scalar opt-out with COEFF_OFF=1 cols=%u rows=%u", cols, rows);
++    run_pq2_single(xf, cols, rows, guard, sentinel, 0, got, label);
++    check_close(got, want, rows, 3e-4, label);
++    unsetenv("DS4_BONSAI25_COEFF_OFF");
 +    free(got);
 +    free(four);
 +    free(one);
@@ -320,7 +332,7 @@ index e5196e05..7c2b84b4 100644
  static void check_pq2_products(void) {
      const uint32_t counts[] = {1, 2, 4, 8, 31, 32, 33};
      const uint32_t widths[] = {128, 5120, 17408};
-@@ -405,6 +497,7 @@ static void check_pq2_products(void) {
+@@ -405,6 +509,7 @@ static void check_pq2_products(void) {
              check_pq2_product(counts[c], widths[w], widths[w] == 128);
          }
      }

@@ -123,10 +123,10 @@ index 64b4a62d..181c955e 100644
      if (!ds4_gpu_named_dispatch(name, &args, sizeof(args), b, 3,
                                  MTLSizeMake((uint32_t)groups, 1, 1), MTLSizeMake(128, 1, 1), 0u)) {
 diff --git a/tests/test_bonsai25_metal.c b/tests/test_bonsai25_metal.c
-index 16a9abf5..3cb2734d 100644
+index f649f543..30e1a736 100644
 --- a/tests/test_bonsai25_metal.c
 +++ b/tests/test_bonsai25_metal.c
-@@ -576,6 +576,106 @@ static void check_pq2_products(void) {
+@@ -588,6 +588,106 @@ static void check_pq2_products(void) {
      check_pq2_refusals();
  }
  
@@ -233,7 +233,7 @@ index 16a9abf5..3cb2734d 100644
  static void check_mtp_stage(void) {
      const uint32_t rows = 2, width = 8;
      float e[rows * width], h[rows * width], got[rows * 2u * width];
-@@ -956,12 +1056,7 @@ int main(void) {
+@@ -968,12 +1068,7 @@ int main(void) {
      check_refusals();
      check_q2_products();
      check_pq2_products();

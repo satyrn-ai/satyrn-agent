@@ -10,11 +10,11 @@ Retire-when: upstream adopts an equivalent focused Bonsai Metal test structure
 Carried-commits: none (authored here)
 ---
  Makefile                              |   8 +-
- tests/test_bonsai25_metal.c           | 954 ++++++--------------------
+ tests/test_bonsai25_metal.c           | 960 ++++++--------------------
  tests/test_bonsai25_metal.h           |  39 ++
  tests/test_bonsai25_metal_support.c   | 165 +++++
  tests/test_bonsai25_tensorops_metal.c | 402 +++++++++++
- 5 files changed, 836 insertions(+), 732 deletions(-)
+ 5 files changed, 839 insertions(+), 735 deletions(-)
  create mode 100644 tests/test_bonsai25_metal.h
  create mode 100644 tests/test_bonsai25_metal_support.c
  create mode 100644 tests/test_bonsai25_tensorops_metal.c
@@ -41,7 +41,7 @@ index 43033413..476bafa4 100644
  
  .PHONY: test-bonsai25-metal
 diff --git a/tests/test_bonsai25_metal.c b/tests/test_bonsai25_metal.c
-index c0298601..0d2a3f2d 100644
+index 7baa93b7..04de861c 100644
 --- a/tests/test_bonsai25_metal.c
 +++ b/tests/test_bonsai25_metal.c
 @@ -1,6 +1,5 @@
@@ -589,7 +589,7 @@ index c0298601..0d2a3f2d 100644
      }
      ds4_gpu_tensor_free(go);
      ds4_gpu_tensor_free(gx);
-@@ -507,40 +351,40 @@ static void check_pq2_single(uint32_t cols, uint32_t rows, int recorded) {
+@@ -507,51 +351,51 @@ static void check_pq2_single(uint32_t cols, uint32_t rows, int recorded) {
      const uint32_t guard = 16u;
      const float sentinel = 12345.0f;
      char label[128];
@@ -647,10 +647,24 @@ index c0298601..0d2a3f2d 100644
 -    if (env_rows) require(memcmp(got, one, (size_t)rows * sizeof(float)) == 0, "PQ2_0 single-token default bits");
 +    bonsai25_metal_check_close(got, want, rows, 3e-4, label);
 +    if (env_rows) bonsai25_metal_require(memcmp(got, one, (size_t)rows * sizeof(float)) == 0, "PQ2_0 single-token default bits");
+ 
+-    require(ds4_gpu_bonsai25_pq2_single_set_rows(4) == 4,
++    bonsai25_metal_require(ds4_gpu_bonsai25_pq2_single_set_rows(4) == 4,
+             "coefficient opt-out route test selects four rows");
+     setenv("DS4_BONSAI25_COEFF_OFF", "0", 1);
+     snprintf(label, sizeof(label), "PQ2_0 coefficient default with explicit COEFF_OFF=0 cols=%u rows=%u", cols, rows);
+     run_pq2_single(xf, cols, rows, guard, sentinel, 4, got, label);
+-    check_close(got, want, rows, 3e-4, label);
++    bonsai25_metal_check_close(got, want, rows, 3e-4, label);
+     setenv("DS4_BONSAI25_COEFF_OFF", "1", 1);
+     snprintf(label, sizeof(label), "PQ2_0 scalar opt-out with COEFF_OFF=1 cols=%u rows=%u", cols, rows);
+     run_pq2_single(xf, cols, rows, guard, sentinel, 0, got, label);
+-    check_close(got, want, rows, 3e-4, label);
++    bonsai25_metal_check_close(got, want, rows, 3e-4, label);
+     unsetenv("DS4_BONSAI25_COEFF_OFF");
      free(got);
      free(four);
-     free(one);
-@@ -550,12 +394,12 @@ static void check_pq2_single(uint32_t cols, uint32_t rows, int recorded) {
+@@ -562,12 +406,12 @@ static void check_pq2_single(uint32_t cols, uint32_t rows, int recorded) {
  }
  
  static void check_pq2_single_products(void) {
@@ -668,7 +682,7 @@ index c0298601..0d2a3f2d 100644
              "single-token refusals change nothing");
      check_pq2_single(5120u, 64u, 0);
      check_pq2_single(5120u, 13u, 0);
-@@ -592,13 +436,13 @@ static void run_pq2_verify2(const float *xf, uint32_t cols, uint32_t rows, int s
+@@ -604,13 +448,13 @@ static void run_pq2_verify2(const float *xf, uint32_t cols, uint32_t rows, int s
      const float sentinel = 12345.0f;
      const uint64_t n = 2u * (uint64_t)rows;
      const int expect = setting < 0 ? verify2_env_rows() : setting;
@@ -686,7 +700,7 @@ index c0298601..0d2a3f2d 100644
                                               0, 2u, cols, rows), label);
      if (ds4_gpu_bonsai25_verify2_launches(2) - two != (uint64_t)(expect == 2) ||
          ds4_gpu_bonsai25_verify2_launches(4) - four != (uint64_t)(expect == 4)) {
-@@ -607,9 +451,9 @@ static void run_pq2_verify2(const float *xf, uint32_t cols, uint32_t rows, int s
+@@ -619,9 +463,9 @@ static void run_pq2_verify2(const float *xf, uint32_t cols, uint32_t rows, int s
                  (unsigned long long)(ds4_gpu_bonsai25_verify2_launches(4) - four), expect);
          exit(1);
      }
@@ -698,7 +712,7 @@ index c0298601..0d2a3f2d 100644
      }
      ds4_gpu_tensor_free(go);
      ds4_gpu_tensor_free(gx);
-@@ -618,21 +462,21 @@ static void run_pq2_verify2(const float *xf, uint32_t cols, uint32_t rows, int s
+@@ -630,21 +474,21 @@ static void run_pq2_verify2(const float *xf, uint32_t cols, uint32_t rows, int s
  static void check_pq2_verify2_case(uint32_t cols, uint32_t rows, int recorded) {
      const uint64_t n = 2u * (uint64_t)rows;
      char label[128];
@@ -730,7 +744,7 @@ index c0298601..0d2a3f2d 100644
                                             want + (uint64_t)t * rows, rows, cols),
                  "independent PQ2_0 two-token reference");
      }
-@@ -642,13 +486,13 @@ static void check_pq2_verify2_case(uint32_t cols, uint32_t rows, int recorded) {
+@@ -654,13 +498,13 @@ static void check_pq2_verify2_case(uint32_t cols, uint32_t rows, int recorded) {
          snprintf(label, sizeof(label), "PQ2_0 verify mode %d cols=%u rows=%u",
                   settings[i], cols, rows);
          run_pq2_verify2(xf, cols, rows, settings[i], got, label);
@@ -747,7 +761,7 @@ index c0298601..0d2a3f2d 100644
              "PQ2_0 verify default matches the selected mode bit for bit");
      free(forced);
      free(got);
-@@ -659,20 +503,20 @@ static void check_pq2_verify2_case(uint32_t cols, uint32_t rows, int recorded) {
+@@ -671,20 +515,20 @@ static void check_pq2_verify2_case(uint32_t cols, uint32_t rows, int recorded) {
  
  static void check_pq2_verify2_products(void) {
      const int env_rows = verify2_env_rows();
@@ -775,7 +789,7 @@ index c0298601..0d2a3f2d 100644
              "PQ2_0 verify case restores the environment");
  }
  
-@@ -680,10 +524,10 @@ static void check_mtp_stage(void) {
+@@ -692,10 +536,10 @@ static void check_mtp_stage(void) {
      const uint32_t rows = 2, width = 8;
      float e[rows * width], h[rows * width], got[rows * 2u * width];
      double want[rows * 2u * width];
@@ -789,7 +803,7 @@ index c0298601..0d2a3f2d 100644
      }
      for (uint32_t i = 0; i < width; i++) {
          weights[i] = 0.5f + 0.125f * i;
-@@ -702,16 +546,16 @@ static void check_mtp_stage(void) {
+@@ -714,16 +558,16 @@ static void check_mtp_stage(void) {
              want[r * 2u * width + width + i] = h[r * width + i] * ih * weights[width + i];
          }
      }
@@ -812,7 +826,7 @@ index c0298601..0d2a3f2d 100644
                                                 0, width * sizeof(float), rows, width, eps),
              "MTP stage refuses a short output");
      ds4_gpu_tensor_free(small);
-@@ -725,35 +569,35 @@ static void check_mtp_stage(void) {
+@@ -737,35 +581,35 @@ static void check_mtp_stage(void) {
   * CUDA-only PTQ1_0 cases are unchanged. */
  static void check_q2_tiled(uint32_t tokens, uint32_t cols, uint32_t rows) {
      const uint64_t packed_bytes = (uint64_t)rows * (cols / 64u) * 18u;
@@ -863,7 +877,7 @@ index c0298601..0d2a3f2d 100644
      ds4_gpu_tensor_free(go);
      ds4_gpu_tensor_free(gx);
      free(got);
-@@ -764,49 +608,49 @@ static void check_q2_tiled(uint32_t tokens, uint32_t cols, uint32_t rows) {
+@@ -776,49 +620,49 @@ static void check_q2_tiled(uint32_t tokens, uint32_t cols, uint32_t rows) {
  }
  
  static void check_pq2_product(uint32_t tokens, uint32_t cols, int recorded) {
@@ -933,7 +947,7 @@ index c0298601..0d2a3f2d 100644
              "tiled overflowing shape");
      ds4_gpu_tensor_free(small);
      ds4_gpu_tensor_free(go);
-@@ -836,341 +680,23 @@ static void check_tiled_products(void) {
+@@ -848,341 +692,23 @@ static void check_tiled_products(void) {
      check_tiled_refusals();
  }
  
@@ -1288,7 +1302,7 @@ index c0298601..0d2a3f2d 100644
      check_transforms();
      check_transforms_fast();
      check_refusals();
-@@ -1178,42 +704,10 @@ int main(void) {
+@@ -1190,42 +716,10 @@ int main(void) {
      check_pq2_products();
      check_pq2_verify2_products();
      check_tiled_products();

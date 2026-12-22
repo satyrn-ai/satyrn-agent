@@ -79,10 +79,10 @@ index 3d6c050f..b2e7ca97 100644
  
  int ds4_gpu_bonsai25_mtp_stage_tensor(
 diff --git a/tests/test_bonsai25_metal.c b/tests/test_bonsai25_metal.c
-index 93af3190..c0298601 100644
+index d7191032..7baa93b7 100644
 --- a/tests/test_bonsai25_metal.c
 +++ b/tests/test_bonsai25_metal.c
-@@ -945,9 +945,16 @@ static void check_mpp_pair(uint32_t tokens) {
+@@ -957,9 +957,16 @@ static void check_mpp_pair(uint32_t tokens) {
      ds4_gpu_bonsai25_mpp_stats(&before);
      const uint64_t splits = ds4_gpu_bonsai25_mpp_tail_split_launches();
      require(ds4_gpu_bonsai25_pq2_0_mpp_pair(gate, up, gx, q2_weight_map, q2_weight_map_bytes,
