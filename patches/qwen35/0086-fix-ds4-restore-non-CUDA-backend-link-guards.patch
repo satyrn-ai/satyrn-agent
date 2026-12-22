@@ -1,0 +1,99 @@
+From Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Roch=C3=A9=20Compaan?= <roche@upfrontsoftware.co.za>
+Date: Mon, 21 Dec 2026 14:46:24 +0200
+Subject: [PATCH 86] fix(ds4): restore non-CUDA backend link guards
+
+Keep Bonsai and Darwin shim symbols available to non-CUDA link audits without adding Metal dispatch to CUDA.
+
+Upstream: not offered, fork only
+Retire-when: upstream supplies equivalent non-CUDA backend link guards and Darwin shim declarations
+Carried-commits: none (authored here)
+---
+ ds4_rocm_unavailable.cu               | 10 ++++++++++
+ tests/darwin_shim/dispatch/dispatch.h |  9 +++++++++
+ tests/darwin_shim/libproc.h           | 16 ++++++++++++++++
+ tests/darwin_shim/sys/resource.h      |  4 ++++
+ 4 files changed, 39 insertions(+)
+ create mode 100644 tests/darwin_shim/libproc.h
+ create mode 100644 tests/darwin_shim/sys/resource.h
+
+diff --git a/ds4_rocm_unavailable.cu b/ds4_rocm_unavailable.cu
+index f6d417ff..72ed1e32 100644
+--- a/ds4_rocm_unavailable.cu
++++ b/ds4_rocm_unavailable.cu
+@@ -10,6 +10,16 @@
+ ROCM_UNAVAILABLE_INT(ds4_gpu_qwen4_hc_combine_norm_enabled)
+ ROCM_UNAVAILABLE_INT(ds4_gpu_qwen4_hc_combine_norm_allowed)
+ 
++/* Bonsai projection and MTP entries are supplied by the CUDA or Metal
++ * provider on supported builds. ROCm retains the shared graph but must refuse
++ * these launches through its explicit unavailable surface. */
++ROCM_UNAVAILABLE_INT(ds4_gpu_bonsai25_mtp_stage_tensor)
++ROCM_UNAVAILABLE_INT(ds4_gpu_bonsai25_ptq1_0_fwht_mm_supported)
++ROCM_UNAVAILABLE_INT(ds4_gpu_bonsai25_ptq1_0_fwht_mm_tensor)
++ROCM_UNAVAILABLE_INT(ds4_gpu_bonsai25_q4_0_mm_supported)
++ROCM_UNAVAILABLE_INT(ds4_gpu_bonsai25_q4_0_mm_tensor)
++ROCM_UNAVAILABLE_INT(ds4_gpu_bonsai25_transform_rows_tensor)
++
+ /* The Bonsai 2.5 weight counters live beside the CUDA projections that
+  * accumulate them and ROCm links neither, so the session getters report the
+  * same "unsupported" the CPU and Metal builds report.  These are typed because
+diff --git a/tests/darwin_shim/dispatch/dispatch.h b/tests/darwin_shim/dispatch/dispatch.h
+index 054b19c7..cd6b5223 100644
+--- a/tests/darwin_shim/dispatch/dispatch.h
++++ b/tests/darwin_shim/dispatch/dispatch.h
+@@ -8,13 +8,22 @@
+ #define DS4_TEST_DARWIN_SHIM_DISPATCH_H
+ 
+ #include <stddef.h>
++#include <stdint.h>
+ 
+ typedef void *dispatch_queue_t;
++typedef void *dispatch_group_t;
++typedef uint64_t dispatch_time_t;
+ 
+ #define QOS_CLASS_USER_INITIATED 0x19L
++#define DISPATCH_TIME_FOREVER UINT64_MAX
+ 
+ dispatch_queue_t dispatch_get_global_queue(long identifier, unsigned long flags);
+ int dispatch_apply_f(size_t iterations, dispatch_queue_t queue, void *ctx,
+                      void (*work)(void *, size_t));
++dispatch_group_t dispatch_group_create(void);
++void dispatch_group_async_f(dispatch_group_t group, dispatch_queue_t queue, void *ctx,
++                            void (*work)(void *));
++int dispatch_group_wait(dispatch_group_t group, dispatch_time_t timeout);
++void dispatch_release(void *object);
+ 
+ #endif
+diff --git a/tests/darwin_shim/libproc.h b/tests/darwin_shim/libproc.h
+new file mode 100644
+index 00000000..15da5ac2
+--- /dev/null
++++ b/tests/darwin_shim/libproc.h
+@@ -0,0 +1,16 @@
++#ifndef DS4_TEST_DARWIN_SHIM_LIBPROC_H
++#define DS4_TEST_DARWIN_SHIM_LIBPROC_H
++
++#include <stdint.h>
++#include <sys/types.h>
++
++#define RUSAGE_INFO_V4 4
++
++struct rusage_info_v4 {
++    uint64_t ri_diskio_bytesread;
++};
++typedef struct rusage_info_v4 rusage_info_t;
++
++int proc_pid_rusage(pid_t pid, int flavor, rusage_info_t *buffer);
++
++#endif
+diff --git a/tests/darwin_shim/sys/resource.h b/tests/darwin_shim/sys/resource.h
+new file mode 100644
+index 00000000..e17009d9
+--- /dev/null
++++ b/tests/darwin_shim/sys/resource.h
+@@ -0,0 +1,4 @@
++#ifndef DS4_TEST_DARWIN_SHIM_SYS_RESOURCE_H
++#define DS4_TEST_DARWIN_SHIM_SYS_RESOURCE_H
++
++#endif
