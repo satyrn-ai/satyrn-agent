@@ -13,11 +13,11 @@
 ## Global Constraints
 
 - Change documentation only. Do not change the CLI, native source, patch series, dependencies, or model support.
-- Use `DS4PY_HOME="$PWD/.ds4py"` for the normal build. The library paths are `$DS4PY_HOME/lib/libds4.dylib` on macOS and `$DS4PY_HOME/lib/libds4.so` on Linux.
+- Set `DS4PY_HOME="$PWD/.ds4/ds4py"` as a shell variable for the normal build. Pass it only to build and check commands so stock-interface session storage stays in its normal user directory. The library paths are `$DS4PY_HOME/lib/libds4.dylib` on macOS and `$DS4PY_HOME/lib/libds4.so` on Linux under the ignored `.ds4` directory.
 - Use the ds4-py package pinned in `pyproject.toml` for the quickstart. Do not require a second checkout.
 - Use `tools/ds4-cuda.sh` for the CUDA build, native interface check, and agent launch.
-- Use the pinned Qwen3.8 target and DFlash drafter identities already recorded in `README.md`. Do not substitute artifacts or revisions.
-- State that Metal has the recorded Qwen DFlash acceptance results. Do not claim new live CUDA DFlash acceptance.
+- Use the pinned Qwen3.8 target identity on both backends and the DFlash drafter identity only for Metal. Do not substitute artifacts or revisions.
+- State that Qwen DFlash currently requires Metal. Use serial decoding with `--dflash off`, no drafter, and `--ctx 4096` for the CUDA example. Metal has the recorded Qwen DFlash acceptance results, and CUDA has recorded Qwen serial coverage.
 - Do not add automated tests for documentation text. Use command checks, a reader audit, and the existing static gate.
 - Run all repository commands from the root of the `docs/agent-quickstart` worktree.
 
@@ -45,26 +45,26 @@
 Place `Run Satyrn Agent` before `Agent package`. Use ordered subsections that introduce each fact before the command that needs it:
 
 1. Enter the environment with `devenv shell` and run `uv sync --frozen`.
-2. Define `MODEL_DIR="$HOME/models"`, `TARGET_MODEL`, and `DRAFTER_MODEL`. Download both pinned files with `uvx --from huggingface-hub hf download`, retaining every repository, filename, and revision from the existing model block.
-3. Retain the existing SHA-256 check and its requirement that both files report `OK`.
-4. Set `DS4PY_HOME="$PWD/.ds4py"` and run `ds4-sync --model qwen35`.
+2. Define `MODEL_DIR="$HOME/models"` and `TARGET_MODEL`. Download the pinned target with `uvx --from huggingface-hub hf download`, retaining its repository, filename, and revision from the existing model block. For Metal only, define `DRAFTER_MODEL` and download its pinned artifact.
+3. Retain the existing SHA-256 values and require each downloaded file to report `OK`.
+4. Set `DS4PY_HOME="$PWD/.ds4/ds4py"` as a shell variable and run `ds4-sync --model qwen35`. Pass the variable only to build and check commands.
 5. For Metal, run:
 
    ```bash
-   uv run --frozen ds4py build --src "$PWD/.ds4/tree" --backend metal
-   uv run --frozen ds4py check
+   DS4PY_HOME="$DS4PY_HOME" uv run --frozen ds4py build --src "$PWD/.ds4/tree" --backend metal
+   DS4PY_HOME="$DS4PY_HOME" uv run --frozen ds4py check
    ```
 
 6. For CUDA, run:
 
    ```bash
-   tools/ds4-cuda.sh uv run --frozen ds4py build --src "$PWD/.ds4/tree" --backend cuda
-   tools/ds4-cuda.sh uv run --frozen ds4py check
+   DS4PY_HOME="$DS4PY_HOME" tools/ds4-cuda.sh uv run --frozen ds4py build --src "$PWD/.ds4/tree" --backend cuda
+   DS4PY_HOME="$DS4PY_HOME" tools/ds4-cuda.sh uv run --frozen ds4py check
    ```
 
 7. Name the resulting library path for each platform. Explain that `ds4py check` checks the native interface without opening a model.
-8. Give one complete Pax launch command per platform. Each command includes `--model "$TARGET_MODEL"`, `--drafter "$DRAFTER_MODEL"`, `--dflash on`, `--think-budget 256`, `--seed 1`, `--read-only`, the platform library path, and `--metal` or `--cuda`. Prefix the Linux command with `tools/ds4-cuda.sh`. Tell the reader to replace `--ui pax` with `--ui stock` for the standard interface.
-9. State the Metal and CUDA validation limits without adding acceptance claims.
+8. Give one complete Pax launch command per platform. Both commands include `--model "$TARGET_MODEL"`, `--think-budget 256`, `--seed 1`, `--read-only`, and the platform library path. The Metal command includes `--metal`, `--dflash on`, and `--drafter "$DRAFTER_MODEL"`. The CUDA command includes `--cuda`, `--ctx 4096`, and `--dflash off`, with no drafter. Prefix the Linux command with `tools/ds4-cuda.sh`. Tell the reader to replace `--ui pax` with `--ui stock` for the standard interface.
+9. State that Qwen DFlash requires Metal. Describe the Metal DFlash and CUDA serial acceptance results without presenting CUDA DFlash as supported.
 10. Add troubleshooting entries for the missing `ds4flash.gguf` default model, a missing library under `$DS4PY_HOME/lib`, and CUDA commands run without `tools/ds4-cuda.sh`.
 
 - [ ] **Step 2: Replace duplicated README instructions with links**
@@ -87,7 +87,7 @@ Expected: The help output includes `--model`, `--lib`, `--metal`, `--cuda`, `--d
 
 - [ ] **Step 4: Read the quickstart as a new user**
 
-Read from the repository title through the first launch command. Make sure that each command uses only variables introduced earlier, both model files are checked before use, each backend has a build and launch command, and no step requires patch-series knowledge.
+Read from the repository title through the first launch command. Make sure that each command uses only variables introduced earlier, every downloaded model file is checked before use, each backend has a build and launch command, and no step requires patch-series knowledge.
 
 Expected: A reader can select one platform and follow the steps without reading later sections.
 
@@ -110,7 +110,7 @@ git commit -m "docs: add Satyrn Agent quickstart"
 
 - [ ] **Step 1: Rewrite the contributor build guidance**
 
-In `README.md` under `Build`, identify the pinned ds4-py dependency as the normal build path and link to the quickstart. Keep `ds4-check --build` as the contributor command that rebuilds every checked patch target. Describe `DS4PY_PROJECT` and an external checkout only when developing ds4-py itself. Remove the statement that ds4-py is not a dependency of this repository.
+In `README.md` under `Build`, identify the pinned ds4-py dependency as the normal build path and link to the quickstart. Use `uv run --frozen ds4-check --build` as the contributor command that rebuilds every checked patch target. Show `tools/ds4-cuda.sh uv run --frozen ds4-check --build --backend cuda` for CUDA. Describe `DS4PY_PROJECT` and an external checkout only when developing ds4-py itself. Remove the statement that ds4-py is not a dependency of this repository.
 
 In `docs/development.md`, make the same distinction. Keep the links to the README patch workflows and retain any special external-checkout requirement belonging to the model-backed release gate. Do not imply that the release gate's external checkout is required for an ordinary agent build.
 
@@ -129,10 +129,10 @@ Expected: External-checkout instructions are limited to ds4-py development and t
 From the worktree root, run:
 
 ```bash
-export DS4PY_HOME="$PWD/.ds4py"
+DS4PY_HOME="$PWD/.ds4/ds4py"
 devenv shell -- ds4-sync --model qwen35
-tools/ds4-cuda.sh uv run --frozen ds4py build --src "$PWD/.ds4/tree" --backend cuda
-tools/ds4-cuda.sh uv run --frozen ds4py check
+DS4PY_HOME="$DS4PY_HOME" tools/ds4-cuda.sh uv run --frozen ds4py build --src "$PWD/.ds4/tree" --backend cuda
+DS4PY_HOME="$DS4PY_HOME" tools/ds4-cuda.sh uv run --frozen ds4py check
 test -e "$DS4PY_HOME/lib/libds4.so"
 ```
 
