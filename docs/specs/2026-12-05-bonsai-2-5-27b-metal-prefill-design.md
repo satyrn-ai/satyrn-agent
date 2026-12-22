@@ -29,19 +29,18 @@ gates assert.
 
 The host already batches the prompt: `ds4_session_sync_internal` calls
 `qwen4_graph_forward_tokens(..., chunk, ...)` once per prefill chunk of up to
-2048 tokens (`ds4.c:63687-63692`, `ds4.c:80893`). Nothing loops one token at a time.
+2048 tokens. Nothing loops one token at a time.
 
 The bottleneck is the kernel those batches reach. `qwen4_gemv_rows` routes
 Q2_0 and PQ2_0 straight to `ds4_gpu_bonsai25_q2_0_mm_tensor` /
-`ds4_gpu_bonsai25_pq2_0_mm_tensor` in its terminal type switch
-(`ds4.c:61491-61512`), bypassing every batched path. The dense-mm branch above
-it admits F32, F16 and BF16 for larger batches (`ds4.c:61455-61475`). The dense-mm
-rejection is `ds4_metal.m:51052` and also accepts BF16, while
-`qwen4_expert_row_bytes` has no row-bytes entry for either Bonsai type
-(`ds4_metal.m:48906-48922`).
+`ds4_gpu_bonsai25_pq2_0_mm_tensor` in the terminal type switch of
+`qwen4_gemv_rows`, bypassing every batched path. The dense-mm branch above it
+admits F32, F16 and BF16 for larger batches. The dense-mm Metal dispatch also
+accepts BF16, while `qwen4_expert_row_bytes` has no row-bytes entry for either
+Bonsai type.
 
-The one Bonsai product kernel, `kernel_bonsai25_q2_0`
-(`metal/bonsai25.metal:144-176`), gives each threadgroup 4 output rows and 8
+The one Bonsai product kernel, `kernel_bonsai25_q2_0`, gives each threadgroup
+4 output rows and 8
 token columns, walks K with 32 lanes, and accumulates eight independent scalar
 FP32 dots (`acc[8]`). It is a batched GEMV: no simdgroup matrix operation and
 no 32-token weight reuse. Decode uses the same kernel with a one-token group,
@@ -56,9 +55,9 @@ the eight-token scalar accumulator pattern, so it widens K parallelism without
 removing the per-token structure.
 
 **B. Instantiate the generic `kernel_mul_mm` template for Q2_0/PQ2_0
-(chosen).** The template (`metal/dense.metal:2515`) takes a block type and a
-dequantize function and is already instantiated for F16, F32, Q4_0, Q4_K, Q8_0,
-Q6_K and, for GLM-5.3, BF16 (`metal/glm53_bf16.metal:131-140`). Adding Q2_0 and
+(chosen).** The `kernel_mul_mm` template takes a block type and a dequantize
+function and is already instantiated for F16, F32, Q4_0, Q4_K, Q8_0, Q6_K and,
+for GLM-5.3, BF16 in `metal/glm53_bf16.metal`. Adding Q2_0 and
 PQ2_0 block/dequantize definitions gives 32-token weight reuse and simdgroup
 8x8 matrix operations, which is what actually leaves the per-token GEMV
 regime. No PR #50 code is needed.
