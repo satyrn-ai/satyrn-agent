@@ -55,7 +55,7 @@ index 1ce4bfcc..91ad8ff4 100644
  	rm -f ds4-kernel-qwen-production tests/test_qwen4_kernels tests/test_qwen4_cuda tests/test_qwen4_cuda_production tests/test_qwen4_rocm tests/test_qwen4_vision tests/test_qwen4_prefill tests/test_qwen4_ple_contract tests/test_qwen4_variant_contract tests/test_qwen35_verify_live tests/test_dflash_open tests/test_dflash_live
  	rm -f speed-bench/session_concurrency_bench
 diff --git a/ds4_metal.m b/ds4_metal.m
-index 2abfd572..f2b11600 100644
+index 624db571..e38b24e3 100644
 --- a/ds4_metal.m
 +++ b/ds4_metal.m
 @@ -9573,6 +9573,8 @@ uint64_t ds4_gpu_tensor_bytes(const ds4_gpu_tensor *tensor) {

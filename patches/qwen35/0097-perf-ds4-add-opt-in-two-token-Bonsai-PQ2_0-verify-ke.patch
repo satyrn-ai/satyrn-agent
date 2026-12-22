@@ -11,23 +11,24 @@ Native-change: ds4_metal.m, metal/bonsai25.metal, tests/test_bonsai25_metal.c, t
 Retire-when: upstream supports a fused Bonsai two-row verify product
 Carried-commits: none (authored here)
 ---
- ds4_metal.m                          | 15 +++++-
+ ds4_metal.m                          | 16 ++++++-
  metal/bonsai25.metal                 | 72 ++++++++++++++++++++++++++++
  tests/test_bonsai25_metal.c          |  6 +++
  tests/test_bonsai25_verify2_route.sh | 23 +++++++++
- 4 files changed, 115 insertions(+), 1 deletion(-)
+ 4 files changed, 115 insertions(+), 2 deletions(-)
  create mode 100644 tests/test_bonsai25_verify2_route.sh
 
 diff --git a/ds4_metal.m b/ds4_metal.m
-index 85b4e15f..2abfd572 100644
+index f0e2114b..624db571 100644
 --- a/ds4_metal.m
 +++ b/ds4_metal.m
-@@ -55799,7 +55799,20 @@ static int ds4_gpu_bonsai25_q2x_0_mm_tensor(ds4_gpu_tensor *out, const ds4_gpu_t
-     if (groups > UINT32_MAX) return 0;
+@@ -55800,8 +55800,20 @@ static int ds4_gpu_bonsai25_q2x_0_mm_tensor(ds4_gpu_tensor *out, const ds4_gpu_t
      /* The coefficient kernel is the default for decode-sized batches; the
       * original scalar kernel stays available for A/B comparison. */
--    const char *name = getenv("DS4_BONSAI25_COEFF_OFF") ? "kernel_bonsai25_q2_0" : "kernel_bonsai25_q2_0_coeff";
-+    const bool scalar = getenv("DS4_BONSAI25_COEFF_OFF") != NULL;
+     const char *coeff_off = getenv("DS4_BONSAI25_COEFF_OFF");
+-    const char *name = coeff_off && strcmp(coeff_off, "1") == 0
+-        ? "kernel_bonsai25_q2_0" : "kernel_bonsai25_q2_0_coeff";
++    const bool scalar = coeff_off && strcmp(coeff_off, "1") == 0;
 +    const char *name = scalar ? "kernel_bonsai25_q2_0" : "kernel_bonsai25_q2_0_coeff";
 +    const char *verify_rows = getenv("DS4_BONSAI25_VERIFY2_ROWS");
 +    if (T == 2u && block_elems == 128u && !scalar && verify_rows) {
@@ -128,10 +129,10 @@ index 3fc0b4e0..e6c49e8a 100644
      uint rows;
      uint width;
 diff --git a/tests/test_bonsai25_metal.c b/tests/test_bonsai25_metal.c
-index 2c091e6d..aa1b6462 100644
+index ee877401..a9064615 100644
 --- a/tests/test_bonsai25_metal.c
 +++ b/tests/test_bonsai25_metal.c
-@@ -645,6 +645,12 @@ int main(void) {
+@@ -648,6 +648,12 @@ int main(void) {
      check_refusals();
      check_q2_products();
      check_pq2_products();

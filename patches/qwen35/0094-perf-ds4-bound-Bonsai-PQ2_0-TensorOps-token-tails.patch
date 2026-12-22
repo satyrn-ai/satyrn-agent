@@ -16,10 +16,10 @@ Carried-commits: none (authored here)
  3 files changed, 41 insertions(+), 13 deletions(-)
 
 diff --git a/ds4_metal.m b/ds4_metal.m
-index e59cde93..dffbd06b 100644
+index 802fe317..02d6a1bb 100644
 --- a/ds4_metal.m
 +++ b/ds4_metal.m
-@@ -55896,12 +55896,20 @@ int ds4_gpu_bonsai25_pq2_0_tiled_tensor(ds4_gpu_tensor *out, const ds4_gpu_tenso
+@@ -55898,12 +55898,20 @@ int ds4_gpu_bonsai25_pq2_0_tiled_tensor(ds4_gpu_tensor *out, const ds4_gpu_tenso
  
  int ds4_gpu_bonsai25_pq2_0_mpp_tensor(ds4_gpu_tensor *out, const ds4_gpu_tensor *x,
          const void *map, uint64_t size, uint64_t off, uint32_t T, uint32_t K, uint32_t M, bool half_weights_fit) {
@@ -125,10 +125,10 @@ index 561b8d20..3fc0b4e0 100644
  
  // Four output rows and eight token columns per threadgroup. The scalar and
 diff --git a/tests/test_bonsai25_metal.c b/tests/test_bonsai25_metal.c
-index b61cd82d..2c091e6d 100644
+index 3344b0ee..ee877401 100644
 --- a/tests/test_bonsai25_metal.c
 +++ b/tests/test_bonsai25_metal.c
-@@ -652,6 +652,13 @@ int main(void) {
+@@ -655,6 +655,13 @@ int main(void) {
          check_pq2_product_with_entry(128u, 17408u, 0, 64u,
              check_mpp_entry, "PQ2_0 TensorOps at FFN down width");
          check_mpp_weight_range();

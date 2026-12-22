@@ -35,7 +35,7 @@ index 71c8d079..18dfb2c2 100644
   * weight_offset: out[t][row] = sum_k w[row][k] * x[t][k], where a block
   * stores an fp16 magnitude, five base-3 trits per byte in 24 bytes and four
 diff --git a/ds4_metal.m b/ds4_metal.m
-index fcb499aa..8f57826b 100644
+index a36c8fb8..a8dfbc6e 100644
 --- a/ds4_metal.m
 +++ b/ds4_metal.m
 @@ -55818,6 +55818,33 @@ static bool ds4_gpu_bonsai25_product_shape_valid(ds4_gpu_tensor *out, const ds4_
@@ -72,9 +72,9 @@ index fcb499aa..8f57826b 100644
  static int ds4_gpu_bonsai25_q2x_0_mm_tensor(ds4_gpu_tensor *out, const ds4_gpu_tensor *x,
          const void *map, uint64_t size, uint64_t off, uint32_t T, uint32_t K, uint32_t M,
          uint32_t block_elems, uint32_t block_bytes) {
-@@ -55842,6 +55869,16 @@ static int ds4_gpu_bonsai25_q2x_0_mm_tensor(ds4_gpu_tensor *out, const ds4_gpu_t
-      * original scalar kernel stays available for A/B comparison. */
-     const bool scalar = getenv("DS4_BONSAI25_COEFF_OFF") != NULL;
+@@ -55843,6 +55870,16 @@ static int ds4_gpu_bonsai25_q2x_0_mm_tensor(ds4_gpu_tensor *out, const ds4_gpu_t
+     const char *coeff_off = getenv("DS4_BONSAI25_COEFF_OFF");
+     const bool scalar = coeff_off && strcmp(coeff_off, "1") == 0;
      const char *name = scalar ? "kernel_bonsai25_q2_0" : "kernel_bonsai25_q2_0_coeff";
 +    const int single_rows = !scalar && T == 1u && block_elems == 128u ? ds4_gpu_bonsai25_pq2_single_rows() : 0;
 +    if (single_rows == 4) {
@@ -89,7 +89,7 @@ index fcb499aa..8f57826b 100644
      const char *verify_rows = getenv("DS4_BONSAI25_VERIFY2_ROWS");
      if (T == 2u && block_elems == 128u && !scalar && verify_rows) {
          const bool two = strcmp(verify_rows, "2") == 0;
-@@ -55854,8 +55891,12 @@ static int ds4_gpu_bonsai25_q2x_0_mm_tensor(ds4_gpu_tensor *out, const ds4_gpu_t
+@@ -55855,8 +55892,12 @@ static int ds4_gpu_bonsai25_q2x_0_mm_tensor(ds4_gpu_tensor *out, const ds4_gpu_t
                      MTLSizeMake(64, 1, 1), 0u);
          }
      }
@@ -218,10 +218,10 @@ index 7cf05c77..92fce5a3 100644
   * coefficients across NR weight rows and unpacks each weight byte once. */
  template<uint NR>
 diff --git a/tests/test_bonsai25_metal.c b/tests/test_bonsai25_metal.c
-index 24dbfe6b..7df8c192 100644
+index e5196e05..7c2b84b4 100644
 --- a/tests/test_bonsai25_metal.c
 +++ b/tests/test_bonsai25_metal.c
-@@ -394,6 +394,98 @@ static void check_pq2_refusals(void) {
+@@ -397,6 +397,98 @@ static void check_pq2_refusals(void) {
      ds4_gpu_tensor_free(gx);
  }
  
@@ -320,7 +320,7 @@ index 24dbfe6b..7df8c192 100644
  static void check_pq2_products(void) {
      const uint32_t counts[] = {1, 2, 4, 8, 31, 32, 33};
      const uint32_t widths[] = {128, 5120, 17408};
-@@ -402,6 +494,7 @@ static void check_pq2_products(void) {
+@@ -405,6 +497,7 @@ static void check_pq2_products(void) {
              check_pq2_product(counts[c], widths[w], widths[w] == 128);
          }
      }

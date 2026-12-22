@@ -79,7 +79,7 @@ index 97c72d87..71c8d079 100644
   * weight_offset: out[t][row] = sum_k w[row][k] * x[t][k], where a block
   * stores an fp16 magnitude, five base-3 trits per byte in 24 bytes and four
 diff --git a/ds4_metal.m b/ds4_metal.m
-index f2b11600..fcb499aa 100644
+index e38b24e3..a36c8fb8 100644
 --- a/ds4_metal.m
 +++ b/ds4_metal.m
 @@ -739,6 +739,9 @@ static uint32_t g_topk_select_rows;
@@ -103,7 +103,7 @@ index f2b11600..fcb499aa 100644
  
          const int drift_hc_stable        = ds4_gpu_env_bool("DS4_METAL_HC_STABLE")          != 0; // default ON
          const int drift_norm_unify       = ds4_gpu_env_bool("DS4_METAL_NORM_RSQRT_DISABLE") != 0; // default ON
-@@ -55871,7 +55878,7 @@ int ds4_gpu_bonsai25_pq2_0_mm_tensor(ds4_gpu_tensor *out, const ds4_gpu_tensor *
+@@ -55872,7 +55879,7 @@ int ds4_gpu_bonsai25_pq2_0_mm_tensor(ds4_gpu_tensor *out, const ds4_gpu_tensor *
  static int ds4_gpu_bonsai25_q2x_0_tiled_tensor(ds4_gpu_tensor *out, const ds4_gpu_tensor *x,
          const void *map, uint64_t size, uint64_t off, uint32_t T, uint32_t K, uint32_t M,
          uint32_t block_elems, uint32_t block_bytes, const char *name,
@@ -112,7 +112,7 @@ index f2b11600..fcb499aa 100644
      if (!g_initialized && !ds4_gpu_init()) return 0;
      if (T <= 8u) return 0;
      ds4_bonsai25_product_shape shape;
-@@ -55893,7 +55900,8 @@ static int ds4_gpu_bonsai25_q2x_0_tiled_tensor(ds4_gpu_tensor *out, const ds4_gp
+@@ -55894,7 +55901,8 @@ static int ds4_gpu_bonsai25_q2x_0_tiled_tensor(ds4_gpu_tensor *out, const ds4_gp
                                shape.x_floats * sizeof(float) > g_bonsai25_residual_capacity)) return 0;
          if (compensate && !reuse_residual) {
              if (vectors > UINT32_MAX || ds4_gpu_tensor_offset(x) % 16u) return 0;
@@ -122,7 +122,7 @@ index f2b11600..fcb499aa 100644
              if (!residual_pipeline) return 0;
              if (g_bonsai25_residual_scratch && shape.x_floats * sizeof(float) > g_bonsai25_residual_capacity)
                  [g_transient_buffers addObject:g_bonsai25_residual_scratch];
-@@ -55939,13 +55947,18 @@ static int ds4_gpu_bonsai25_q2x_0_tiled_tensor(ds4_gpu_tensor *out, const ds4_gp
+@@ -55940,13 +55948,18 @@ static int ds4_gpu_bonsai25_q2x_0_tiled_tensor(ds4_gpu_tensor *out, const ds4_gp
  int ds4_gpu_bonsai25_q2_0_tiled_tensor(ds4_gpu_tensor *out, const ds4_gpu_tensor *x,
          const void *map, uint64_t size, uint64_t off, uint32_t T, uint32_t K, uint32_t M) {
      return ds4_gpu_bonsai25_q2x_0_tiled_tensor(out, x, map, size, off, T, K, M, 64u, 18u,
@@ -143,7 +143,7 @@ index f2b11600..fcb499aa 100644
  }
  
  static int ds4_gpu_bonsai25_pq2_0_mpp_product(ds4_gpu_tensor *out, const ds4_gpu_tensor *x,
-@@ -55959,14 +55972,38 @@ static int ds4_gpu_bonsai25_pq2_0_mpp_product(ds4_gpu_tensor *out, const ds4_gpu
+@@ -55960,14 +55973,38 @@ static int ds4_gpu_bonsai25_pq2_0_mpp_product(ds4_gpu_tensor *out, const ds4_gpu
          !g_metal4_neural_accelerators_hint) return 0;
      const uint32_t tile_tokens = T % 128u == 0u || (allow_tails && T >= 128u) ? 128u : 32u;
      const bool bounded = T % tile_tokens != 0u;
@@ -315,10 +315,10 @@ index e5fb908f..6b2875f9 100644
  }
 \ No newline at end of file
 diff --git a/tests/test_bonsai25_live.c b/tests/test_bonsai25_live.c
-index 1d46e3f2..98da6bb3 100644
+index 49bdcbc3..264d20aa 100644
 --- a/tests/test_bonsai25_live.c
 +++ b/tests/test_bonsai25_live.c
-@@ -1374,6 +1374,17 @@ int main(int argc, char **argv) {
+@@ -1386,6 +1386,17 @@ int main(int argc, char **argv) {
          free(tokens.v);
      }
  
@@ -337,10 +337,10 @@ index 1d46e3f2..98da6bb3 100644
             "\"mtp_mode\":\"%s\",\"resolved_draft_tokens\":%d,\"resolved_p_min\":%.6f,"
             "\"prompts\":%d,\"passed\":%d,"
 diff --git a/tests/test_bonsai25_metal.c b/tests/test_bonsai25_metal.c
-index eca09e74..24dbfe6b 100644
+index 3f28864a..e5196e05 100644
 --- a/tests/test_bonsai25_metal.c
 +++ b/tests/test_bonsai25_metal.c
-@@ -565,12 +565,112 @@ static void check_tiled_products(void) {
+@@ -568,12 +568,112 @@ static void check_tiled_products(void) {
      check_tiled_refusals();
  }
  
@@ -454,7 +454,7 @@ index eca09e74..24dbfe6b 100644
  }
  
  /* A token tail leaves some SIMD groups of the last tile without columns.
-@@ -643,7 +743,8 @@ static void check_mpp_split_cancellation(uint32_t tokens, uint32_t k) {
+@@ -646,7 +746,8 @@ static void check_mpp_split_cancellation(uint32_t tokens, uint32_t k) {
      require(check_mpp_entry(gy, gx, q2_weight_map, q2_weight_map_bytes,
                              0, tokens, K, M), "cancellation dispatch");
      require(ds4_gpu_tensor_read(gy, 0, y, (uint64_t)tokens * M * sizeof(float)), "cancellation readback");
@@ -464,7 +464,7 @@ index eca09e74..24dbfe6b 100644
      ds4_gpu_tensor_free(gy);
      ds4_gpu_tensor_free(gx);
      free(want);
-@@ -691,6 +792,9 @@ int main(void) {
+@@ -694,6 +795,9 @@ int main(void) {
      }
      check_tiled_products();
      if (getenv("DS4_TEST_BONSAI25_MPP")) {
@@ -474,7 +474,7 @@ index eca09e74..24dbfe6b 100644
          check_pq2_product_with_entry(32u, 5120u, 0, 64u,
              check_mpp_entry, "PQ2_0 TensorOps at FFN input width");
          check_pq2_product_with_entry(128u, 17408u, 0, 64u,
-@@ -702,11 +806,14 @@ int main(void) {
+@@ -705,11 +809,14 @@ int main(void) {
              check_pq2_product_with_entry(508u, 256u, 0, 64u,
                  check_mpp_entry, "PQ2_0 TensorOps 508-token tail");
              check_mpp_split_cancellation(129u, 127u);

@@ -14,10 +14,10 @@ Carried-commits: none (authored here)
  1 file changed, 40 insertions(+)
 
 diff --git a/tests/test_bonsai25_metal.c b/tests/test_bonsai25_metal.c
-index aa1b6462..eca09e74 100644
+index a9064615..3f28864a 100644
 --- a/tests/test_bonsai25_metal.c
 +++ b/tests/test_bonsai25_metal.c
-@@ -573,6 +573,44 @@ static int check_mpp_entry(ds4_gpu_tensor *out, const ds4_gpu_tensor *x,
+@@ -576,6 +576,44 @@ static int check_mpp_entry(ds4_gpu_tensor *out, const ds4_gpu_tensor *x,
      return ds4_gpu_bonsai25_pq2_0_mpp_tensor(out, x, map, size, off, T, K, M, fits);
  }
  
@@ -62,7 +62,7 @@ index aa1b6462..eca09e74 100644
  static void check_mpp_split_cancellation(uint32_t tokens, uint32_t k) {
      enum { K = 256, M = 64, ROW_BYTES = K / 128 * 34 };
      memset(q2_weight_map, 0, M * ROW_BYTES);
-@@ -664,6 +702,8 @@ int main(void) {
+@@ -667,6 +705,8 @@ int main(void) {
              check_pq2_product_with_entry(508u, 256u, 0, 64u,
                  check_mpp_entry, "PQ2_0 TensorOps 508-token tail");
              check_mpp_split_cancellation(129u, 127u);

@@ -62,10 +62,10 @@ index a917a7dc..19f9c517 100644
   * weight_offset: out[t][row] = sum_k w[row][k] * x[t][k], where a block
   * stores an fp16 magnitude, five base-3 trits per byte in 24 bytes and four
 diff --git a/ds4_metal.m b/ds4_metal.m
-index e2efe76b..d0d9cd5d 100644
+index 181c955e..8e9ff9bf 100644
 --- a/ds4_metal.m
 +++ b/ds4_metal.m
-@@ -56065,6 +56065,34 @@ static int ds4_gpu_bonsai25_mpp_env_rounded(void) {
+@@ -56066,6 +56066,34 @@ static int ds4_gpu_bonsai25_mpp_env_rounded(void) {
      return value && strcmp(value, "1") == 0;
  }
  
@@ -100,7 +100,7 @@ index e2efe76b..d0d9cd5d 100644
  static int ds4_gpu_bonsai25_pq2_0_mpp_product(ds4_gpu_tensor *out, const ds4_gpu_tensor *x,
          const void *map, uint64_t size, uint64_t off, uint32_t T, uint32_t K, uint32_t M,
          bool half_weights_fit, bool reuse_residual) {
-@@ -56074,7 +56102,41 @@ static int ds4_gpu_bonsai25_pq2_0_mpp_product(ds4_gpu_tensor *out, const ds4_gpu
+@@ -56075,7 +56103,41 @@ static int ds4_gpu_bonsai25_pq2_0_mpp_product(ds4_gpu_tensor *out, const ds4_gpu
      if (T % 32u && !allow_tails) return 0;
      if ((!g_initialized && !ds4_gpu_init()) || !ds4_gpu_mpp_available() ||
          !g_metal4_neural_accelerators_hint) return 0;
@@ -143,10 +143,10 @@ index e2efe76b..d0d9cd5d 100644
      const bool rounded = g_bonsai25_mpp_rounded_override >= 0 ? g_bonsai25_mpp_rounded_override != 0
                                                                : ds4_gpu_bonsai25_mpp_env_rounded();
 diff --git a/tests/test_bonsai25_live.c b/tests/test_bonsai25_live.c
-index 98da6bb3..0a040409 100644
+index 264d20aa..50aa5093 100644
 --- a/tests/test_bonsai25_live.c
 +++ b/tests/test_bonsai25_live.c
-@@ -1384,6 +1384,8 @@ int main(int argc, char **argv) {
+@@ -1396,6 +1396,8 @@ int main(int argc, char **argv) {
                  (unsigned long long)mpp.products[r][1][0], (unsigned long long)mpp.products[r][1][1],
                  r ? "rounding" : "residual", (unsigned long long)mpp.prepasses[r]);
      }
@@ -156,10 +156,10 @@ index 98da6bb3..0a040409 100644
      printf("{\"harness\":\"bonsai25-live\",\"backend\":\"%s\",\"device\":\"%s\",\"packing\":\"%s\","
             "\"mtp_mode\":\"%s\",\"resolved_draft_tokens\":%d,\"resolved_p_min\":%.6f,"
 diff --git a/tests/test_bonsai25_metal.c b/tests/test_bonsai25_metal.c
-index c3719ee1..a6e72e60 100644
+index 3cb2734d..e4070fef 100644
 --- a/tests/test_bonsai25_metal.c
 +++ b/tests/test_bonsai25_metal.c
-@@ -834,22 +834,51 @@ static void check_tiled_products(void) {
+@@ -837,22 +837,51 @@ static void check_tiled_products(void) {
  }
  
  static int mpp_expect_rounded;
@@ -215,7 +215,7 @@ index c3719ee1..a6e72e60 100644
                  if (after->products[r][w][b] - before->products[r][w][b] != want) {
                      fprintf(stderr, "bonsai metal: %s launched %llu %s %s%s products, expected %llu\n", what,
                              (unsigned long long)(after->products[r][w][b] - before->products[r][w][b]),
-@@ -859,7 +888,7 @@ static void require_mpp_launches(const ds4_bonsai25_mpp_stats *before, const ds4
+@@ -862,7 +891,7 @@ static void require_mpp_launches(const ds4_bonsai25_mpp_stats *before, const ds4
                  }
              }
          }
@@ -224,7 +224,7 @@ index c3719ee1..a6e72e60 100644
          if (after->prepasses[r] - before->prepasses[r] != want) {
              fprintf(stderr, "bonsai metal: %s launched %llu %s pre-passes, expected %llu\n", what,
                      (unsigned long long)(after->prepasses[r] - before->prepasses[r]),
-@@ -876,9 +905,11 @@ static int check_mpp_entry(ds4_gpu_tensor *out, const ds4_gpu_tensor *x,
+@@ -879,9 +908,11 @@ static int check_mpp_entry(ds4_gpu_tensor *out, const ds4_gpu_tensor *x,
      const bool fits = ds4_bonsai25_pq2_0_half_weights_fit((const uint8_t *)map + off, bytes);
      ds4_bonsai25_mpp_stats before, after;
      ds4_gpu_bonsai25_mpp_stats(&before);
@@ -237,7 +237,7 @@ index c3719ee1..a6e72e60 100644
      return ok;
  }
  
-@@ -912,10 +943,11 @@ static void check_mpp_pair(uint32_t tokens) {
+@@ -915,10 +946,11 @@ static void check_mpp_pair(uint32_t tokens) {
      require(gate && up, "gate/up pair outputs");
      ds4_bonsai25_mpp_stats before, after;
      ds4_gpu_bonsai25_mpp_stats(&before);
@@ -250,7 +250,7 @@ index c3719ee1..a6e72e60 100644
      require(ds4_gpu_tensor_read(gate, 0, got, ny * sizeof(float)) &&
              ds4_gpu_tensor_read(up, 0, got + ny, ny * sizeof(float)), "gate/up pair readback");
      check_close(got, want, ny, 3e-4, "PQ2_0 TensorOps gate/up pair gate");
-@@ -1047,6 +1079,80 @@ static void check_mpp_weight_range(void) {
+@@ -1050,6 +1082,80 @@ static void check_mpp_weight_range(void) {
      ds4_gpu_tensor_free(gx);
  }
  
@@ -331,7 +331,7 @@ index c3719ee1..a6e72e60 100644
  int main(void) {
      check_transforms();
      check_transforms_fast();
-@@ -1057,6 +1163,7 @@ int main(void) {
+@@ -1060,6 +1166,7 @@ int main(void) {
      check_tiled_products();
      if (getenv("DS4_TEST_BONSAI25_MPP")) {
          mpp_expect_rounded = mpp_env_rounded();
@@ -339,7 +339,7 @@ index c3719ee1..a6e72e60 100644
          fprintf(stderr, "oracle TensorOps numerics: %s\n",
                  mpp_expect_rounded ? "rounded single product" : "compensated two products");
          check_pq2_product_with_entry(32u, 5120u, 0, 64u,
-@@ -1073,6 +1180,7 @@ int main(void) {
+@@ -1076,6 +1183,7 @@ int main(void) {
              check_mpp_pair(200u);
              check_mpp_tail_guard(40u);
              check_mpp_tail_guard(150u);

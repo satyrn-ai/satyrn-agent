@@ -35,7 +35,7 @@ index 18dfb2c2..c5ebe7b6 100644
   * [enorm(e[t]); hnorm(h[t])] with per-row RMS norms from the mapped
   * enorm/hnorm weights.  `e` is [rows][width] and `h` is [rows][width]; the
 diff --git a/ds4_metal.m b/ds4_metal.m
-index 8f57826b..f233035e 100644
+index a8dfbc6e..64b4a62d 100644
 --- a/ds4_metal.m
 +++ b/ds4_metal.m
 @@ -55750,6 +55750,30 @@ int ds4_gpu_dflash_selector_tensor(
@@ -184,7 +184,7 @@ index 92fce5a3..21e0f379 100644
      const ushort bits = (ushort)block[0] | ((ushort)block[1] << 8);
      return (float)as_type<half>(bits);
 diff --git a/tests/test_bonsai25_metal.c b/tests/test_bonsai25_metal.c
-index 7df8c192..4a1a91de 100644
+index 7c2b84b4..16a9abf5 100644
 --- a/tests/test_bonsai25_metal.c
 +++ b/tests/test_bonsai25_metal.c
 @@ -137,6 +137,81 @@ static void check_transforms(void) {
@@ -269,7 +269,7 @@ index 7df8c192..4a1a91de 100644
  static void check_refusals(void) {
      const uint32_t rows = 2, width = 64, block = 16;
      float x[rows * width], signs[width];
-@@ -874,6 +949,7 @@ static void check_mpp_weight_range(void) {
+@@ -877,6 +952,7 @@ static void check_mpp_weight_range(void) {
  
  int main(void) {
      check_transforms();

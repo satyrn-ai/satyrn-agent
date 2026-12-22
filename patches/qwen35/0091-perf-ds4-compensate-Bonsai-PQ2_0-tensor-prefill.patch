@@ -114,7 +114,7 @@ index d7bdd323..487be565 100644
   * weight_offset: out[t][row] = sum_k w[row][k] * x[t][k], where a block
   * stores an fp16 magnitude, five base-3 trits per byte in 24 bytes and four
 diff --git a/ds4_metal.m b/ds4_metal.m
-index 149a67d2..c72ed148 100644
+index da0e1184..ea645b98 100644
 --- a/ds4_metal.m
 +++ b/ds4_metal.m
 @@ -737,6 +737,8 @@ static NSUInteger g_topk_select_bytes;
@@ -135,7 +135,7 @@ index 149a67d2..c72ed148 100644
          g_f16_round_scratch_buffer = nil;
          g_q8_prefill_scratch_buffer = nil;
          g_qwen4_conv_halo_buffer = nil;
-@@ -55819,7 +55823,8 @@ int ds4_gpu_bonsai25_pq2_0_mm_tensor(ds4_gpu_tensor *out, const ds4_gpu_tensor *
+@@ -55821,7 +55825,8 @@ int ds4_gpu_bonsai25_pq2_0_mm_tensor(ds4_gpu_tensor *out, const ds4_gpu_tensor *
   * scalar kernel and makes the routing seam testable. */
  static int ds4_gpu_bonsai25_q2x_0_tiled_tensor(ds4_gpu_tensor *out, const ds4_gpu_tensor *x,
          const void *map, uint64_t size, uint64_t off, uint32_t T, uint32_t K, uint32_t M,
@@ -145,7 +145,7 @@ index 149a67d2..c72ed148 100644
      if (!g_initialized && !ds4_gpu_init()) return 0;
      if (T <= 8u) return 0;
      ds4_bonsai25_product_shape shape;
-@@ -55831,22 +55836,46 @@ static int ds4_gpu_bonsai25_q2x_0_tiled_tensor(ds4_gpu_tensor *out, const ds4_gp
+@@ -55833,22 +55838,46 @@ static int ds4_gpu_bonsai25_q2x_0_tiled_tensor(ds4_gpu_tensor *out, const ds4_gp
          id<MTLBuffer> outbuf = ds4_gpu_tensor_buffer(out);
          uint64_t inner = 0;
          id<MTLBuffer> wbuf = ds4_gpu_wrap_model_range(map, size, off, shape.weight_bytes, &inner);
@@ -196,7 +196,7 @@ index 149a67d2..c72ed148 100644
          ds4_gpu_end_compute_encoder(cb, enc);
          if (!ds4_gpu_finish_command_buffer(cb, owned, name)) return 0;
      }
-@@ -55856,13 +55885,25 @@ static int ds4_gpu_bonsai25_q2x_0_tiled_tensor(ds4_gpu_tensor *out, const ds4_gp
+@@ -55858,13 +55887,25 @@ static int ds4_gpu_bonsai25_q2x_0_tiled_tensor(ds4_gpu_tensor *out, const ds4_gp
  int ds4_gpu_bonsai25_q2_0_tiled_tensor(ds4_gpu_tensor *out, const ds4_gpu_tensor *x,
          const void *map, uint64_t size, uint64_t off, uint32_t T, uint32_t K, uint32_t M) {
      return ds4_gpu_bonsai25_q2x_0_tiled_tensor(out, x, map, size, off, T, K, M, 64u, 18u,
@@ -328,7 +328,7 @@ index af82e0f9..a92a304c 100644
  // coefficient kernels share this row/token tiling.
  static inline uint bonsai25_product_row(constant bonsai25_q2_0_args & args, uint group,
 diff --git a/tests/test_bonsai25_live.c b/tests/test_bonsai25_live.c
-index 08b8c47e..1d46e3f2 100644
+index 39c9fc98..49bdcbc3 100644
 --- a/tests/test_bonsai25_live.c
 +++ b/tests/test_bonsai25_live.c
 @@ -31,6 +31,9 @@
@@ -342,7 +342,7 @@ index 08b8c47e..1d46e3f2 100644
  #include "../ds4.h"
  #include "../ds4_gpu.h"
 diff --git a/tests/test_bonsai25_metal.c b/tests/test_bonsai25_metal.c
-index 96d00b4b..d800648f 100644
+index ea69f7d2..7e20ae51 100644
 --- a/tests/test_bonsai25_metal.c
 +++ b/tests/test_bonsai25_metal.c
 @@ -49,9 +49,14 @@ static void check_close(const float *got, const double *want, uint64_t n, double
@@ -369,7 +369,7 @@ index 96d00b4b..d800648f 100644
          q2_weight_map = mmap(NULL, q2_weight_map_bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
          require(q2_weight_map != MAP_FAILED, "Q2_0 mapped weights");
          require(ds4_gpu_set_model_map_range(q2_weight_map, q2_weight_map_bytes, 0,
-@@ -560,12 +565,67 @@ static void check_tiled_products(void) {
+@@ -563,12 +568,67 @@ static void check_tiled_products(void) {
      check_tiled_refusals();
  }
  

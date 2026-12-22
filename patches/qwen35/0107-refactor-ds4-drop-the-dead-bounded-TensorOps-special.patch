@@ -40,10 +40,10 @@ index 19f9c517..60bf8edc 100644
  } ds4_bonsai25_mpp_stats;
  void ds4_gpu_bonsai25_mpp_stats(ds4_bonsai25_mpp_stats *stats);
 diff --git a/ds4_metal.m b/ds4_metal.m
-index d0d9cd5d..81c2a609 100644
+index 8e9ff9bf..3d6c050f 100644
 --- a/ds4_metal.m
 +++ b/ds4_metal.m
-@@ -56137,21 +56137,18 @@ static int ds4_gpu_bonsai25_pq2_0_mpp_product(ds4_gpu_tensor *out, const ds4_gpu
+@@ -56138,21 +56138,18 @@ static int ds4_gpu_bonsai25_pq2_0_mpp_product(ds4_gpu_tensor *out, const ds4_gpu
  static int ds4_gpu_bonsai25_pq2_0_mpp_tiles(ds4_gpu_tensor *out, const ds4_gpu_tensor *x,
          const void *map, uint64_t size, uint64_t off, uint32_t T, uint32_t K, uint32_t M,
          bool reuse_residual, uint32_t tile_tokens) {
@@ -95,10 +95,10 @@ index 21e0f379..6f67b4f6 100644
  // Opt-in rounded numerics (DS4_BONSAI25_MPP_ROUNDED=1): round each activation
  // once to 10 mantissa bits and run one tensor product per K tile.
 diff --git a/tests/test_bonsai25_live.c b/tests/test_bonsai25_live.c
-index 0a040409..cbae64a5 100644
+index 50aa5093..f8318e08 100644
 --- a/tests/test_bonsai25_live.c
 +++ b/tests/test_bonsai25_live.c
-@@ -1378,10 +1378,9 @@ int main(int argc, char **argv) {
+@@ -1390,10 +1390,9 @@ int main(int argc, char **argv) {
      ds4_bonsai25_mpp_stats mpp;
      ds4_gpu_bonsai25_mpp_stats(&mpp);
      for (int r = 0; r < 2; r++) {
@@ -112,10 +112,10 @@ index 0a040409..cbae64a5 100644
      }
      fprintf(stderr, "bonsai25 mpp tail split products %llu\n",
 diff --git a/tests/test_bonsai25_metal.c b/tests/test_bonsai25_metal.c
-index 669bbef3..6ec1b517 100644
+index 5dc4e87f..93af3190 100644
 --- a/tests/test_bonsai25_metal.c
 +++ b/tests/test_bonsai25_metal.c
-@@ -852,21 +852,20 @@ static void require_mpp_launches(const ds4_bonsai25_mpp_stats *before, const ds4
+@@ -855,21 +855,20 @@ static void require_mpp_launches(const ds4_bonsai25_mpp_stats *before, const ds4
      const char *tails = getenv("DS4_BONSAI25_MPP_TAILS");
      const int allow_tails = tails && strcmp(tails, "1") == 0;
      const int split = mpp_expect_split && allow_tails && T > 128u && T % 128u != 0u;
@@ -141,7 +141,7 @@ index 669bbef3..6ec1b517 100644
          want_prepasses[mpp_expect_rounded] = prepasses;
      }
      const uint64_t splits = ds4_gpu_bonsai25_mpp_tail_split_launches() - splits_before;
-@@ -877,15 +876,13 @@ static void require_mpp_launches(const ds4_bonsai25_mpp_stats *before, const ds4
+@@ -880,15 +879,13 @@ static void require_mpp_launches(const ds4_bonsai25_mpp_stats *before, const ds4
      }
      for (int r = 0; r < 2; r++) {
          for (int w = 0; w < 2; w++) {

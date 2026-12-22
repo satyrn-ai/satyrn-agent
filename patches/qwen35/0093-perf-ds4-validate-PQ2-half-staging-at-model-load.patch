@@ -123,10 +123,10 @@ index 487be565..7f796909 100644
  /* Bonsai 2.5 PTQ1_0 projection over the group-128 ternary rows at
   * weight_offset: out[t][row] = sum_k w[row][k] * x[t][k], where a block
 diff --git a/ds4_metal.m b/ds4_metal.m
-index a8e3e7a4..e59cde93 100644
+index 19adf35e..802fe317 100644
 --- a/ds4_metal.m
 +++ b/ds4_metal.m
-@@ -55895,15 +55895,15 @@ int ds4_gpu_bonsai25_pq2_0_tiled_tensor(ds4_gpu_tensor *out, const ds4_gpu_tenso
+@@ -55897,15 +55897,15 @@ int ds4_gpu_bonsai25_pq2_0_tiled_tensor(ds4_gpu_tensor *out, const ds4_gpu_tenso
  }
  
  int ds4_gpu_bonsai25_pq2_0_mpp_tensor(ds4_gpu_tensor *out, const ds4_gpu_tensor *x,
@@ -192,10 +192,10 @@ index af79c3a9..561b8d20 100644
      };
  
 diff --git a/tests/test_bonsai25_metal.c b/tests/test_bonsai25_metal.c
-index 4ed72333..b61cd82d 100644
+index 19acbd87..3344b0ee 100644
 --- a/tests/test_bonsai25_metal.c
 +++ b/tests/test_bonsai25_metal.c
-@@ -565,6 +565,14 @@ static void check_tiled_products(void) {
+@@ -568,6 +568,14 @@ static void check_tiled_products(void) {
      check_tiled_refusals();
  }
  
@@ -210,7 +210,7 @@ index 4ed72333..b61cd82d 100644
  static void check_mpp_split_cancellation(uint32_t tokens, uint32_t k) {
      enum { K = 256, M = 64, ROW_BYTES = K / 128 * 34 };
      memset(q2_weight_map, 0, M * ROW_BYTES);
-@@ -594,8 +602,8 @@ static void check_mpp_split_cancellation(uint32_t tokens, uint32_t k) {
+@@ -597,8 +605,8 @@ static void check_mpp_split_cancellation(uint32_t tokens, uint32_t k) {
      ds4_gpu_tensor *gx = upload(x, (uint64_t)tokens * K);
      ds4_gpu_tensor *gy = ds4_gpu_tensor_alloc((uint64_t)tokens * M * sizeof(float));
      require(gy != NULL, "cancellation test output");
@@ -221,7 +221,7 @@ index 4ed72333..b61cd82d 100644
      require(ds4_gpu_tensor_read(gy, 0, y, (uint64_t)tokens * M * sizeof(float)), "cancellation readback");
      check_close(y, want, (uint64_t)tokens * M, 3e-4, "PQ2_0 TensorOps sparse cancellation");
      ds4_gpu_tensor_free(gy);
-@@ -622,8 +630,10 @@ static void check_mpp_weight_range(void) {
+@@ -625,8 +633,10 @@ static void check_mpp_weight_range(void) {
      ds4_gpu_tensor *gx = upload(x, T * K);
      ds4_gpu_tensor *gy = ds4_gpu_tensor_alloc(sizeof(got));
      require(gy != NULL, "PQ2_0 TensorOps weight range output");
@@ -234,7 +234,7 @@ index 4ed72333..b61cd82d 100644
      require(ds4_gpu_tensor_read(gy, 0, got, sizeof(got)), "PQ2_0 TensorOps weight range readback");
      check_close(got, want, T * M, 3e-4, "PQ2_0 TensorOps weight range");
      ds4_gpu_tensor_free(gy);
-@@ -638,18 +648,18 @@ int main(void) {
+@@ -641,18 +651,18 @@ int main(void) {
      check_tiled_products();
      if (getenv("DS4_TEST_BONSAI25_MPP")) {
          check_pq2_product_with_entry(32u, 5120u, 0, 64u,

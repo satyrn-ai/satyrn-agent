@@ -34,10 +34,10 @@ index 7b6b044f..1ce4bfcc 100644
  	$(CC) $(QUALITY_CFLAGS) -D_GNU_SOURCE -I. -c -o $@ $<
  
 diff --git a/ds4_metal.m b/ds4_metal.m
-index c72ed148..a8e3e7a4 100644
+index ea645b98..19adf35e 100644
 --- a/ds4_metal.m
 +++ b/ds4_metal.m
-@@ -55896,14 +55896,14 @@ int ds4_gpu_bonsai25_pq2_0_tiled_tensor(ds4_gpu_tensor *out, const ds4_gpu_tenso
+@@ -55898,14 +55898,14 @@ int ds4_gpu_bonsai25_pq2_0_tiled_tensor(ds4_gpu_tensor *out, const ds4_gpu_tenso
  
  int ds4_gpu_bonsai25_pq2_0_mpp_tensor(ds4_gpu_tensor *out, const ds4_gpu_tensor *x,
          const void *map, uint64_t size, uint64_t off, uint32_t T, uint32_t K, uint32_t M) {
@@ -140,10 +140,10 @@ index 00000000..ee680b9c
 +check_route 0 32 0
 +check_route 1 31 0
 diff --git a/tests/test_bonsai25_metal.c b/tests/test_bonsai25_metal.c
-index d800648f..4ed72333 100644
+index 7e20ae51..19acbd87 100644
 --- a/tests/test_bonsai25_metal.c
 +++ b/tests/test_bonsai25_metal.c
-@@ -605,6 +605,31 @@ static void check_mpp_split_cancellation(uint32_t tokens, uint32_t k) {
+@@ -608,6 +608,31 @@ static void check_mpp_split_cancellation(uint32_t tokens, uint32_t k) {
      free(x);
  }
  
@@ -175,7 +175,7 @@ index d800648f..4ed72333 100644
  int main(void) {
      check_transforms();
      check_refusals();
-@@ -616,6 +641,7 @@ int main(void) {
+@@ -619,6 +644,7 @@ int main(void) {
              ds4_gpu_bonsai25_pq2_0_mpp_tensor, "PQ2_0 TensorOps at FFN input width");
          check_pq2_product_with_entry(128u, 17408u, 0, 64u,
              ds4_gpu_bonsai25_pq2_0_mpp_tensor, "PQ2_0 TensorOps at FFN down width");

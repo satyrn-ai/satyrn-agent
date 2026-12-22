@@ -47,7 +47,7 @@ index ae8a0d97..0b8a76da 100644
          constant bonsai25_q2_0_args & args [[buffer(0)]],
          device float * out [[buffer(1)]],
 diff --git a/tests/test_bonsai25_mtp.c b/tests/test_bonsai25_mtp.c
-index 05644417..46d08b68 100644
+index 6efc9d25..8a3ff537 100644
 --- a/tests/test_bonsai25_mtp.c
 +++ b/tests/test_bonsai25_mtp.c
 @@ -1,11 +1,13 @@

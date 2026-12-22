@@ -57,10 +57,10 @@ index 60bf8edc..9d9ce9a6 100644
  /* TensorOps prefill numerics: -1 follows DS4_BONSAI25_MPP_ROUNDED, 0 forces
   * compensated, 1 forces rounded single-product. Process-wide. */
 diff --git a/ds4_metal.m b/ds4_metal.m
-index 81c2a609..cdcb7aba 100644
+index 3d6c050f..b2e7ca97 100644
 --- a/ds4_metal.m
 +++ b/ds4_metal.m
-@@ -56175,10 +56175,14 @@ int ds4_gpu_bonsai25_pq2_0_mpp_tensor(ds4_gpu_tensor *out, const ds4_gpu_tensor
+@@ -56176,10 +56176,14 @@ int ds4_gpu_bonsai25_pq2_0_mpp_tensor(ds4_gpu_tensor *out, const ds4_gpu_tensor
  }
  
  int ds4_gpu_bonsai25_pq2_0_mpp_pair(ds4_gpu_tensor *gate, ds4_gpu_tensor *up, const ds4_gpu_tensor *x,
@@ -79,10 +79,10 @@ index 81c2a609..cdcb7aba 100644
  
  int ds4_gpu_bonsai25_mtp_stage_tensor(
 diff --git a/tests/test_bonsai25_metal.c b/tests/test_bonsai25_metal.c
-index 6ec1b517..d1adfeed 100644
+index 93af3190..c0298601 100644
 --- a/tests/test_bonsai25_metal.c
 +++ b/tests/test_bonsai25_metal.c
-@@ -942,9 +942,16 @@ static void check_mpp_pair(uint32_t tokens) {
+@@ -945,9 +945,16 @@ static void check_mpp_pair(uint32_t tokens) {
      ds4_gpu_bonsai25_mpp_stats(&before);
      const uint64_t splits = ds4_gpu_bonsai25_mpp_tail_split_launches();
      require(ds4_gpu_bonsai25_pq2_0_mpp_pair(gate, up, gx, q2_weight_map, q2_weight_map_bytes,

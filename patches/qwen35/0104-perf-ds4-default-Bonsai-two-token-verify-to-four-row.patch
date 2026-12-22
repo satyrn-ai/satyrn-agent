@@ -53,7 +53,7 @@ index c5ebe7b6..a917a7dc 100644
   * weight_offset: out[t][row] = sum_k w[row][k] * x[t][k], where a block
   * stores an fp16 magnitude, five base-3 trits per byte in 24 bytes and four
 diff --git a/ds4_metal.m b/ds4_metal.m
-index f233035e..e2efe76b 100644
+index 64b4a62d..181c955e 100644
 --- a/ds4_metal.m
 +++ b/ds4_metal.m
 @@ -55878,6 +55878,32 @@ uint64_t ds4_gpu_bonsai25_pq2_single_launches(int rows) {
@@ -89,7 +89,7 @@ index f233035e..e2efe76b 100644
  static int ds4_gpu_bonsai25_q2x_0_mm_tensor(ds4_gpu_tensor *out, const ds4_gpu_tensor *x,
          const void *map, uint64_t size, uint64_t off, uint32_t T, uint32_t K, uint32_t M,
          uint32_t block_elems, uint32_t block_bytes) {
-@@ -55912,17 +55938,21 @@ static int ds4_gpu_bonsai25_q2x_0_mm_tensor(ds4_gpu_tensor *out, const ds4_gpu_t
+@@ -55913,17 +55939,21 @@ static int ds4_gpu_bonsai25_q2x_0_mm_tensor(ds4_gpu_tensor *out, const ds4_gpu_t
          return 1;
      }
      if (single_rows == 1) name = "kernel_bonsai25_pq2_0_coeff_single";
@@ -123,10 +123,10 @@ index f233035e..e2efe76b 100644
      if (!ds4_gpu_named_dispatch(name, &args, sizeof(args), b, 3,
                                  MTLSizeMake((uint32_t)groups, 1, 1), MTLSizeMake(128, 1, 1), 0u)) {
 diff --git a/tests/test_bonsai25_metal.c b/tests/test_bonsai25_metal.c
-index 4a1a91de..c3719ee1 100644
+index 16a9abf5..3cb2734d 100644
 --- a/tests/test_bonsai25_metal.c
 +++ b/tests/test_bonsai25_metal.c
-@@ -573,6 +573,106 @@ static void check_pq2_products(void) {
+@@ -576,6 +576,106 @@ static void check_pq2_products(void) {
      check_pq2_refusals();
  }
  
@@ -233,7 +233,7 @@ index 4a1a91de..c3719ee1 100644
  static void check_mtp_stage(void) {
      const uint32_t rows = 2, width = 8;
      float e[rows * width], h[rows * width], got[rows * 2u * width];
-@@ -953,12 +1053,7 @@ int main(void) {
+@@ -956,12 +1056,7 @@ int main(void) {
      check_refusals();
      check_q2_products();
      check_pq2_products();

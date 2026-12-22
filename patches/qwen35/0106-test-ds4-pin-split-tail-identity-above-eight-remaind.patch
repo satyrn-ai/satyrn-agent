@@ -18,10 +18,10 @@ Carried-commits: none (authored here)
  1 file changed, 10 insertions(+)
 
 diff --git a/tests/test_bonsai25_metal.c b/tests/test_bonsai25_metal.c
-index a6e72e60..669bbef3 100644
+index e4070fef..5dc4e87f 100644
 --- a/tests/test_bonsai25_metal.c
 +++ b/tests/test_bonsai25_metal.c
-@@ -1102,6 +1102,7 @@ static void check_mpp_tail_split(void) {
+@@ -1105,6 +1105,7 @@ static void check_mpp_tail_split(void) {
          double *want = allocate(n * sizeof(double));
          float *xf = allocate(nx * sizeof(float));
          float *got = allocate((n + guard) * sizeof(float));
@@ -29,7 +29,7 @@ index a6e72e60..669bbef3 100644
          for (uint64_t i = 0; i < nx; i++) {
              x[i] = random_float();
              xf[i] = (float)x[i];
-@@ -1137,12 +1138,21 @@ static void check_mpp_tail_split(void) {
+@@ -1140,12 +1141,21 @@ static void check_mpp_tail_split(void) {
                      "tail split readback");
              check_close(got, want, n, 3e-4, mode ? "PQ2_0 TensorOps tail split"
                                                    : "PQ2_0 TensorOps tail unsplit");
