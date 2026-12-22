@@ -15,8 +15,9 @@ semantics.
 
 ## Current contract
 
-Ds4-py `a11c7aed3e857dfaafd416baa23b5ba456b062e2` accepts an importable
-`AgentExtension` for Pax. The parent passes the extension class and original
+Ds4-py `fb813a8eef1d5f2c444bedc84b5bc289e81eb7be` accepts an importable
+`AgentExtension` for Pax. This merged main commit includes the Pax lifecycle
+runtime and cooperative speculative hooks. The parent passes the extension class and original
 argument list to the child. The child constructs the extension without
 arguments, resolves its project and CLI configuration, and calls the existing
 `open_session()`, `before_identity_change()`, and `after_identity_change()`

@@ -6,6 +6,7 @@ from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Never
 
 from ds4py.engine.decode import PlainStep
+from ds4py.engine.decode import SpeculativeStep as Ds4SpeculativeStep
 from ds4py.tui_commands import CommandError
 from pydantic_ai.messages import FunctionToolResultEvent
 
@@ -141,6 +142,7 @@ class RuntimeController:
         end_think_token: int,
         closing_tokens: Sequence[int],
         vocab_size: int,
+        qwen4_speculative: bool = False,
     ) -> None:
         self._session = session
         self._native = native
@@ -148,6 +150,7 @@ class RuntimeController:
         self._backend = backend
         self._family = model_family
         self._interactive = interactive
+        self._qwen4_speculative = qwen4_speculative
         self._closed = False
         self.think_hook = ThinkBudgetHook(config.think_budget, end_think_token, closing_tokens, vocab_size)
         self._live_state = session.state(
@@ -263,6 +266,8 @@ class RuntimeController:
             has_builtin_mtp=False,
         )
         if self._family is ModelFamily.QWEN4_35B:
+            if self._qwen4_speculative:
+                return Ds4SpeculativeStep(), _verify_off(self._native), policy
             return PlainStep(), _verify_off(self._native), policy
         if self._family is not ModelFamily.QWEN35:
             raise ConfigurationError(f"unsupported model family {self._family}")
