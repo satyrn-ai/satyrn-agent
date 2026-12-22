@@ -93,10 +93,10 @@ git diff --check
 ## Patch builds and live models
 
 The current pin is `f9d70f7b2b962523c4d93624d1ff1651153031df`. Build the
-reconstructed native tree with the permanent ds4-py dependency at
-`783b5c0327dab3a1f7d9268e9f3787908e35d75b`, which contains the profiled Qwen4
-ABI migration. When using a separate ds4-py checkout for development, record
-its commit and library identity separately from live-model evidence.
+reconstructed native tree with the ds4-py dependency pinned in `pyproject.toml`.
+An ordinary agent build does not need an external ds4-py checkout. When using a
+separate ds4-py checkout for development, record its commit and library identity
+separately from live-model evidence.
 
 The README remains the canonical guide for patch-series work and native builds:
 
@@ -105,9 +105,10 @@ The README remains the canonical guide for patch-series work and native builds:
 - [Build](../README.md#build)
 - [Model-backed end-to-end gate](../README.md#model-backed-end-to-end-gate)
 
-Those workflows require the relevant external ds4-py checkout, patched ds4 tree,
-or dense qwen35 GGUF. Portable quality and shell checks do not establish native
-inference correctness, live replay parity, or DFlash correctness.
+The patch workflows require a patched ds4 tree. The model-backed end-to-end gate
+also requires an external ds4-py checkout and a dense qwen35 GGUF. Portable
+quality and shell checks do not establish native inference correctness, live
+replay parity, or DFlash correctness.
 
 ## Agent package checks
 

@@ -161,6 +161,28 @@ Replace `--ui pax` with `--ui stock` to use the standard interface.
    `$DS4PY_HOME/lib`, and repeat the build if it is missing.
 3. If a CUDA build or launch cannot load its tools or runtime libraries, run
    the command through `tools/ds4-cuda.sh` as shown above.
+4. If devenv reports that `cccl`, `libnvvm`, or `cuda_crt` has an unfree
+   license, the CUDA closure contains packages that are missing from the
+   tracked allowlist. Create the ignored `devenv.local.yaml` file with this
+   content:
+
+   ```yaml
+   nixpkgs:
+     permitted_unfree_packages:
+       - cuda_nvcc
+       - cuda_cudart
+       - cuda_cccl
+       - cuda_compat
+       - cuda_nvrtc
+       - libcublas
+       - cuda_sanitizer_api
+       - cccl
+       - libnvvm
+       - cuda_crt
+   ```
+
+   The local list replaces the tracked list, so it must include both sets of
+   package names. Run the CUDA command again after you save the file.
 
 ## Agent package
 
@@ -458,23 +480,36 @@ pinned upstream. Run it before committing patch changes.
 
 ### Build
 
-Building requires an external ds4-py checkout; ds4-py is not a dependency of
-this repo. Select it with `DS4PY_PROJECT`, install its environment, and expose
-its `ds4py` command:
+For an ordinary agent build, follow [Run Satyrn Agent](#run-satyrn-agent). It
+uses the ds4-py dependency pinned in `pyproject.toml`, so no external ds4-py
+checkout is required.
 
+When you develop the patch series, use `ds4-check --build` to reconstruct and
+build every checked target:
+
+```bash
+ds4-check --build
 ```
+
+This command runs `ds4py build --src <tree>` for each checked tree, with the
+Metal backend on macOS and the CPU backend elsewhere. Pass `--backend cuda` or
+set `DS4_CHECK_BACKEND=cuda` to build for CUDA. The backend is a request, not an
+inference from `PATH`. The tool builds every target, and an ambient `nvcc` must
+not retarget an unrelated build.
+
+When you develop ds4-py itself, select an external checkout with
+`DS4PY_PROJECT`, install its environment, and expose its `ds4py` command before
+running the build or release gate:
+
+```bash
 export DS4PY_PROJECT=/path/to/ds4-py
 devenv shell -- env -u UV_PROJECT_ENVIRONMENT uv sync --project "$DS4PY_PROJECT"
 devenv shell
 export PATH="$DS4PY_PROJECT/.venv/bin:$PATH"
-ds4-check --build
 ```
 
-`ds4-check --build` runs `ds4py build --src <tree>` for each checked tree, with
-the Metal backend on macOS and the CPU backend elsewhere. Pass `--backend cuda`
-or set `DS4_CHECK_BACKEND=cuda` to build for CUDA. The backend is a request, not
-an inference from `PATH`: the tool builds every target, and an ambient `nvcc`
-must not retarget an unrelated build.
+Record the external checkout's commit and library identity separately from
+live-model evidence.
 
 ### Model-backed end-to-end gate
 
