@@ -33,7 +33,7 @@ default; the earlier scalar kernel remains available through
 - A dequantize mismatch between the new tile path and the scalar kernel: both must produce the same selected tokens on the recorded references. Pinned by Task 1's oracle test over both paths.
 - PQ2_0 group-128 block size and byte layout: getting 34 bytes/128 values wrong silently reads the wrong scales. Pinned by Task 1's PQ2_0 oracle case at K=128, 5120, 17408.
 - Non-multiple-of-8 token counts and non-multiple-of-32 dimensions: tile kernels compute padding rows/columns that must be ignored, not written. Pinned by Task 1 at T=9/31/32/33, with T=1..8 kept on the scalar path and by Task 2's refusal of unsupported shapes.
-- Overflow and short buffers: `T*K`, `T*M`, and weight byte counts must refuse before dispatch. Pinned by Task 1's refusal cases mirroring `check_pq2_refusals` (`tests/test_bonsai25_metal.c:364-390`).
+- Overflow and short buffers: `T*K`, `T*M`, and weight byte counts must refuse before dispatch. Pinned by Task 1's refusal cases mirroring `check_pq2_refusals`.
 - Decode regression: `n_tok <= 8` must not silently switch kernels. Pinned by Task 1's tiled entry points refusing `T <= 8` and Task 2's real-model MTP run.
 - PTQ1_0 stays refused on Metal: no new Metal entry accepts type 143 and the CUDA-only PTQ1_0 tests are untouched. Recorded explicitly in Task 1 Step 1; no Metal PTQ1_0 test exists today.
 
@@ -55,13 +55,13 @@ default; the earlier scalar kernel remains available through
 
 In `tests/test_bonsai25_metal.c`, add `check_q2_tiled` and `check_pq2_tiled`.
 
-`check_pq2_tiled` reuses the existing `check_pq2_product` helper (which already covers `T` in {1, 2, 4, 8, 31, 32, 33} and `K` in {128, 5120, 17408}, `tests/test_bonsai25_metal.c:392-401`) but calls the new tiled entry point.
+`check_pq2_tiled` reuses the existing `check_pq2_product` helper (which already covers `T` in {1, 2, 4, 8, 31, 32, 33} and `K` in {128, 5120, 17408}) but calls the new tiled entry point.
 
-`check_q2_tiled` must NOT reuse `check_q2_graph`, which hard-codes `cols = 1024` and whose Hadamard transform would need more than Metal's 32 KB threadgroup memory at larger widths. Give it its own oracle: decode the weights with the existing `decode_q2` helper (`tests/test_bonsai25_metal.c:204`) and compute `want[t][r] = sum_k decode_q2(weight[r][k]) * x[t][k]` in double precision, then compare against the tiled entry point at `cols = 1024` plus one standalone large-K product that does not run the transform. Use the existing 2e-4 / 3e-4 relative-to-max tolerances; if the chosen precision does not meet them, change precision, never the tolerance.
+`check_q2_tiled` must NOT reuse `check_q2_graph`, which hard-codes `cols = 1024` and whose Hadamard transform would need more than Metal's 32 KB threadgroup memory at larger widths. Give it its own oracle: decode the weights with the existing `decode_q2` helper and compute `want[t][r] = sum_k decode_q2(weight[r][k]) * x[t][k]` in double precision, then compare against the tiled entry point at `cols = 1024` plus one standalone large-K product that does not run the transform. Use the existing 2e-4 / 3e-4 relative-to-max tolerances; if the chosen precision does not meet them, change precision, never the tolerance.
 
-Call both from `main` AFTER `check_pq2_products()`, because the shared weight map is created lazily inside `check_q2_graph` (`tests/test_bonsai25_metal.c:225`).
+Call both from `main` AFTER `check_pq2_products()`, because the shared weight map is created lazily inside `check_q2_graph`.
 
-Add refusal cases mirroring `check_pq2_refusals` (`:355-381`) for both tiled entries: null out/x/map, zero T/K/M, short buffers, overflowing offset and shape, `K % block != 0`, and refusal of `T <= 8` so the routing seam is itself testable.
+Add refusal cases mirroring `check_pq2_refusals` for both tiled entries: null out/x/map, zero T/K/M, short buffers, overflowing offset and shape, `K % block != 0`, and refusal of `T <= 8` so the routing seam is itself testable.
 
 Record in the test file comment that no Metal Bonsai entry accepts PTQ1_0 (type 143) and that the CUDA-only PTQ1_0 cases are unchanged.
 
@@ -76,11 +76,11 @@ Add `bonsai25_q2_0_block64` (2-byte fp16 scale plus 16 packed 2-bit bytes) and `
 
 Keep the scale read byte-wise (`block[0] | block[1] << 8` then `as_type<half>`), as the current kernel does: the weight buffer is bound at an arbitrary `inner` offset, so a `half d` struct member would introduce a 2-byte alignment requirement the existing decode deliberately avoids.
 
-Instantiate `kernel_mul_mm` with `nl = 4` for Q2_0 (64 values per block) and `nl = 8` for PQ2_0 (128), following the template's "each block_q contains 16*nl weights" rule (`metal/dense.metal:2513`) and the existing q8_0/q4_K instantiations (`:2931-2933`).
+Instantiate `kernel_mul_mm` with `nl = 4` for Q2_0 (64 values per block) and `nl = 8` for PQ2_0 (128), following the `kernel_mul_mm` template's "each block_q contains 16*nl weights" rule and the existing q8_0/q4_K instantiations in `metal/dense.metal`.
 
-Pin the element types: `simdgroup_multiply_accumulate` needs matching operand types, so the choices are all-half or all-float. Start with all-float, mirroring `kernel_mul_mm_f32_f32_full` (`metal/dense.metal:2929`), because the scalar kernel never rounds `x` and the frozen tolerances are relative-to-max. If all-float is too slow, half may be tried, but a failure of the oracle must be answered by reverting to float, not by changing a tolerance.
+Pin the element types: `simdgroup_multiply_accumulate` needs matching operand types, so the choices are all-half or all-float. Start with all-float, mirroring `kernel_mul_mm_f32_f32_full`, because the scalar kernel never rounds `x` and the frozen tolerances are relative-to-max. If all-float is too slow, half may be tried, but a failure of the oracle must be answered by reverting to float, not by changing a tolerance.
 
-Write the dispatchers by copying `ds4_gpu_glm53_matmul_bf16` (`ds4_metal.m:46886-46932`), NOT the existing Bonsai wrapper, because `kernel_mul_mm` has a different launch contract:
+Write the dispatchers by copying `ds4_gpu_glm53_matmul_bf16`, NOT the existing Bonsai wrapper, because `kernel_mul_mm` has a different launch contract:
 - buffer order is weights@1, x@2, out@3 (the template's parameter order is `args, src0, src1, dst`), not the Bonsai wrapper's out/x/weights order;
 - resolve the pipeline with `ds4_gpu_get_mul_mm_pipeline(name, bc_inp, bc_out)`, which sets the function constants; `ds4_gpu_bonsai25_dispatch` cannot be reused because it resolves by name without them;
 - `bc_inp = (K % 32) != 0`, `bc_out = (M % 64) != 0 || (T % 32) != 0`;
@@ -89,7 +89,7 @@ Write the dispatchers by copying `ds4_gpu_glm53_matmul_bf16` (`ds4_metal.m:46886
 
 Keep the same overflow and short-buffer checks as the existing `ds4_gpu_bonsai25_q2x_0_mm_tensor`, and refuse `T <= 8`.
 
-`bonsai25.metal` needs no include for the template: the Metal library is one translation unit concatenated in `ds4_gpu_full_source()` with `metal/dense.metal` before `metal/bonsai25.metal` (`ds4_metal.m:4801` vs `4823`), which is how the GLM-5.3 BF16 instantiation already works.
+`bonsai25.metal` needs no include for the template: the Metal library is one translation unit concatenated in `ds4_gpu_full_source()` with `metal/dense.metal` before `metal/bonsai25.metal`, which is how the GLM-5.3 BF16 instantiation already works.
 
 - [ ] **Step 4: Run the test to verify it passes**
 
@@ -105,7 +105,7 @@ cd .ds4/tree && git add -A && git commit -m "Tile the Bonsai Q2_0 and PQ2_0 Meta
 ### Task 2: Route prefill batches and export the patch
 
 **Files:**
-- Modify: `.ds4/tree/ds4.c` (`qwen4_gemv_rows`, around `ds4.c:61044-61060`)
+- Modify: `.ds4/tree/ds4.c` (`qwen4_gemv_rows`)
 - Test: `.ds4/tree/tests/test_bonsai25_metal.c`
 - Create: `patches/qwen35/0031-Tile-the-Bonsai-Q2_0-and-PQ2_0-Metal-prefill.patch`
 
