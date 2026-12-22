@@ -61,7 +61,7 @@ In `tests/test_bonsai25_metal.c`, add `check_q2_tiled` and `check_pq2_tiled`.
 
 Call both from `main` AFTER `check_pq2_products()`, because the shared weight map is created lazily inside `check_q2_graph`.
 
-Add refusal cases mirroring `check_pq2_refusals` (`:355-381`) for both tiled entries: null out/x/map, zero T/K/M, short buffers, overflowing offset and shape, `K % block != 0`, and refusal of `T <= 8` so the routing seam is itself testable.
+Add refusal cases mirroring `check_pq2_refusals` for both tiled entries: null out/x/map, zero T/K/M, short buffers, overflowing offset and shape, `K % block != 0`, and refusal of `T <= 8` so the routing seam is itself testable.
 
 Record in the test file comment that no Metal Bonsai entry accepts PTQ1_0 (type 143) and that the CUDA-only PTQ1_0 cases are unchanged.
 
