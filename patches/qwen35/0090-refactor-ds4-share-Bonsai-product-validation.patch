@@ -10,10 +10,10 @@ Retire-when: upstream shares Bonsai product validation
 Carried-commits: none (authored here)
 ---
  ds4.c                       |   9 +--
- ds4_metal.m                 |  63 ++++++++++---------
+ ds4_metal.m                 |  63 ++++++++++--------
  metal/bonsai25.metal        |  44 +++++++------
- tests/test_bonsai25_metal.c | 121 ++++++++++++++++--------------------
- 4 files changed, 120 insertions(+), 117 deletions(-)
+ tests/test_bonsai25_metal.c | 124 +++++++++++++++++-------------------
+ 4 files changed, 123 insertions(+), 117 deletions(-)
 
 diff --git a/ds4.c b/ds4.c
 index dccac928..b49f8aa1 100644
@@ -51,7 +51,7 @@ index dccac928..b49f8aa1 100644
                                               n_tok, (uint32_t)in_dim, (uint32_t)out_dim);
          break;
 diff --git a/ds4_metal.m b/ds4_metal.m
-index bf175e2c..149a67d2 100644
+index 6bea909a..da0e1184 100644
 --- a/ds4_metal.m
 +++ b/ds4_metal.m
 @@ -55749,31 +55749,46 @@ int ds4_gpu_bonsai25_transform_rows_tensor(ds4_gpu_tensor *out, const ds4_gpu_te
@@ -116,7 +116,7 @@ index bf175e2c..149a67d2 100644
          return 0;
      }
      const uint64_t groups = (uint64_t)((M + 3u) / 4u) * ((T + 7u) / 8u);
-@@ -55806,28 +55821,20 @@ static int ds4_gpu_bonsai25_q2x_0_tiled_tensor(ds4_gpu_tensor *out, const ds4_gp
+@@ -55808,28 +55823,20 @@ static int ds4_gpu_bonsai25_q2x_0_tiled_tensor(ds4_gpu_tensor *out, const ds4_gp
          const void *map, uint64_t size, uint64_t off, uint32_t T, uint32_t K, uint32_t M,
          uint32_t block_elems, uint32_t block_bytes, const char *name) {
      if (!g_initialized && !ds4_gpu_init()) return 0;
@@ -250,10 +250,10 @@ index b6abda4a..af82e0f9 100644
  
  struct bonsai25_mtp_stage_args {
 diff --git a/tests/test_bonsai25_metal.c b/tests/test_bonsai25_metal.c
-index 2dcd00b0..96d00b4b 100644
+index 2dcd00b0..ea69f7d2 100644
 --- a/tests/test_bonsai25_metal.c
 +++ b/tests/test_bonsai25_metal.c
-@@ -287,11 +287,18 @@ static void check_q2_graph(uint32_t tokens, int fault) {
+@@ -287,11 +287,21 @@ static void check_q2_graph(uint32_t tokens, int fault) {
      free(weights);
  }
  
@@ -264,6 +264,9 @@ index 2dcd00b0..96d00b4b 100644
      for (size_t i = 0; i < sizeof(counts) / sizeof(counts[0]); i++) check_q2_graph(counts[i], 0);
      check_q2_graph(2, 1);
      check_q2_graph(2, 2);
++    setenv("DS4_BONSAI25_COEFF_OFF", "0", 1);
++    check_q2_graph(2, 0);
++    check_pq2_product(2, 5120, 0);
 +    setenv("DS4_BONSAI25_COEFF_OFF", "1", 1);
 +    check_q2_graph(2, 0);
 +    check_pq2_product(2, 128, 1);
@@ -272,7 +275,7 @@ index 2dcd00b0..96d00b4b 100644
  }
  
  static void pack_pq2(uint8_t *packed, uint32_t rows, uint32_t cols, int recorded) {
-@@ -317,8 +324,11 @@ static void pack_pq2(uint8_t *packed, uint32_t rows, uint32_t cols, int recorded
+@@ -317,8 +327,11 @@ static void pack_pq2(uint8_t *packed, uint32_t rows, uint32_t cols, int recorded
      if (recorded) memcpy(packed, recorded_row, sizeof(recorded_row));
  }
  
@@ -286,7 +289,7 @@ index 2dcd00b0..96d00b4b 100644
      const uint64_t row_bytes = (uint64_t)(cols / 128u) * 34u;
      const uint64_t packed_bytes = row_bytes * rows;
      require(q2_weight_map != NULL && q2_weight_map_bytes >= packed_bytes, "PQ2_0 mapped weight capacity");
-@@ -333,9 +343,8 @@ static void check_pq2_product(uint32_t tokens, uint32_t cols, int recorded) {
+@@ -333,9 +346,8 @@ static void check_pq2_product(uint32_t tokens, uint32_t cols, int recorded) {
      }
      ds4_gpu_tensor *gx = upload(xf, (uint64_t)tokens * cols);
      ds4_gpu_tensor *go = ds4_gpu_tensor_alloc((uint64_t)tokens * rows * sizeof(float));
@@ -298,7 +301,7 @@ index 2dcd00b0..96d00b4b 100644
      require(ds4_gpu_tensor_read(go, 0, got, (uint64_t)tokens * rows * sizeof(float)) != 0,
              "PQ2_0 product readback");
      for (uint32_t t = 0; t < tokens; t++) {
-@@ -343,7 +352,7 @@ static void check_pq2_product(uint32_t tokens, uint32_t cols, int recorded) {
+@@ -343,7 +355,7 @@ static void check_pq2_product(uint32_t tokens, uint32_t cols, int recorded) {
                                             want + (uint64_t)t * rows, rows, cols),
                  "independent PQ2_0 reference");
      }
@@ -307,7 +310,7 @@ index 2dcd00b0..96d00b4b 100644
      ds4_gpu_tensor_free(go);
      ds4_gpu_tensor_free(gx);
      free(got);
-@@ -438,8 +447,7 @@ static void check_mtp_stage(void) {
+@@ -438,8 +450,7 @@ static void check_mtp_stage(void) {
  /* Tiled prefill products, checked against the same independent decoders as
   * the scalar kernel. No Metal Bonsai entry accepts PTQ1_0 (type 143), and the
   * CUDA-only PTQ1_0 cases are unchanged. */
@@ -317,7 +320,7 @@ index 2dcd00b0..96d00b4b 100644
      const uint64_t packed_bytes = (uint64_t)rows * (cols / 64u) * 18u;
      require(q2_weight_map != NULL && q2_weight_map_bytes >= packed_bytes, "Q2_0 tiled map capacity");
      double *weights = allocate((uint64_t)rows * cols * sizeof(double));
-@@ -479,42 +487,15 @@ static void check_q2_tiled(uint32_t tokens, uint32_t cols) {
+@@ -479,42 +490,15 @@ static void check_q2_tiled(uint32_t tokens, uint32_t cols) {
      free(weights);
  }
  
@@ -367,7 +370,7 @@ index 2dcd00b0..96d00b4b 100644
      const uint32_t tokens = 9, cols = 128, rows = 4;
      float x[tokens * cols];
      for (uint32_t i = 0; i < tokens * cols; i++) x[i] = random_float();
-@@ -522,52 +503,60 @@ static void check_tiled_refusals(void) {
+@@ -522,52 +506,60 @@ static void check_tiled_refusals(void) {
      ds4_gpu_tensor *go = ds4_gpu_tensor_alloc(tokens * rows * sizeof(float));
      ds4_gpu_tensor *small = ds4_gpu_tensor_alloc(sizeof(float));
      require(go && small, "tiled refusal allocations");
