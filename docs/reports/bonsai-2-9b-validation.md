@@ -8,7 +8,7 @@ Status: accepted for the pinned Metal PQ2_0 artifact. Live Metal evidence is rec
 | --- | --- |
 | Base stack | PR #90 head `008e242dfa4bc26385ce4ef495d5924d1e582f35` (contains #51 and #52) |
 | Upstream ds4 pin | `f9d70f7b2b962523c4d93624d1ff1651153031df` |
-| qwen35 patch count | 118 |
+| qwen35 patch count | 119 |
 | Python | 3.14.10 |
 | Compiler | Apple clang 21.1.8 in devenv; PrismML runtime built with AppleClang 21.0.0 |
 | Host | macOS 27.3 (26C62), Apple M5 Max (40 cores, 128 GiB), Metal 4 |
@@ -188,6 +188,35 @@ Observed:
   is required. For comparison, the earlier default 8192-token workspace
   measured 3,226,763,264 bytes RSS and 4,443,737,616 bytes peak footprint
   before patch `0117`.
+
+### Post-live 9B optimizations (patch 0119)
+
+Two follow-up optimizations are recorded in patch `0119`:
+
+- **Shared Bonsai transforms.** Same-width, same-transform-mode projections
+  now transform one activation buffer once: GDN `qkv` + `gate`, full-attention
+  `q`/`k`/`v`, and FFN `gate` + `up`. The transform launches per decode token
+  fell from **201 to 129**, and the existing scratch buffer is reused with no
+  new allocation.
+- **No 2–8 token prefill tail.** Chunk scheduling now leaves nine tokens in
+  the last chunk instead of a 2–8 token remainder for Bonsai 2 9B, avoiding
+  the slow coefficient kernel on tiny tails. Other model variants keep their
+  existing chunking.
+
+Measured on the same Apple M5 Max with the 2056-token prompt, 256 greedy
+tokens, and `ctx=3072`:
+
+| Metric | Before | After |
+| --- | ---: | ---: |
+| Prefill tok/s (median, range) | 678.78 (641.97–697.73) | 720.66 (705.13–730.85) |
+| Decode tok/s (median, range) | 100.28 (94.41–103.81) | 111.81 (110.81–112.86) |
+| Transform launches per decode token | 201 | 129 |
+
+Greedy 64-token output was byte-identical before and after on both the
+2048-token and 2056-token prompts. The live Satyrn Metal fixture passed
+**7 tests in 24.45s**; native host/Metal/MTP and Qwen35 oracle targets passed,
+including `test-bonsai25-mtp-metal` against the pinned 27B PQ2_0 MTP artifact.
+The TensorOps MPP routes remain opt-in and are not enabled by this patch.
 
 ### Scope and remaining limitations
 

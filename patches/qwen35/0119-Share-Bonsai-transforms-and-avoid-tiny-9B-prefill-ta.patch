@@ -1,0 +1,258 @@
+From Mon Sep 17 00:00:00 2001
+From: pauleveritt <pauleveritt@me.com>
+Date: Wed, 23 Dec 2026 18:31:07 -0500
+Subject: [PATCH 119] Share Bonsai transforms and avoid tiny 9B prefill
+ tails
+
+The 9B graph now transforms one activation buffer for each same-width, same-mode projection group (QKV/gate, q/k/v, FFN gate/up), reducing decode transform launches from 201 to 129 per token with identical output. It also avoids leaving a 2-8 token prefill tail, which previously used the slow coefficient kernel, by reducing the preceding 9B chunk to leave nine tokens. Host tests cover the eligibility and chunk policy rules.
+
+Upstream: not offered, fork only
+Retire-when: upstream shares Bonsai transforms and routes small prefill tails efficiently
+Carried-commits: none (authored here)
+---
+ ds4.c                      | 89 ++++++++++++++++++++++++++++++--------
+ tests/test_bonsai25_host.c | 52 ++++++++++++++++++++++
+ 2 files changed, 124 insertions(+), 17 deletions(-)
+
+diff --git a/ds4.c b/ds4.c
+index 7b98bb72..f7e36ed7 100644
+--- a/ds4.c
++++ b/ds4.c
+@@ -1183,6 +1183,20 @@ static uint32_t qwen4_prefill_chunk_resolve(uint32_t ctx, uint32_t requested) {
+     return chunk > ctx ? ctx : chunk;
+ }
+ 
++/* The 9B Bonsai coefficient product is efficient for one row and the tiled
++ * product takes over above eight rows, but T=2..8 pays the coefficient
++ * kernel's fixed cost for a tiny tail. Leave nine tokens in the last chunk
++ * instead of creating a 2-8 token remainder. Other variants keep their
++ * existing chunk boundaries. */
++static uint32_t qwen4_prefill_chunk_for_remaining(uint32_t remaining, uint32_t cap) {
++    uint32_t chunk = remaining > cap ? cap : remaining;
++    if (DS4_MODEL_VARIANT == DS4_VARIANT_BONSAI2_9B && remaining > cap && cap > 9u) {
++        const uint32_t tail = remaining - chunk;
++        if (tail >= 2u && tail <= 8u) chunk = remaining - 9u;
++    }
++    return chunk;
++}
++
+ static ds4_context_memory qwen4_graph_memory_estimate(uint32_t ctx, uint32_t prefill_chunk) {
+     ds4_context_memory m = {0};
+     /* Match the bounded graph workspace, including CPU staging. This API
+@@ -7890,6 +7904,20 @@ static int64_t bonsai25_sign_offset_of(uint64_t width) {
+     return -1;
+ }
+ 
++/* A group may share one transformed activation row when every weight uses
++ * the same Bonsai transform width and permutation mode. Transform output is
++ * deterministic for a given x and sign vector, so sharing is bit-identical to
++ * transforming each weight in turn. */
++static bool qwen4_bonsai_shared_transform_eligible(const ds4_tensor *const *ws, uint32_t count) {
++    if (!ws || count < 2u || !ws[0] || !ws[0]->bonsai_transform) return false;
++    for (uint32_t i = 1u; i < count; i++) {
++        if (!ws[i] || ws[i]->bonsai_transform != ws[0]->bonsai_transform ||
++            ws[i]->dim[0] != ws[0]->dim[0]) return false;
++    }
++    return true;
++}
++
++
+ typedef struct {
+     uint64_t rows;
+     uint64_t cols;
+@@ -63569,8 +63597,9 @@ static bool bonsai25_graph_transform(const ds4_qwen4_gpu_graph *g, const ds4_ten
+ 
+ /* A matvec of the graph's forward in progress: under a qwen35 verify, its
+  * mode's kernels; otherwise qwen4_gemv. */
+-static bool qwen4_graph_gemv_route(const ds4_qwen4_gpu_graph *g, ds4_gpu_tensor *out, const ds4_model *m,
+-                             const ds4_tensor *w, const ds4_gpu_tensor *x, uint32_t n_tok, bool use_mpp) {
++static bool qwen4_graph_gemv_route_prepared(const ds4_qwen4_gpu_graph *g, ds4_gpu_tensor *out,
++                             const ds4_model *m, const ds4_tensor *w, const ds4_gpu_tensor *x,
++                             uint32_t n_tok, bool use_mpp, bool xform_ready) {
+     if (g->bonsai_signs && w->bonsai_transform) {
+ #if !defined(__APPLE__)
+         /* The forward ternary projection can take the fused transform-and-Q8
+@@ -63604,7 +63633,7 @@ static bool qwen4_graph_gemv_route(const ds4_qwen4_gpu_graph *g, ds4_gpu_tensor
+             return false;
+         }
+ #endif
+-        if (!bonsai25_graph_transform(g, w, x, n_tok)) return false;
++        if (!xform_ready && !bonsai25_graph_transform(g, w, x, n_tok)) return false;
+         x = g->bonsai_xform;
+     }
+ #if !defined(__APPLE__)
+@@ -63640,6 +63669,24 @@ static bool qwen4_graph_gemv_route(const ds4_qwen4_gpu_graph *g, ds4_gpu_tensor
+     return qwen4_gemv_rows(out, m, w, x, n_tok, 0u, g->qwen35_verify_now);
+ }
+ 
++static bool qwen4_graph_gemv_route(const ds4_qwen4_gpu_graph *g, ds4_gpu_tensor *out, const ds4_model *m,
++                             const ds4_tensor *w, const ds4_gpu_tensor *x, uint32_t n_tok, bool use_mpp) {
++    return qwen4_graph_gemv_route_prepared(g, out, m, w, x, n_tok, use_mpp, false);
++}
++
++static bool qwen4_graph_gemv_shared_transform(const ds4_qwen4_gpu_graph *g,
++        ds4_gpu_tensor *const *outs, const ds4_model *m, const ds4_tensor *const *ws,
++        const ds4_gpu_tensor *x, uint32_t n_tok, const bool *use_mpps, uint32_t count) {
++    if (!outs || !ws || count == 0u) return false;
++    const bool shared = g->bonsai_signs && qwen4_bonsai_shared_transform_eligible(ws, count);
++    if (shared && !bonsai25_graph_transform(g, ws[0], x, n_tok)) return false;
++    for (uint32_t i = 0u; i < count; i++) {
++        const bool use_mpp = use_mpps ? use_mpps[i] : false;
++        if (!qwen4_graph_gemv_route_prepared(g, outs[i], m, ws[i], x, n_tok, use_mpp, shared)) return false;
++    }
++    return true;
++}
++
+ static bool qwen4_graph_gemv(const ds4_qwen4_gpu_graph *g, ds4_gpu_tensor *out, const ds4_model *m,
+                              const ds4_tensor *w, const ds4_gpu_tensor *x, uint32_t n_tok) {
+     return qwen4_graph_gemv_route(g, out, m, w, x, n_tok, false);
+@@ -63839,9 +63886,11 @@ static bool qwen4_graph_linear_encode(ds4_qwen4_gpu_graph *g, const ds4_model *m
+     }
+     const bool qkv_mpp = T >= 32u && bonsai25_mpp_requested("DS4_BONSAI25_QKV_MPP");
+     const bool recurrent_mpp = T >= 32u && bonsai25_mpp_requested("DS4_BONSAI25_RECURRENT_MPP");
+-    if (!paired && !(qwen4_graph_gemv_route(g, g->qkv, m, l->lin_qkv, g->mixed, T, qkv_mpp) &&
+-          qwen4_graph_gemv_route(g, g->z, m, l->lin_gate, g->mixed, T, recurrent_mpp))) {
+-        return false;
++    if (!paired) {
++        ds4_gpu_tensor *outs[2] = { g->qkv, g->z };
++        const ds4_tensor *ws[2] = { l->lin_qkv, l->lin_gate };
++        const bool mpps[2] = { qkv_mpp, recurrent_mpp };
++        if (!qwen4_graph_gemv_shared_transform(g, outs, m, ws, g->mixed, T, mpps, 2u)) return false;
+     }
+     bool ok;
+     if (qwen4_graph_fused(g, T)) {
+@@ -64544,11 +64593,12 @@ static bool qwen35_graph_attn_prefix_encode(ds4_qwen4_gpu_graph *g, const ds4_mo
+                                             const ds4_layer_weights *l, uint32_t T) {
+     const uint32_t E = DS4_N_EMBD;
+     const bool use_mpp = T >= 32u && bonsai25_mpp_requested("DS4_BONSAI25_FULL_ATTN_MPP");
++    ds4_gpu_tensor *outs[3] = { g->qg, g->kp, g->vp };
++    const ds4_tensor *ws[3] = { l->attn_q, l->attn_k, l->attn_v };
++    const bool mpps[3] = { use_mpp, use_mpp, use_mpp };
+     return qwen35_graph_rms_norm_weight_rows(g->mixed, g->R, m, l->attn_norm->abs_offset,
+                                              E, T, DS4_RMS_EPS) &&
+-           qwen4_graph_gemv_route(g, g->qg, m, l->attn_q, g->mixed, T, use_mpp) &&
+-           qwen4_graph_gemv_route(g, g->kp, m, l->attn_k, g->mixed, T, use_mpp) &&
+-           qwen4_graph_gemv_route(g, g->vp, m, l->attn_v, g->mixed, T, use_mpp);
++           qwen4_graph_gemv_shared_transform(g, outs, m, ws, g->mixed, T, mpps, 3u);
+ }
+ 
+ /* Decode island 3.  Same contract as the other islands: capture once, replay
+@@ -65106,9 +65156,14 @@ static bool qwen35_graph_mlp_tail_encode(ds4_qwen4_gpu_graph *g, const ds4_model
+                   gate->bonsai_mpp_half_weights_fit, up->bonsai_mpp_half_weights_fit) != 0;
+     }
+ #endif
+-    return (paired ||
+-            (qwen4_graph_gemv_route(g, g->ffn_gate, m, l->ffn_gate, g->mixed, T, ffn_mpp) &&
+-             qwen4_graph_gemv_route(g, g->ffn_up, m, l->ffn_up, g->mixed, T, ffn_mpp))) &&
++    bool gate_up_ok = paired;
++    if (!paired) {
++        ds4_gpu_tensor *outs[2] = { g->ffn_gate, g->ffn_up };
++        const ds4_tensor *ws[2] = { l->ffn_gate, l->ffn_up };
++        const bool mpps[2] = { ffn_mpp, ffn_mpp };
++        gate_up_ok = qwen4_graph_gemv_shared_transform(g, outs, m, ws, g->mixed, T, mpps, 2u);
++    }
++    return gate_up_ok &&
+            ds4_gpu_swiglu_tensor(g->ffn_mid, g->ffn_gate, g->ffn_up, T * F, 0.0f, 1.0f) != 0 &&
+            qwen4_graph_gemv_route(g, g->blk, m, l->ffn_down, g->ffn_mid, T, ffn_mpp);
+ }
+@@ -66186,8 +66241,8 @@ static int generate_qwen4_metal_argmax(
+     const double t_prefill0 = now_sec();
+     bool ok = true;
+     for (int i = 0; i < prompt->len && ok;) {
+-        uint32_t chunk = (uint32_t)(prompt->len - i);
+-        if (chunk > g->cap_tokens) chunk = g->cap_tokens;
++        const uint32_t chunk = qwen4_prefill_chunk_for_remaining((uint32_t)(prompt->len - i),
++                                                                 g->cap_tokens);
+         ok = qwen4_graph_forward_tokens(g, model, weights, prompt->v + i, chunk,
+                                         i + (int)chunk == prompt->len ? logits : NULL, false);
+         i += (int)chunk;
+@@ -75212,7 +75267,7 @@ static int qwen4_first_token_test(const ds4_model *model, const ds4_vocab *vocab
+             if (p_len == 0 || ln == 0) continue;
+             bool fok = true;
+             for (uint32_t p = 0; p < p_len && fok;) {
+-                const uint32_t n = p_len - p < g->cap_tokens ? p_len - p : g->cap_tokens;
++                const uint32_t n = qwen4_prefill_chunk_for_remaining(p_len - p, g->cap_tokens);
+                 float *dst = bar ? (p + n == p_len ? out : NULL) :
+                                    out + (uint64_t)p * DS4_N_VOCAB;
+                 fok = qwen4_graph_forward_tokens(g, model, weights, lseq + p, n,
+@@ -83865,8 +83920,8 @@ static int ds4_session_sync_internal(ds4_session *s, const ds4_tokens *prompt, c
+                 prefill_rc = DS4_SESSION_SYNC_INTERRUPTED;
+                 break;
+             }
+-            uint32_t chunk = (uint32_t)(prompt->len - i);
+-            if (chunk > s->qwen4_graph.cap_tokens) chunk = s->qwen4_graph.cap_tokens;
++            const uint32_t chunk = qwen4_prefill_chunk_for_remaining((uint32_t)(prompt->len - i),
++                                                                     s->qwen4_graph.cap_tokens);
+             /* Progress callbacks may persist this frontier, and cancellation
+              * may leave it as the live session. Every completed chunk needs
+              * its own logits as well as recurrent/KV state. */
+diff --git a/tests/test_bonsai25_host.c b/tests/test_bonsai25_host.c
+index 22e6ff43..c4f57430 100644
+--- a/tests/test_bonsai25_host.c
++++ b/tests/test_bonsai25_host.c
+@@ -2606,6 +2606,56 @@ static void check_bonsai9b_prefill_chunk_default(void) {
+     g_ds4_shape = saved;
+ }
+ 
++static void check_bonsai9b_prefill_tail_policy(void) {
++    ds4_shape saved = g_ds4_shape;
++    g_ds4_shape = DS4_SHAPE_QWEN35;
++    g_ds4_shape.variant = DS4_VARIANT_BONSAI2_9B;
++    expect(qwen4_prefill_chunk_for_remaining(2056u, 2048u) == 2047u,
++           "a 2-8 token prefill tail is avoided by leaving nine tokens");
++    expect(qwen4_prefill_chunk_for_remaining(2050u, 2048u) == 2041u,
++           "a two-token tail is avoided by leaving nine tokens");
++    expect(qwen4_prefill_chunk_for_remaining(2049u, 2048u) == 2048u,
++           "a one-token tail keeps the single-row decode path");
++    expect(qwen4_prefill_chunk_for_remaining(2048u, 2048u) == 2048u,
++           "an exact chunk is unchanged");
++    expect(qwen4_prefill_chunk_for_remaining(2058u, 2048u) == 2048u,
++           "a ten-token tail keeps the tiled prefill path");
++    expect(qwen4_prefill_chunk_for_remaining(4889u, 2048u) == 2048u,
++           "a long prompt keeps full leading chunks");
++    expect(qwen4_prefill_chunk_for_remaining(18u, 10u) == 9u,
++           "a small non-default chunk also avoids a 2-8 token tail");
++    g_ds4_shape.variant = DS4_VARIANT_BONSAI25;
++    expect(qwen4_prefill_chunk_for_remaining(2056u, 2048u) == 2048u,
++           "Bonsai 2.5 keeps its existing chunking");
++    g_ds4_shape.variant = DS4_VARIANT_QWEN35;
++    expect(qwen4_prefill_chunk_for_remaining(2056u, 2048u) == 2048u,
++           "dense Qwen keeps its existing chunking");
++    g_ds4_shape = saved;
++}
++
++static void check_bonsai_shared_transform_eligibility(void) {
++    ds4_tensor a = {0}, b = {0}, narrow = {0}, grouped = {0}, plain = {0};
++    a.ndim = 2; a.dim[0] = 4096u; a.bonsai_transform = 1u;
++    b = a;
++    narrow = a; narrow.dim[0] = 12288u;
++    grouped = a; grouped.bonsai_transform = 3u;
++    plain = a; plain.bonsai_transform = 0u;
++    const ds4_tensor *pair[2] = {&a, &b};
++    const ds4_tensor *mixed[2] = {&a, &narrow};
++    const ds4_tensor *grouped_pair[2] = {&a, &grouped};
++    const ds4_tensor *plain_pair[2] = {&a, &plain};
++    expect(qwen4_bonsai_shared_transform_eligible(pair, 2u),
++           "equal-width forward weights share one transform");
++    expect(!qwen4_bonsai_shared_transform_eligible(pair, 1u),
++           "a single weight does not create a shared transform");
++    expect(!qwen4_bonsai_shared_transform_eligible(mixed, 2u),
++           "weights with different input widths do not share a transform");
++    expect(!qwen4_bonsai_shared_transform_eligible(grouped_pair, 2u),
++           "grouped and ungrouped transforms are never shared");
++    expect(!qwen4_bonsai_shared_transform_eligible(plain_pair, 2u),
++           "untransformed weights are never shared");
++}
++
+ /* The rounded TensorOps prefill setter is a Metal kernel choice. A host
+  * build has no Metal device, so it refuses every request. */
+ static void check_mpp_rounded_setter(void) {
+@@ -2656,6 +2706,8 @@ int main(void) {
+     check_real_bonsai9b_metadata();
+     check_bonsai9b_presence_window();
+     check_bonsai9b_prefill_chunk_default();
++    check_bonsai9b_prefill_tail_policy();
++    check_bonsai_shared_transform_eligibility();
+     check_mpp_rounded_setter();
+     printf("all Bonsai 2.5 host tests passed\n");
+     return 0;
