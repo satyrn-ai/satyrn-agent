@@ -93,11 +93,11 @@ git diff --check
 ## Patch builds and live models
 
 The current pin is `f9d70f7b2b962523c4d93624d1ff1651153031df`. Build the
-reconstructed native tree with the ds4-py dependency at merged main commit
-`fb813a8eef1d5f2c444bedc84b5bc289e81eb7be`, which includes ds4-py #73 cooperative
-hooks and the mainline Pax lifecycle runtime. When using a separate ds4-py
-checkout for development, record its commit and library identity separately
-from live-model evidence.
+reconstructed native tree with the ds4-py dependency pinned in `pyproject.toml`.
+The merged main dependency includes ds4-py #73 cooperative hooks and the
+mainline Pax lifecycle runtime. An ordinary agent build does not need an
+external ds4-py checkout. When using a separate ds4-py checkout for development,
+record its commit and library identity separately from live-model evidence.
 
 The README remains the canonical guide for patch-series work and native builds:
 
@@ -106,9 +106,10 @@ The README remains the canonical guide for patch-series work and native builds:
 - [Build](../README.md#build)
 - [Model-backed end-to-end gate](../README.md#model-backed-end-to-end-gate)
 
-Those workflows require the relevant external ds4-py checkout, patched ds4 tree,
-or dense qwen35 GGUF. Portable quality and shell checks do not establish native
-inference correctness, live replay parity, or DFlash correctness.
+The patch workflows require a patched ds4 tree. The model-backed end-to-end gate
+also requires an external ds4-py checkout and a dense qwen35 GGUF. Portable
+quality and shell checks do not establish native inference correctness, live
+replay parity, or DFlash correctness.
 
 ## Agent package checks
 

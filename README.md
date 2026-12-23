@@ -25,6 +25,174 @@ series reconstructs the same Git tree and filesystem bytes as the former flat
 ten-patch bootstrap series, and the tools are exercised against the repo's own
 series in addition to the test suite.
 
+## Run Satyrn Agent
+
+This quickstart uses the Qwen3.8 target model on Metal and CUDA. The Metal
+command also enables DFlash, in which a drafter proposes tokens and the target
+model verifies them. Qwen DFlash currently requires Metal. The CUDA command
+uses serial decoding and does not need a drafter. The recorded Qwen DFlash
+acceptance results use Metal, and the recorded CUDA coverage includes Qwen
+serial decoding.
+
+### 1. Set up the repository
+
+Install devenv before you start. Enter the repository shell and synchronize the
+locked Python dependencies:
+
+```bash
+devenv shell
+uv sync --frozen
+```
+
+The devenv shell provides uv and the native build tools. Run the remaining
+commands from the repository root in this shell.
+
+### 2. Download and check the models
+
+Both backends need the target model. Set its path and download it at the pinned
+repository revision. The `uvx` command runs the Hugging Face CLI without
+installing another Python environment:
+
+```bash
+export MODEL_DIR="$HOME/models"
+export TARGET_MODEL="$MODEL_DIR/Qwen3.8-27B-Q4_K_M.gguf"
+mkdir -p "$MODEL_DIR"
+uvx --from huggingface-hub hf download \
+  lmstudio-community/Qwen3.8-27B-GGUF Qwen3.8-27B-Q4_K_M.gguf \
+  --revision 5a7da681f60570ab5b439a587e912d2e5eddb582 \
+  --local-dir "$MODEL_DIR"
+```
+
+Check the target model against its pinned SHA-256 hash:
+
+```bash
+printf '%s  %s\n' \
+  'e00082f779fa385cee8c68a3ec8833a75778cc87272240b942f74e0b8243e520' "$TARGET_MODEL" \
+  | sha256sum -c -
+```
+
+If you will use Metal with DFlash, set the drafter path and download its pinned
+artifact:
+
+```bash
+export DRAFTER_MODEL="$MODEL_DIR/dflash-Qwen3.8-27B-Q4_0.gguf"
+uvx --from huggingface-hub hf download \
+  ggml-org/Qwen3.8-27B-GGUF dflash-Qwen3.8-27B-Q4_0.gguf \
+  --revision a316ea527fde32c12487be7574e2db5ac2ad2a7e \
+  --local-dir "$MODEL_DIR"
+printf '%s  %s\n' \
+  '0a994382adf17c720c9e5d4292f57344f3b445f058d3e9d5b0f601ae7d6ca3c4' "$DRAFTER_MODEL" \
+  | sha256sum -c -
+```
+
+Each `sha256sum` command must report `OK`. Do not download the drafter from the
+current `main` revision. The pinned revision contains the artifact that passes
+the corpus identity check.
+
+### 3. Build and check the native library
+
+Satyrn Agent loads a patched ds4 native library. Set a shell variable that
+keeps the library and its native interface manifest under the ignored `.ds4`
+directory:
+
+```bash
+DS4PY_HOME="$PWD/.ds4/ds4py"
+ds4-sync --model qwen35
+```
+
+The `ds4-sync` command materializes the patched source under `.ds4/tree`. Build
+only that tree with the ds4-py package pinned in `pyproject.toml`. The command
+prefixes below pass `DS4PY_HOME` only to the build and check commands. This
+keeps stock-interface session storage in its normal user directory.
+
+On macOS with Metal, run:
+
+```bash
+DS4PY_HOME="$DS4PY_HOME" uv run --frozen ds4py build --src "$PWD/.ds4/tree" --backend metal
+DS4PY_HOME="$DS4PY_HOME" uv run --frozen ds4py check
+```
+
+On Linux with CUDA, run:
+
+```bash
+DS4PY_HOME="$DS4PY_HOME" tools/ds4-cuda.sh uv run --frozen ds4py build --src "$PWD/.ds4/tree" --backend cuda
+DS4PY_HOME="$DS4PY_HOME" tools/ds4-cuda.sh uv run --frozen ds4py check
+```
+
+The build installs the library as `$DS4PY_HOME/lib/libds4.dylib` on macOS and
+`$DS4PY_HOME/lib/libds4.so` on Linux. The `ds4py check` command checks the
+native interface without opening a model.
+
+### 4. Start the agent
+
+Pax is the optional chat interface used by `--ui pax`. On macOS with Metal,
+start an interactive Pax session with:
+
+```bash
+uv run --frozen satyrn-agent \
+  --ui pax \
+  --model "$TARGET_MODEL" \
+  --lib "$DS4PY_HOME/lib/libds4.dylib" \
+  --metal \
+  --dflash on \
+  --drafter "$DRAFTER_MODEL" \
+  --think-budget 256 \
+  --seed 1 \
+  --read-only
+```
+
+On Linux with CUDA, start an interactive Pax session with:
+
+```bash
+tools/ds4-cuda.sh uv run --frozen satyrn-agent \
+  --ui pax \
+  --model "$TARGET_MODEL" \
+  --lib "$DS4PY_HOME/lib/libds4.so" \
+  --cuda \
+  --ctx 4096 \
+  --dflash off \
+  --think-budget 256 \
+  --seed 1 \
+  --read-only
+```
+
+The CUDA example uses serial decoding and a 4096-token context to reduce device
+memory use. Increasing `--ctx` also increases memory use. Replace `--ui pax`
+with `--ui stock` to use the standard interface.
+
+### 5. Fix common startup errors
+
+1. If the agent reports `ModelFileError` for `ds4flash.gguf`, start it with the
+   full launch command above. When you omit `--model`, the command looks for
+   `ds4flash.gguf` in the current directory.
+2. If the agent cannot open the native library, make sure that `DS4PY_HOME` has
+   the value from step 3 in the same shell. Check for the library under
+   `$DS4PY_HOME/lib`, and repeat the build if it is missing.
+3. If a CUDA build or launch cannot load its tools or runtime libraries, run
+   the command through `tools/ds4-cuda.sh` as shown above.
+4. If devenv reports that `cccl`, `libnvvm`, or `cuda_crt` has an unfree
+   license, the CUDA closure contains packages that are missing from the
+   tracked allowlist. Create the ignored `devenv.local.yaml` file with this
+   content:
+
+   ```yaml
+   nixpkgs:
+     permitted_unfree_packages:
+       - cuda_nvcc
+       - cuda_cudart
+       - cuda_cccl
+       - cuda_compat
+       - cuda_nvrtc
+       - libcublas
+       - cuda_sanitizer_api
+       - cccl
+       - libnvvm
+       - cuda_crt
+   ```
+
+   The local list replaces the tracked list, so it must include both sets of
+   package names. Run the CUDA command again after you save the file.
+
 ## Agent package
 
 The package uses ds4-py companion APIs at merged main commit
@@ -137,11 +305,14 @@ top_p = 1.0
 min_p = 0.0
 ```
 
+The path variables below come from [Run Satyrn Agent](#run-satyrn-agent):
+
 ```bash
-uv run satyrn-agent \
-  --model "$HOME/models/Qwen3.8-27B-Q4_K_M.gguf" \
-  --lib /absolute/path/to/libds4.dylib \
-  --metal --dflash on --think-budget 256 --seed 1 --read-only
+uv run --frozen satyrn-agent \
+  --model "$TARGET_MODEL" \
+  --lib "$DS4PY_HOME/lib/libds4.dylib" \
+  --metal --dflash on --drafter "$DRAFTER_MODEL" \
+  --think-budget 256 --seed 1 --read-only
 ```
 
 The Satyrn options are `--dflash auto|on|off`, `--drafter PATH`,
@@ -183,27 +354,8 @@ There is no `--yolo` or tool-approval option. Tools execute under ds4-py's
 unchanged tool-approval policy (ds4-py ADR 0002), with `--read-only` available
 as a workspace limit.
 
-Download both files with the Hugging Face CLI. The `--revision` option selects
-the exact repository commit.
-
-```bash
-MODEL_DIR="$HOME/models"
-mkdir -p "$MODEL_DIR"
-
-hf download lmstudio-community/Qwen3.8-27B-GGUF Qwen3.8-27B-Q4_K_M.gguf \
-  --revision 5a7da681f60570ab5b439a587e912d2e5eddb582 \
-  --local-dir "$MODEL_DIR"
-hf download ggml-org/Qwen3.8-27B-GGUF dflash-Qwen3.8-27B-Q4_0.gguf \
-  --revision a316ea527fde32c12487be7574e2db5ac2ad2a7e \
-  --local-dir "$MODEL_DIR"
-
-printf '%s  %s\n' \
-  'e00082f779fa385cee8c68a3ec8833a75778cc87272240b942f74e0b8243e520' "$MODEL_DIR/Qwen3.8-27B-Q4_K_M.gguf" \
-  '0a994382adf17c720c9e5d4292f57344f3b445f058d3e9d5b0f601ae7d6ca3c4' "$MODEL_DIR/dflash-Qwen3.8-27B-Q4_0.gguf" \
-  | shasum -a 256 -c -
-```
-
-The `shasum` command must report `OK` for both files.
+Follow [Run Satyrn Agent](#run-satyrn-agent) to download both files and check
+their SHA-256 hashes.
 
 Do not download the drafter from the current `main` revision. `ggml-org`
 updated `dflash-Qwen3.8-27B-Q4_0.gguf` on 2026-11-08. The new file has a
@@ -229,20 +381,9 @@ the test command.
 
 The stock prompt-toolkit interface remains the default. Opt in to Pax explicitly
 with `--ui pax`; Satyrn uses the same project settings, CLI precedence, native
-engine configuration, and runtime controls as the stock frontend:
-
-```bash
-uv run --frozen satyrn-agent \
-  --ui pax \
-  --model "$HOME/models/Qwen3.8-27B-Q4_K_M.gguf" \
-  --lib /absolute/path/to/libds4.dylib \
-  --metal \
-  --dflash on \
-  --drafter "$HOME/models/dflash-Qwen3.8-27B-Q4_0.gguf" \
-  --think-budget 256 \
-  --seed 1 \
-  --read-only
-```
+engine configuration, and runtime controls as the stock frontend. Follow
+[Run Satyrn Agent](#run-satyrn-agent) for complete Metal and CUDA launch
+commands.
 
 For one headless prompt, add `--non-interactive --prompt "Explain this
 repository"`, or replace the prompt with `--prompt-file PATH`. Interactive Pax
@@ -353,23 +494,43 @@ pinned upstream. Run it before committing patch changes.
 
 ### Build
 
-Building requires an external ds4-py checkout; ds4-py is not a dependency of
-this repo. Select it with `DS4PY_PROJECT`, install its environment, and expose
-its `ds4py` command:
+For an ordinary agent build, follow [Run Satyrn Agent](#run-satyrn-agent). It
+uses the ds4-py dependency pinned in `pyproject.toml`, so no external ds4-py
+checkout is required.
 
+When you develop the patch series, use `ds4-check --build` to reconstruct and
+build every checked target. Run it through uv so it can find the pinned ds4py
+executable:
+
+```bash
+uv run --frozen ds4-check --build
 ```
+
+For a CUDA build, run:
+
+```bash
+tools/ds4-cuda.sh uv run --frozen ds4-check --build --backend cuda
+```
+
+The check command runs `ds4py build --src <tree>` for each checked tree, with
+the Metal backend on macOS and the CPU backend elsewhere. You can also set
+`DS4_CHECK_BACKEND=cuda` to select CUDA. The backend is a request, not an
+inference from `PATH`. The tool builds every target, and an ambient `nvcc` must
+not retarget an unrelated build.
+
+When you develop ds4-py itself, select an external checkout with
+`DS4PY_PROJECT`, install its environment, and expose its `ds4py` command before
+running the build or release gate:
+
+```bash
 export DS4PY_PROJECT=/path/to/ds4-py
 devenv shell -- env -u UV_PROJECT_ENVIRONMENT uv sync --project "$DS4PY_PROJECT"
 devenv shell
 export PATH="$DS4PY_PROJECT/.venv/bin:$PATH"
-ds4-check --build
 ```
 
-`ds4-check --build` runs `ds4py build --src <tree>` for each checked tree, with
-the Metal backend on macOS and the CPU backend elsewhere. Pass `--backend cuda`
-or set `DS4_CHECK_BACKEND=cuda` to build for CUDA. The backend is a request, not
-an inference from `PATH`: the tool builds every target, and an ambient `nvcc`
-must not retarget an unrelated build.
+Record the external checkout's commit and library identity separately from
+live-model evidence.
 
 ### Model-backed end-to-end gate
 
