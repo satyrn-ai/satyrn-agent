@@ -15,6 +15,7 @@ from satyrn_agent.config import (
     ReasoningEffort,
     SamplingOverrides,
     SatyrnConfig,
+    ThinkBudgetConfig,
 )
 from satyrn_agent.dflash import DFlashMetrics, DFlashStep, Recorder
 from satyrn_agent.errors import ConfigurationError, DFlashError, DFlashUnavailable, MTPError
@@ -251,6 +252,60 @@ def test_bonsai2_9b_dflash_configuration_and_runtime_are_rejected() -> None:
     with pytest.raises(DFlashUnavailable, match="Bonsai 2 9B does not support DFlash"):
         wrapper.controller.set_dflash("on")
     assert wrapper.decode_step is previous
+
+
+def test_bonsai2_9b_thinking_sampling_defaults() -> None:
+    native = bonsai9b_native()
+    wrapper = satyrn_agent.open("scenario.gguf", config=SatyrnConfig(), native=native, think=ThinkMode.HIGH)
+
+    session = wrapper.session()
+
+    policy = session.engine.sampling_defaults
+    assert policy.temperature == pytest.approx(1.0)
+    assert policy.top_k == 20
+    assert policy.top_p == pytest.approx(0.95)
+    assert policy.min_p == pytest.approx(0.0)
+    assert policy.presence_penalty == pytest.approx(1.0)
+
+
+def test_bonsai2_9b_non_thinking_sampling_defaults_without_explicit_profile() -> None:
+    native = bonsai9b_native()
+    wrapper = satyrn_agent.open("scenario.gguf", config=SatyrnConfig(), native=native, think=ThinkMode.NONE)
+
+    session = wrapper.session()
+
+    policy = session.engine.sampling_defaults
+    assert policy.temperature == pytest.approx(0.7)
+    assert policy.top_k == 20
+    assert policy.top_p == pytest.approx(0.8)
+    assert policy.min_p == pytest.approx(0.0)
+    assert policy.presence_penalty == pytest.approx(1.5)
+
+
+def test_bonsai2_9b_explicit_sampling_overrides_preserve_zero_and_presence_default() -> None:
+    native = bonsai9b_native()
+    config = SatyrnConfig(
+        sampling=SamplingOverrides(temperature=0.0, top_k=0, top_p=0.0, min_p=0.0),
+    )
+    wrapper = satyrn_agent.open("scenario.gguf", config=config, native=native, think=ThinkMode.NONE)
+
+    session = wrapper.session()
+
+    policy = session.engine.sampling_defaults
+    assert (policy.temperature, policy.top_k, policy.top_p, policy.min_p) == (0.0, 0, 0.0, 0.0)
+    assert policy.presence_penalty == pytest.approx(1.5)
+
+
+def test_bonsai2_9b_think_budget_keeps_sampling_profile() -> None:
+    native = bonsai9b_native()
+    config = SatyrnConfig(think_budget=ThinkBudgetConfig(max_tokens=32, bias=2.0))
+    wrapper = satyrn_agent.open("scenario.gguf", config=config, native=native, think=ThinkMode.HIGH)
+
+    session = wrapper.session()
+
+    policy = session.engine.sampling_defaults
+    assert policy.temperature == pytest.approx(1.0)
+    assert policy.presence_penalty == pytest.approx(1.0)
 
 
 def test_bonsai2_9b_reasoning_effort_is_rejected_but_unset_works() -> None:

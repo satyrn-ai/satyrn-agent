@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from typing import TYPE_CHECKING, Self
 
 import ds4py
 from ds4py import EngineError, ThinkMode
 
 from ._native import CtypesDFlashNative
-from .capabilities.sampling import merge_sampling
+from .capabilities.sampling import bonsai2_9b_sampling_profile, merge_sampling
 from .capabilities.think_budget import THINKING_BUDGET_CLOSE, resolve_end_think
 from .config import ModelFamily, PrefillNumerics, SatyrnConfig
 from .controller import RuntimeController
@@ -93,6 +94,9 @@ class SatyrnEngine:
                 think=think,
                 sampling=self._config.sampling,
             )
+            sampling_profile = bonsai2_9b_sampling_profile(think) if model_family is ModelFamily.BONSAI2_9B else None
+            if sampling_profile is not None and self._presence_penalty is not None:
+                sampling_profile = replace(sampling_profile, presence_penalty=self._presence_penalty)
             self._controller = RuntimeController(
                 session,
                 native,
@@ -128,6 +132,7 @@ class SatyrnEngine:
                 defaults,
                 self._config.sampling,
                 self._seed,
+                profile=sampling_profile,
             )
             self._controller.initialize()
         except BaseException as error:
