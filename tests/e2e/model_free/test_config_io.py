@@ -236,6 +236,7 @@ def test_model_family_maps_known_native_variants_only() -> None:
     assert ModelFamily.from_variant(7) is ModelFamily.QWEN4_35B
     assert ModelFamily.from_variant(8) is ModelFamily.QWEN35
     assert ModelFamily.from_variant(9) is ModelFamily.BONSAI25
+    assert ModelFamily.from_variant(10) is ModelFamily.BONSAI2_9B
     with pytest.raises(ConfigurationError, match="unknown native model variant 99"):
         ModelFamily.from_variant(99)
 
@@ -382,6 +383,33 @@ def test_qwen4_mtp_policy_is_explicitly_off_or_rejected() -> None:
 def test_both_explicit_draft_systems_are_invalid_at_construction() -> None:
     with pytest.raises(ConfigurationError, match="both be on"):
         SatyrnConfig(dflash=DFlashMode.ON, drafter_path=Path("drafter.gguf"), mtp=MTPMode.ON)
+
+
+@pytest.mark.parametrize("mode", [MTPMode.AUTO, MTPMode.OFF])
+def test_bonsai2_9b_mtp_never_engages(mode: MTPMode) -> None:
+    assert _policy(SatyrnConfig(mtp=mode), family=ModelFamily.BONSAI2_9B) == ResolvedMTPPolicy(MTPMode.OFF, 0, None)
+
+
+@pytest.mark.parametrize("has_head", [True, False])
+def test_bonsai2_9b_rejects_explicit_mtp_on(has_head: bool) -> None:
+    with pytest.raises(ConfigurationError, match="Bonsai 2 9B does not support built-in MTP"):
+        _policy(SatyrnConfig(mtp=MTPMode.ON), family=ModelFamily.BONSAI2_9B, has_head=has_head)
+
+
+@pytest.mark.parametrize("has_head", [True, False])
+def test_bonsai2_9b_rejects_dflash_on(has_head: bool) -> None:
+    config = SatyrnConfig(dflash=DFlashMode.ON, drafter_path=Path("drafter.gguf"))
+
+    with pytest.raises(ConfigurationError, match="Bonsai 2 9B does not support DFlash"):
+        _policy(config, family=ModelFamily.BONSAI2_9B, has_head=has_head)
+
+
+@pytest.mark.parametrize("has_head", [True, False])
+def test_bonsai2_9b_rejects_a_sidecar_path(has_head: bool) -> None:
+    config = SatyrnConfig(drafter_path=Path("drafter.gguf"))
+
+    with pytest.raises(ConfigurationError, match="Bonsai 2 9B does not support a DFlash drafter path"):
+        _policy(config, family=ModelFamily.BONSAI2_9B, has_head=has_head)
 
 
 # --- Bonsai prefill numerics --------------------------------------------------

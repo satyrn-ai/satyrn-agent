@@ -238,6 +238,16 @@ class RuntimeController:
     ) -> tuple[DecodeStep, int | None, ResolvedMTPPolicy]:
         if self._family is ModelFamily.QWEN4_35B and requested is DFlashMode.ON:
             raise DFlashUnavailable("Qwen4-35B does not support DFlash")
+        if self._family is ModelFamily.BONSAI2_9B:
+            policy = resolve_mtp_policy(
+                replace(self._config, mtp=requested_mtp),
+                backend=self._backend,
+                model_family=self._family,
+                has_builtin_mtp=False,
+            )
+            if requested is DFlashMode.ON:
+                raise DFlashUnavailable("Bonsai 2 9B does not support DFlash")
+            return PlainStep(), _verify_off(self._native), policy
         if self._family is ModelFamily.BONSAI25:
             policy = self._resolve_mtp(engine_raw, requested_mtp)
             if requested is DFlashMode.ON:
@@ -391,6 +401,8 @@ class RuntimeController:
         return self._mtp_visible(self.state)
 
     def _mtp_visible(self, state: RuntimeState) -> bool:
+        if self._family is ModelFamily.BONSAI2_9B:
+            return False
         return (
             self._family is ModelFamily.BONSAI25
             or state.mtp_requested is not MTPMode.AUTO

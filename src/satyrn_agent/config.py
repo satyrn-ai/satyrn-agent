@@ -47,10 +47,11 @@ class ModelFamily(StrEnum):
     QWEN4_35B = "qwen4_35b"
     QWEN35 = "qwen35"
     BONSAI25 = "bonsai25"
+    BONSAI2_9B = "bonsai2_9b"
 
     @classmethod
     def from_variant(cls, variant: int) -> ModelFamily:
-        """Map the rebased Qwen4=7, dense qwen35=8, and Bonsai=9 identities.
+        """Map the rebased Qwen4=7, dense qwen35=8, Bonsai25=9, and Bonsai2 9B=10 identities.
 
         The rebased native header owns these values. Any other variant is an
         explicit configuration error rather than a model-family guess.
@@ -62,6 +63,8 @@ class ModelFamily(StrEnum):
                 return cls.QWEN35
             case 9:
                 return cls.BONSAI25
+            case 10:
+                return cls.BONSAI2_9B
             case _:
                 raise ConfigurationError(f"unknown native model variant {variant}")
 

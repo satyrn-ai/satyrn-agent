@@ -550,6 +550,27 @@ def test_mtp_explicit_on_without_a_head_preserves_pre_mutation_state(
             tui.close()
 
 
+def test_bonsai2_9b_mtp_command_is_rejected_and_footer_hidden(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    native = ScenarioFakeNative({"script": [0], "calls": [], "model_family": "bonsai2_9b"})
+    with open_harness(tmp_path, native, ["--dflash", "off"], monkeypatch, interactive=True) as harness:
+        tui = make_tui(harness)
+        controller = harness.wrappers[0].controller
+        state = controller.state
+        try:
+            assert isinstance(state.step, PlainStep)
+            assert "mtp" not in tui.footer.custom
+            with pytest.raises(ConfigurationError, match="Bonsai 2 9B does not support built-in MTP"):
+                asyncio.run(tui.commands.execute("/mtp on"))
+            assert controller.state is state
+            assert state.mtp_requested is MTPMode.AUTO
+            assert isinstance(state.step, PlainStep)
+        finally:
+            tui.close()
+
+
 def test_mtp_missing_bindings_are_reported_separately_from_dflash(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,

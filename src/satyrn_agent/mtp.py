@@ -69,28 +69,26 @@ class MTPRecorder(CounterRecorder[MTPMetrics]):
         )
 
 
-def resolve_mtp_policy(
+def _resolve_bonsai2_9b_policy(config: SatyrnConfig) -> ResolvedMTPPolicy:
+    if config.dflash is DFlashMode.ON:
+        raise ConfigurationError("Bonsai 2 9B does not support DFlash")
+    if config.drafter_path is not None:
+        raise ConfigurationError("Bonsai 2 9B does not support a DFlash drafter path")
+    if config.mtp is MTPMode.ON:
+        raise ConfigurationError("Bonsai 2 9B does not support built-in MTP")
+    return ResolvedMTPPolicy(MTPMode.OFF, 0, None)
+
+
+def _resolve_bonsai25_policy(
     config: SatyrnConfig,
     *,
     backend: str,
-    model_family: ModelFamily,
     has_builtin_mtp: bool,
 ) -> ResolvedMTPPolicy:
-    """Resolve explicit and backend defaults after the native model is known.
-
-    Bonsai never accepts the Qwen DFlash sidecar, and Qwen never enables the
-    Bonsai built-in head. AUTO only disables drafting for a plain checkpoint or
-    an unavailable backend; an explicit ON fails clearly instead.
-    """
-    if model_family is ModelFamily.BONSAI25:
-        if config.dflash is DFlashMode.ON:
-            raise ConfigurationError("Bonsai does not support DFlash")
-        if config.drafter_path is not None:
-            raise ConfigurationError("Bonsai does not support a DFlash drafter path")
-    else:
-        if config.mtp is MTPMode.ON:
-            raise ConfigurationError("built-in MTP is not supported for Qwen")
-        return ResolvedMTPPolicy(MTPMode.OFF, 0, None)
+    if config.dflash is DFlashMode.ON:
+        raise ConfigurationError("Bonsai does not support DFlash")
+    if config.drafter_path is not None:
+        raise ConfigurationError("Bonsai does not support a DFlash drafter path")
     if config.mtp is MTPMode.OFF:
         return ResolvedMTPPolicy(MTPMode.OFF, 0, None)
     if not has_builtin_mtp:
@@ -108,6 +106,28 @@ def resolve_mtp_policy(
     if config.mtp_p_min is not None:
         p_min = config.mtp_p_min
     return ResolvedMTPPolicy(MTPMode.ON, draft_tokens, p_min)
+
+
+def resolve_mtp_policy(
+    config: SatyrnConfig,
+    *,
+    backend: str,
+    model_family: ModelFamily,
+    has_builtin_mtp: bool,
+) -> ResolvedMTPPolicy:
+    """Resolve explicit and backend defaults after the native model is known.
+
+    Bonsai never accepts the Qwen DFlash sidecar, and Qwen never enables the
+    Bonsai built-in head. AUTO only disables drafting for a plain checkpoint or
+    an unavailable backend; an explicit ON fails clearly instead.
+    """
+    if model_family is ModelFamily.BONSAI2_9B:
+        return _resolve_bonsai2_9b_policy(config)
+    if model_family is ModelFamily.BONSAI25:
+        return _resolve_bonsai25_policy(config, backend=backend, has_builtin_mtp=has_builtin_mtp)
+    if config.mtp is MTPMode.ON:
+        raise ConfigurationError("built-in MTP is not supported for Qwen")
+    return ResolvedMTPPolicy(MTPMode.OFF, 0, None)
 
 
 def resolve_think_mode(
