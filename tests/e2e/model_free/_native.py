@@ -80,6 +80,7 @@ class ScenarioFakeNative(FakeNative):
                 VOCAB_SIZE,
                 is_qwen4_35b=config.get("model_family") == "qwen4_35b",
                 has_qwen4_sampling_defaults=True,
+                has_speculative=config.get("model_family") == "qwen4_35b",
             ),
         )
         self.payload_support = self.config.get("payload_support")
