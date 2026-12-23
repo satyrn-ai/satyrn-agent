@@ -176,14 +176,21 @@ def _reference_document() -> dict[str, object]:
     return cast("dict[str, object]", copy.deepcopy(bonsai_reference.load_bonsai2_9b_reference()))
 
 
-def test_checked_in_reference_is_valid_and_pending_captures() -> None:
+def test_checked_in_reference_is_valid_and_captured() -> None:
     document = bonsai_reference.load_bonsai2_9b_reference()
 
     assert bonsai_reference.is_bonsai2_9b_reference(document)
     assert document["model"]["sha256"] == "7a89ab48f5038c704480f60781f9b8d4035351f5f6beb7d11fad80001fde23f9"
-    assert document["captured"] is False
-    assert document["captures"] == []
-    assert document["tolerances"]["max_abs_logprob_delta"] is None
+    assert document["captured"] is True
+    assert [capture["prompt"] for capture in document["captures"]] == [
+        "ordinary",
+        "thinking",
+        "non-thinking",
+        "native-tool",
+        "multi-turn",
+    ]
+    assert document["tolerances"]["max_abs_logprob_delta"] == 0.12
+    assert document["tolerances"]["max_token_mismatches"] == 0
 
 
 def test_reference_rejects_identity_and_tolerance_mutations() -> None:
@@ -220,11 +227,20 @@ def test_reference_rejects_identity_and_tolerance_mutations() -> None:
 
 def test_reference_rejects_bad_capture_states_and_prompts() -> None:
     document = _reference_document()
-    document["captured"] = True
+    document["captured"] = False
+    assert not bonsai_reference.is_bonsai2_9b_reference(document)
+
+    document = _reference_document()
+    document["captures"] = []
     assert not bonsai_reference.is_bonsai2_9b_reference(document)
 
     document = _reference_document()
     document["captures"] = [{}]
+    assert not bonsai_reference.is_bonsai2_9b_reference(document)
+
+    document = _reference_document()
+    tolerances = cast("dict[str, object]", document["tolerances"])
+    tolerances["max_token_mismatches"] = None
     assert not bonsai_reference.is_bonsai2_9b_reference(document)
 
     document = _reference_document()

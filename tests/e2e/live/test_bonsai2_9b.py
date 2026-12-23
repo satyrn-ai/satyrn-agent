@@ -230,10 +230,11 @@ def test_bonsai2_9b_live_reference_tokens(bonsai29b_live_settings: Bonsai29BLive
     tolerances = reference["tolerances"]
     max_mismatches = int(tolerances["max_token_mismatches"] or 0)
     captures = {capture["prompt"]: capture for capture in reference["captures"]}
+    greedy = SatyrnConfig(sampling=SamplingOverrides(temperature=0.0, top_k=0, top_p=1.0, min_p=0.0))
     for prompt in reference["prompts"]:
         capture = captures[prompt["id"]]
         think = ThinkMode.NONE if prompt["think"] == 0 else ThinkMode.HIGH
-        with _open(bonsai29b_live_settings, SatyrnConfig(), think=think) as wrapper:
+        with _open(bonsai29b_live_settings, greedy, think=think) as wrapper:
             session = wrapper.session()
             _assert_identity(wrapper, bonsai29b_live_settings)
             observation = _run_prompt(session, prompt["prompt"], max_tokens=prompt["max_tokens"])
@@ -337,18 +338,19 @@ def test_bonsai2_9b_live_lifecycle_refusals_and_payload(
 
             await dispatch("Reply with exactly: OK")
             session = harness.runtime.model.session
-            first = _assistant_tokens(session)
+            first = _last_assistant_tokens(session)
             assert first
             saved = await harness.runtime.save()
             assert saved.session_id
+            await dispatch("Reply with exactly: OK")
+            control = _last_assistant_tokens(session)
+            assert control
             await harness.runtime.new()
             await dispatch("Reply with exactly: OK")
-            second = _assistant_tokens(harness.runtime.model.session)
-            assert second
+            assert _last_assistant_tokens(harness.runtime.model.session)
             await harness.runtime.switch(saved.session_id)
             await dispatch("Reply with exactly: OK")
-            third = _assistant_tokens(harness.runtime.model.session)
-            assert third == second
+            assert _last_assistant_tokens(harness.runtime.model.session) == control
             await harness.runtime.fork()
             assert controller._family is ModelFamily.BONSAI2_9B
             assert isinstance(wrapper.decode_step, PlainStep)
@@ -360,11 +362,10 @@ def _contains_sequence(tokens: tuple[int, ...], sequence: tuple[int, ...]) -> bo
     return any(tokens[index : index + len(sequence)] == sequence for index in range(len(tokens) - len(sequence) + 1))
 
 
-def _assistant_tokens(session: Any) -> tuple[int, ...]:
+def _last_assistant_tokens(session: Any) -> tuple[int, ...]:
     transcript = session.transcript
-    return tuple(
-        int(token)
-        for segment in transcript.segments
-        if segment.kind == "assistant"
-        for token in transcript.tokens[segment.start : segment.end]
-    )
+    assistant = [segment for segment in transcript.segments if segment.kind == "assistant"]
+    if not assistant:
+        return ()
+    last = assistant[-1]
+    return tuple(int(token) for token in transcript.tokens[last.start : last.end])

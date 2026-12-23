@@ -1,6 +1,6 @@
 # Bonsai 2 9B on Metal Validation Report
 
-Status: implementation in progress. No live model evidence is claimed yet.
+Status: accepted for the pinned Metal PQ2_0 artifact. Live Metal evidence is recorded below. MTP, DFlash, vision, PTQ1_0/Q2_0 runtime support, CUDA, KV quantization, and Tinypowers remain out of scope.
 
 ## Baseline
 
@@ -8,10 +8,10 @@ Status: implementation in progress. No live model evidence is claimed yet.
 | --- | --- |
 | Base stack | PR #90 head `008e242dfa4bc26385ce4ef495d5924d1e582f35` (contains #51 and #52) |
 | Upstream ds4 pin | `f9d70f7b2b962523c4d93624d1ff1651153031df` |
-| qwen35 patch count | 112 |
+| qwen35 patch count | 118 |
 | Python | 3.14.10 |
-| Compiler | Apple clang 21.0.0 (clang-2100.5.3.3) |
-| Host | macOS 27.3, Apple M5 Max |
+| Compiler | Apple clang 21.1.8 in devenv; PrismML runtime built with AppleClang 21.0.0 |
+| Host | macOS 27.3 (26C62), Apple M5 Max (40 cores, 128 GiB), Metal 4 |
 
 ## Target artifact and reference facts
 
@@ -81,3 +81,120 @@ Status: implementation in progress. No live model evidence is claimed yet.
   exclusions, 20K-context memory target, and live environment variables.
 - Reference captures and tolerances remain pending live Metal execution; the
   checked-in reference is intentionally marked `captured: false` until Task 8.
+
+
+## Task 8 live Metal reference and acceptance gates
+
+### Approval and identity
+
+- The user approved Task 8 live model/GPU work on 2026-12-23.
+- Downloaded artifact: `Ternary-Bonsai-2-9B-PQ2_0.gguf` from
+  `prism-ml/Ternary-Bonsai-2-9B-gguf` at revision
+  `82265ccc78ddaac4700286a35e9badcc32376dd9`; `shasum -a 256` returned
+  `7a89ab48f5038c704480f60781f9b8d4035351f5f6beb7d11fad80001fde23f9`.
+- Reference runtime: PrismML llama.cpp release `prism-b12389-d9963a7`,
+  version `0.7.0-dev (build 12389, commit d9963a723)`, commit
+  `d9963a723f05424ff5608f6484d07d3b9f70c1c1`, built with AppleClang 21.0.0 for
+  Darwin arm64.
+- Branch chain: PR #90 head `008e242dfa4bc26385ce4ef495d5924d1e582f35` plus the
+  native patches `0113` through `0118` and the agent changes.
+
+### Reference capture
+
+The PrismML server ran on Metal with the exact artifact:
+
+```bash
+llama-server -m "$HOME/models/Ternary-Bonsai-2-9B-PQ2_0.gguf" \
+  --host 127.0.0.1 --port 18089 -ngl 99 -fa on -c 20480 --jinja
+```
+
+KV cache quantization was left at the default (f16). Each capture used the
+greedy `/completion` request with the exact ds4-tokenized prompt IDs recorded
+in `tests/e2e/bonsai2_9b/reference.json` (the system preamble includes the
+empty Qwen tool block), `temperature: 0`, `seed: 1`, `repeat_penalty: 1.0`,
+`repeat_last_n: 64`, and `n_probs: 1`, with the model-card presence penalty
+(`1.0` thinking, `1.5` non-thinking). The trailing EOS token is stripped from
+the stored capture tokens. Capture lengths are 24/24/18/64/24 tokens for
+`ordinary`, `thinking`, `non-thinking`, `native-tool`, and `multi-turn`.
+
+`reference.json` records `captured: true`, runtime/build identity, prompt token
+IDs, tokens, selected log-probabilities, model SHA-256, and the pre-recorded
+tolerances (`max_token_mismatches: 0`, `max_abs_logprob_delta: 0.12`).
+PrismML selected log-probabilities are recorded from the reference runtime.
+`ds4py` does not expose per-token log-probabilities to the live harness, so
+the Satyrn live reference gate asserts token parity within the zero-mismatch
+tolerance and validates the recorded log-probability contract structurally;
+the log-probability delta remains a recorded tolerance for engines that
+expose it.
+
+### Native fixes found by the live gates
+
+- The 9B presence-penalty window now seeds from the last 64 prompt tokens when
+  generation begins, matching llama.cpp. Before this fix, `native-tool` and
+  `multi-turn` diverged from the reference. Patch `0116`; the host test covers
+  prompt seeding and eviction.
+- The 9B default prefill workspace is capped at 2048 tokens through the
+  existing prefill-chunk machinery (patch `0117`), keeping the 20K-context
+  process within the memory target while preserving the 8192 default for 27B.
+- Dense qwen35 sessions no longer enter the Qwen4 PLE prefetch path (patch
+  `0118`); that path has no PLE n-gram table for Bonsai and previously failed
+  when a prompt crossed the chunk boundary. A 4889-token prompt succeeded with
+  the default 2048 chunk after the fix.
+
+### Gate results
+
+- Reconstructed build: `ds4-check --model qwen35 --build --backend metal`
+  passed; the only warnings were the existing unused `qwen4_graph_hc_ok`,
+  `qwen4_graph_ple_conv_ok`, and `g_bw_generic_calls` warnings.
+- Native host/Metal/27B regression binaries in the reconstructed tree:
+  `test-bonsai25-host`, `test-bonsai25-metal`, `test-bonsai25-mtp`,
+  `test-qwen35-host`, and `test-qwen35-oracle` passed. The host run with
+  `DS4_BONSAI2_9B_PQ2_0_GGUF` set reported `real 9B PQ2_0
+  metadata/fingerprint/template check passed`.
+- `test-bonsai25-mtp-metal` could not run: it requires `BONSAI25_MTP_MODEL`
+  (the pinned 27B artifact is not present on this host).
+- Live Satyrn Metal fixture (context 20480):
+  `BONSAI2_9B_BACKEND=metal BONSAI2_9B_MODEL=... SATYRN_TEST_LIB=... BONSAI2_9B_CONTEXT=20480
+  devenv shell -- uv run --frozen pytest tests/e2e/live/test_bonsai2_9b.py -q`
+  passed: **7 passed in 24.96s** (21.29s on an earlier run). This covers exact variant 10 Metal identity,
+  serial `PlainStep`, thinking/non-thinking sampling, prompt matrix and
+  multi-turn behavior, native tool call, overrides and think budget,
+  deterministic reference tokens, and save/new/switch/fork payload behavior
+  with MTP/DFlash refusals.
+- Final verification: `prek run --all-files` passed; `tests/ds4_tools_test.sh`
+  passed 53/53; the model-free suite passed 599 tests at 100% branch coverage;
+  `ds4-check --model qwen35` passed with a clean reconstruction; `git diff
+  --check` passed.
+
+### 20K-context memory
+
+Method: a Python process opened the pinned 9B model with `satyrn_agent.open`
+(`backend="metal"`, `lib=~/.ds4py/lib/libds4.dylib`, `ctx=20480`, `seed=1`,
+`think=ThinkMode.NONE`), prepared `"Reply with exactly: OK"`, and generated up
+to 8 tokens; the process ran under `/usr/bin/time -l` inside `devenv shell`
+with the default 9B configuration.
+
+Observed:
+
+- Native memory diagnostic: `KV 0.63 GiB (raw 0.63 + compressed 0.00) +
+  buffers 1.32 GiB + resident model 2.24 GiB = 4.19 GiB planned`; prefill cap
+  2048 tokens. This is ds4's conservative planned allocation report.
+- Measured process peak: maximum resident set size **1,061,126,144 bytes**
+  (0.988 GiB; 1.061 GB decimal) and peak memory footprint **1,974,994,864
+  bytes** (1.839 GiB; 1.975 GB decimal).
+- The 3.1 GB target is met by the measured process peaks; no 3.5 GB exception
+  is required. For comparison, the earlier default 8192-token workspace
+  measured 3,226,763,264 bytes RSS and 4,443,737,616 bytes peak footprint
+  before patch `0117`.
+
+### Scope and remaining limitations
+
+- MTP/DFlash, vision, `reasoning_effort`, PTQ1_0/Q2_0 runtime fallback, CUDA,
+  KV quantization, and Tinypowers are not supported for Bonsai 2 9B in this
+  cycle.
+- The pinned 27B artifact is absent on this host, so
+  `test-bonsai25-mtp-metal` was not executed; the other 27B host/Metal/MTP
+  regression targets passed.
+- Per-token log-probability comparison against the PrismML capture is not
+  exposed by `ds4py`; token parity is asserted exactly and the PrismML
+  log-probabilities remain recorded in the reference contract.

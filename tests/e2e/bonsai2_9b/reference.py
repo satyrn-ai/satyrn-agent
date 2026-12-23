@@ -47,7 +47,7 @@ _MODEL_KEYS = frozenset(
 )
 _RUNTIME_KEYS = frozenset({"repository", "release", "commit"})
 _TOLERANCE_KEYS = frozenset({"max_abs_logprob_delta", "max_token_mismatches", "rationale"})
-_PROMPT_KEYS = frozenset({"id", "prompt", "think", "max_tokens"})
+_PROMPT_KEYS = frozenset({"id", "prompt", "think", "max_tokens", "prompt_token_ids"})
 _CAPTURE_KEYS = frozenset({"prompt", "token_ids", "selected_logprobs", "model_sha256", "runtime"})
 _REFERENCE_KEYS = frozenset({"format_version", "model", "runtime", "tolerances", "prompts", "captures", "captured"})
 _MODEL_SHA = "7a89ab48f5038c704480f60781f9b8d4035351f5f6beb7d11fad80001fde23f9"
@@ -83,6 +83,7 @@ class ReferencePrompt(TypedDict, closed=True):
     prompt: str
     think: int
     max_tokens: int
+    prompt_token_ids: list[int]
 
 
 class ReferenceCapture(TypedDict, closed=True):
@@ -168,7 +169,10 @@ def _is_prompt(value: object) -> TypeIs[ReferencePrompt]:
     if type(value.get("think")) is not int or value.get("think") not in {0, 1, 2, 3, 4}:
         return False
     max_tokens = value.get("max_tokens")
-    return nonnegative_int(max_tokens) and max_tokens > 0
+    if not nonnegative_int(max_tokens) or max_tokens <= 0:
+        return False
+    prompt_token_ids = value.get("prompt_token_ids")
+    return _int_list(prompt_token_ids) and len(prompt_token_ids) > 0
 
 
 def _is_capture(value: object) -> TypeIs[ReferenceCapture]:

@@ -1,0 +1,69 @@
+From Mon Sep 17 00:00:00 2001
+From: pauleveritt <pauleveritt@me.com>
+Date: Wed, 23 Dec 2026 17:20:08 -0500
+Subject: [PATCH 117] Default the Bonsai 2 9B prefill workspace to 2048
+ tokens
+
+Use the existing prefill chunk machinery to keep the 9B 20K-context workspace within the agent memory target while preserving the 8192 default for 27B and explicit environment overrides. Cover the variant defaults in the host suite.
+
+Upstream: not offered, fork only
+Retire-when: upstream has a per-variant prefill workspace default
+Carried-commits: none (authored here)
+---
+ ds4.c                      |  5 +++--
+ tests/test_bonsai25_host.c | 19 +++++++++++++++++++
+ 2 files changed, 22 insertions(+), 2 deletions(-)
+
+diff --git a/ds4.c b/ds4.c
+index 6b554eda..809b7189 100644
+--- a/ds4.c
++++ b/ds4.c
+@@ -1176,8 +1176,9 @@ static uint32_t qwen4_prefill_chunk_resolve(uint32_t ctx, uint32_t requested) {
+     uint32_t chunk = requested;
+     if (!chunk) {
+         const char *env = getenv("DS4_QWEN4_PREFILL_CHUNK");
+-        const unsigned long v = env && env[0] ? strtoul(env, NULL, 10) : 8192ul;
+-        chunk = v == 0 || v > 65536ul ? 8192u : (uint32_t)v;
++        const unsigned long fallback = DS4_MODEL_VARIANT == DS4_VARIANT_BONSAI2_9B ? 2048ul : 8192ul;
++        const unsigned long v = env && env[0] ? strtoul(env, NULL, 10) : fallback;
++        chunk = v == 0 || v > 65536ul ? (uint32_t)fallback : (uint32_t)v;
+     }
+     return chunk > ctx ? ctx : chunk;
+ }
+diff --git a/tests/test_bonsai25_host.c b/tests/test_bonsai25_host.c
+index 58a0dc18..22e6ff43 100644
+--- a/tests/test_bonsai25_host.c
++++ b/tests/test_bonsai25_host.c
+@@ -2588,6 +2588,24 @@ static void check_bonsai9b_presence_window(void) {
+     g_ds4_shape = saved;
+ }
+ 
++static void check_bonsai9b_prefill_chunk_default(void) {
++    ds4_shape saved = g_ds4_shape;
++    g_ds4_shape = DS4_SHAPE_QWEN35;
++    unsetenv("DS4_QWEN4_PREFILL_CHUNK");
++    g_ds4_shape.variant = DS4_VARIANT_BONSAI2_9B;
++    expect(qwen4_prefill_chunk_resolve(20480u, 0u) == 2048u,
++           "Bonsai 2 9B defaults to a 2048-token prefill chunk");
++    g_ds4_shape.variant = DS4_VARIANT_BONSAI25;
++    expect(qwen4_prefill_chunk_resolve(20480u, 0u) == 8192u,
++           "Bonsai 2.5 keeps the existing 8192-token prefill chunk");
++    setenv("DS4_QWEN4_PREFILL_CHUNK", "1024", 1);
++    g_ds4_shape.variant = DS4_VARIANT_BONSAI2_9B;
++    expect(qwen4_prefill_chunk_resolve(20480u, 0u) == 1024u,
++           "an explicit prefill chunk still overrides the 9B default");
++    unsetenv("DS4_QWEN4_PREFILL_CHUNK");
++    g_ds4_shape = saved;
++}
++
+ /* The rounded TensorOps prefill setter is a Metal kernel choice. A host
+  * build has no Metal device, so it refuses every request. */
+ static void check_mpp_rounded_setter(void) {
+@@ -2637,6 +2655,7 @@ int main(void) {
+     check_real_ptq1_0_metadata();
+     check_real_bonsai9b_metadata();
+     check_bonsai9b_presence_window();
++    check_bonsai9b_prefill_chunk_default();
+     check_mpp_rounded_setter();
+     printf("all Bonsai 2.5 host tests passed\n");
+     return 0;

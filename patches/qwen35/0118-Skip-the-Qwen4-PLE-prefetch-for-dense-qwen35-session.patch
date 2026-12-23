@@ -1,0 +1,27 @@
+From Mon Sep 17 00:00:00 2001
+From: pauleveritt <pauleveritt@me.com>
+Date: Wed, 23 Dec 2026 17:23:47 -0500
+Subject: [PATCH 118] Skip the Qwen4 PLE prefetch for dense qwen35 sessions
+
+qwen35 models have no PLE n-gram table, so the Qwen4 prefetch path failed when a prompt exceeded the prefill chunk. Disable that prefetch for dense qwen35 sessions and keep the regular qwen35 staged path. Verified with the 9B model on a 4889-token prompt at a 2048-token prefill chunk.
+
+Upstream: not offered, fork only
+Retire-when: qwen35 has its own prefetch path or qwen4 prefetch checks the model family
+Carried-commits: none (authored here)
+---
+ ds4.c | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/ds4.c b/ds4.c
+index 809b7189..7b98bb72 100644
+--- a/ds4.c
++++ b/ds4.c
+@@ -83842,7 +83842,7 @@ static int ds4_session_sync_internal(ds4_session *s, const ds4_tokens *prompt, c
+                                         DS4_N_EMBD * sizeof(float);
+         /* One next-chunk buffer at most; skip tiny chunks where thread startup
+          * outweighs the disk read and large chunks that add memory pressure. */
+-        if (!getenv("DS4_QWEN4_NO_PLE_PREFETCH") &&
++        if (!ds4_model_is_qwen35() && !getenv("DS4_QWEN4_NO_PLE_PREFETCH") &&
+             prompt->len - start > (int)s->qwen4_graph.cap_tokens &&
+             s->qwen4_graph.cap_tokens >= 256u && prefetch_bytes <= 128u * 1024u * 1024u) {
+             prefetch.rows = malloc((size_t)prefetch_bytes);

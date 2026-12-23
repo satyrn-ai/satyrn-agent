@@ -391,6 +391,14 @@ The live fixture is environment-gated and uses `BONSAI2_9B_BACKEND=metal`,
 `BONSAI2_9B_CONTEXT` (default 20480). See
 [tests/e2e/README.md](tests/e2e/README.md) for the acceptance command.
 
+Recorded live evidence on macOS 27.3 / Apple M5 Max: the reconstructed Metal
+build and the 7-test live fixture pass at context 20480 with the pinned
+PrismML `prism-b12389-d9963a7` reference tokens (zero token mismatches). Peak
+process memory at `ctx=20480` is 1,061,126,144 bytes maximum RSS and
+1,974,994,864 bytes peak footprint, below the 3.1 GB target. The exact
+reference captures, native fixes, gate results, and remaining limitations are
+in [docs/reports/bonsai-2-9b-validation.md](docs/reports/bonsai-2-9b-validation.md).
+
 ## Layout
 
 - `src/satyrn_agent/` — typed downstream engine factory, optional native

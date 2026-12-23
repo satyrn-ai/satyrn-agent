@@ -451,9 +451,10 @@ The fixture hash-checks the pinned PQ2_0 artifact against
 `tests/e2e/bonsai2_9b/corpus.json`, asserts the Metal variant 10 identity and
 `PlainStep`, checks the thinking/non-thinking sampling profiles, prompt, tool,
 multi-turn, sampling-override, think-budget, payload/fork, and MTP/DFlash
-refusal paths, and compares deterministic tokens with the reference contract
-once `tests/e2e/bonsai2_9b/reference.json` is captured. The source-only
-`Bonsai 2 9B` scope excludes MTP, DFlash, vision, PTQ1_0/Q2_0 runtime support,
-CUDA, and KV quantization. The 20K-context memory target is 3.1 GB (3.5 GB
-accepted with an explicit recorded exception); no live evidence is claimed
-until it is recorded in `docs/reports/bonsai-2-9b-validation.md`.
+refusal paths, and compares deterministic tokens with the captured
+`tests/e2e/bonsai2_9b/reference.json` contract. The source-only `Bonsai 2 9B`
+scope excludes MTP, DFlash, vision, PTQ1_0/Q2_0 runtime support, CUDA, and KV
+quantization. The 20K-context memory target is 3.1 GB (3.5 GB accepted with an
+explicit recorded exception). Recorded live Metal evidence, the measured
+1.061 GB RSS / 1.975 GB peak footprint, and limitations are in
+`docs/reports/bonsai-2-9b-validation.md`.

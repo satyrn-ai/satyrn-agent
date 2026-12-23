@@ -1,0 +1,91 @@
+From Mon Sep 17 00:00:00 2001
+From: pauleveritt <pauleveritt@me.com>
+Date: Wed, 23 Dec 2026 17:17:38 -0500
+Subject: [PATCH 116] Seed the Bonsai 2 9B presence window from prompt
+ history
+
+Match llama.cpp's 64-token presence-penalty window by seeding the Bonsai 2 9B ring from the prompt checkpoint before recording generated tokens. Add a host regression for prompt-seeded bias.
+
+Upstream: not offered, fork only
+Retire-when: upstream supports a configurable presence-penalty window
+Carried-commits: none (authored here)
+---
+ ds4.c                      | 18 +++++++++++++++++-
+ tests/test_bonsai25_host.c | 14 ++++++++++++++
+ 2 files changed, 31 insertions(+), 1 deletion(-)
+
+diff --git a/ds4.c b/ds4.c
+index bff7ba19..6b554eda 100644
+--- a/ds4.c
++++ b/ds4.c
+@@ -67241,6 +67241,7 @@ struct ds4_session {
+     uint32_t presence_window_start;
+     uint32_t presence_window_len;
+     uint32_t presence_window_tokens[64];
++    bool presence_window_seeded;
+     float *mtp_logits;
+     int greedy_splitkv_anchor_len;
+ #ifndef DS4_NO_GPU
+@@ -81615,6 +81616,7 @@ void ds4_session_begin_sampling(ds4_session *s, float presence_penalty) {
+     s->presence_window = DS4_MODEL_VARIANT == DS4_VARIANT_BONSAI2_9B ? 64u : 0u;
+     s->presence_window_start = 0;
+     s->presence_window_len = 0;
++    s->presence_window_seeded = false;
+     if (presence_penalty == 0.0f) return;
+     const size_t bytes = DS4_N_VOCAB * sizeof(float);
+     if (!s->presence_bias) {
+@@ -81624,7 +81626,7 @@ void ds4_session_begin_sampling(ds4_session *s, float presence_penalty) {
+     memset(s->presence_bias, 0, bytes);
+ }
+ 
+-void ds4_session_note_output(ds4_session *s, int token) {
++static void presence_window_record(ds4_session *s, int token) {
+     if (s->presence_penalty == 0.0f || (uint32_t)token >= DS4_N_VOCAB) return;
+     if (s->presence_window != 0u) {
+         const uint32_t width = s->presence_window;
+@@ -81650,6 +81652,20 @@ void ds4_session_note_output(ds4_session *s, int token) {
+     s->presence_bias[token] = s->presence_penalty;
+ }
+ 
++void ds4_session_note_output(ds4_session *s, int token) {
++    if (s->presence_penalty == 0.0f || (uint32_t)token >= DS4_N_VOCAB) return;
++    if (s->presence_window != 0u && !s->presence_window_seeded) {
++        s->presence_window_seeded = true;
++        if (s->checkpoint_valid && s->checkpoint.len > 0) {
++            const uint32_t first = s->checkpoint.len > (int)s->presence_window
++                ? (uint32_t)s->checkpoint.len - s->presence_window : 0u;
++            for (uint32_t i = first; i < (uint32_t)s->checkpoint.len; i++)
++                presence_window_record(s, s->checkpoint.v[i]);
++        }
++    }
++    presence_window_record(s, token);
++}
++
+ /* Logprobs, checkpoint logits and draft rollback snapshots stay unmodified.
+  * A verifier row also conditions on earlier tokens in the uncommitted block. */
+ static const float *session_sampling_logits(ds4_session *s, const float *raw,
+diff --git a/tests/test_bonsai25_host.c b/tests/test_bonsai25_host.c
+index 3d7d123c..58a0dc18 100644
+--- a/tests/test_bonsai25_host.c
++++ b/tests/test_bonsai25_host.c
+@@ -2552,6 +2552,20 @@ static void check_bonsai9b_presence_window(void) {
+     expect(row[1] == 4.0f && row[2] == 3.0f && row[3] == 3.0f,
+            "Bonsai 2 9B drops a token after it leaves the 64-token window");
+     ds4_session_begin_sampling(&s, 0.0f);
++
++    g_ds4_shape.variant = DS4_VARIANT_BONSAI2_9B;
++    s.presence_window = 0;
++    ds4_session_begin_sampling(&s, 1.0f);
++    token_vec_push(&s.checkpoint, 1);
++    s.checkpoint_valid = true;
++    ds4_session_note_output(&s, 2);
++    row = session_sampling_logits(&s, s.logits, NULL, 0);
++    expect(row[1] == 3.0f && row[2] == 3.0f,
++           "Bonsai 2 9B seeds the presence window from the prompt tokens");
++    s.checkpoint.len = 0;
++    s.checkpoint_valid = false;
++    ds4_session_begin_sampling(&s, 0.0f);
++    token_vec_free(&s.checkpoint);
+     free(s.logits);
+     free(s.penalized_logits);
+     free(s.presence_bias);

@@ -266,7 +266,11 @@ Silicon host:
    static, shell, and model-free gates.
 
 Peak memory is measured and reported, not inferred from the reference CUDA
-numbers. Full live evidence is not claimed until executed.
+numbers. Full live evidence is recorded in
+`docs/reports/bonsai-2-9b-validation.md`; on the recorded Apple M5 Max host
+the exact 9B artifact at `ctx=20480` measured 1,061,126,144 bytes maximum RSS
+and 1,974,994,864 bytes peak footprint with the default 2048-token 9B prefill
+workspace, below the 3.1 GB target.
 
 ## 6. Constraints
 
