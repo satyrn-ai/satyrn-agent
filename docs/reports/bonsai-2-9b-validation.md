@@ -34,3 +34,16 @@ Status: implementation in progress. No live model evidence is claimed yet.
 - Sampling: thinking 1.0/0.95/20/0.0 plus presence penalty 1.0; non-thinking
   0.7/0.80/20/0.0 plus presence penalty 1.5; repetition penalty off; penalty
   window 64.
+
+## Task 3 host profile
+
+- Added `DS4_VARIANT_BONSAI2_9B = 10` and an exact Bonsai profile table beside
+  the unchanged 2.5 27B profile.
+- 9B profile validation covers block 4096, widths `[4096, 12288]`, 16,384
+  signs, canonical digest `b184319e…`, 201 forward names, PQ2_0 folded packing,
+  no MTP block, and the `enable_thinking` / no-`reasoning_effort` template.
+- Added `tests/bonsai2_9b_signs.h` to pin the reviewed 9B sign table in the
+  host fixture.
+- Focused gates run: `test-bonsai25-host`, `test-qwen35-host`,
+  `test-qwen35-oracle`; real model metadata check remains opt-in through
+  `DS4_BONSAI2_9B_PQ2_0_GGUF`.
