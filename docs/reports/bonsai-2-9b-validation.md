@@ -58,3 +58,15 @@ Status: implementation in progress. No live model evidence is claimed yet.
 - Focused native gates run: `test-bonsai25-host`, `test-bonsai25-metal`,
   `test-bonsai25-mtp`; `test-bonsai25-mtp-metal` requires the pinned 27B model
   and was not run on this host.
+
+## Task 6 sampling profiles
+
+- Added the Bonsai 2 9B model-card sampling profiles: thinking
+  `1.0/0.95/20/0/1.0` and non-thinking `0.7/0.80/20/0/1.5`
+  (temperature/top-p/top-k/min-p/presence penalty), with explicit overrides
+  winning including explicit zero.
+- Native presence-penalty inspection found ds4 kept a full-reply bias. Added a
+  Bonsai 2 9B-only 64-token ring window while keeping 27B and other models
+  unchanged; `test-bonsai25-host` covers eviction and the 27B control.
+- Focused gates: `test-bonsai25-host`, `test-bonsai25-metal`,
+  `test-session-state`, and the model-free suite.
