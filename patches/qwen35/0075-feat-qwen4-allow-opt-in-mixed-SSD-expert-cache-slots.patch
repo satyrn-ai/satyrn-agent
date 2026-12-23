@@ -1,0 +1,350 @@
+From Mon Sep 17 00:00:00 2001
+From: pauleveritt <pauleveritt@me.com>
+Date: Tue, 22 Dec 2026 19:20:28 -0500
+Subject: [PATCH 75] feat(qwen4): allow opt-in mixed SSD expert cache slots
+
+---
+ ds4.c                          | 36 +++++++++++++++++++++
+ ds4_gpu.h                      |  2 ++
+ ds4_metal.m                    | 49 +++++++++++++++++++++-------
+ tests/test_qwen4_ssd_experts.c | 58 +++++++++++++++++++++++-----------
+ 4 files changed, 115 insertions(+), 30 deletions(-)
+
+diff --git a/ds4.c b/ds4.c
+index 250b8e09..cd1240c3 100644
+--- a/ds4.c
++++ b/ds4.c
+@@ -77909,6 +77909,28 @@ static DS4_MAYBE_UNUSED uint64_t qwen4_streaming_memory_budget(
+ }
+ 
+ #ifdef DS4_HAS_QWEN4_METAL
++/* Only the tested 35B trunk with Q4_K down and Q4_K/IQ2_XXS gate/up
++ * can share padded Q4 slots. The draft layer has its own geometry. */
++static bool qwen4_enable_mixed_ssd_cache(const ds4_engine *e) {
++    if (DS4_MODEL_VARIANT != DS4_VARIANT_QWEN4_35B || e->glm_mtp) return false;
++    const uint64_t blocks = (uint64_t)DS4_N_EMBD * DS4_N_FF_EXP / QK_K;
++    const uint64_t q4_bytes = blocks * sizeof(block_q4_K);
++    const uint64_t iq2_bytes = blocks * sizeof(block_iq2_xxs);
++    const uint32_t trunk = DS4_N_LAYER - DS4_N_NEXTN_PREDICT;
++    for (uint32_t il = 0; il < trunk; il++) {
++        const ds4_layer_weights *l = &e->weights.layer[il];
++        const ds4_tensor *g = l->ffn_gate_exps, *u = l->ffn_up_exps, *d = l->ffn_down_exps;
++        uint64_t gate_bytes, down_bytes;
++        if (!g || !u || !d || g->type != u->type || g->bytes != u->bytes ||
++            d->type != DS4_TENSOR_Q4_K ||
++            (g->type != DS4_TENSOR_Q4_K && g->type != DS4_TENSOR_IQ2_XXS) ||
++            !streaming_layer_gate_down_expert_bytes(l, &gate_bytes, &down_bytes) ||
++            down_bytes != q4_bytes ||
++            gate_bytes != (g->type == DS4_TENSOR_Q4_K ? q4_bytes : iq2_bytes)) return false;
++    }
++    return ds4_gpu_qwen4_enable_mixed_ssd_slots(q4_bytes);
++}
++
+ /* Dense/GDN/HC weights stay mapped; bound routed staging before assigning the
+  * remaining working set to the persistent expert cache. */
+ static bool qwen4_streaming_memory_admit(ds4_engine *e, uint64_t graph_bytes, bool fit_cache) {
+@@ -79181,6 +79203,20 @@ static int ds4_engine_open_internal(ds4_engine **out,
+                     routed++;
+                     if (!weights_streaming_layer_experts_uniform(&e->weights, il)) boosted++;
+                 }
++#ifdef DS4_HAS_QWEN4_METAL
++                const char *mixed = getenv("DS4_QWEN4_SSD_MIXED_CACHE");
++                if (qwen4_ssd && mixed && !strcmp(mixed, "1")) {
++                    if (qwen4_enable_mixed_ssd_cache(e)) {
++                        routed = DS4_N_LAYER - DS4_N_NEXTN_PREDICT;
++                        boosted = 0;
++                        fprintf(stderr, "ds4: Qwen4 mixed SSD cache enabled for %u trunk layers (Q4-sized slots)\n",
++                                routed);
++                    } else {
++                        fprintf(stderr, "ds4: Qwen4 mixed SSD cache unavailable: requires the Qwen4-35B "
++                                "Q4_K/IQ2_XXS geometry, Q4 slabs and MTP off\n");
++                    }
++                }
++#endif
+                 if (boosted > 0 && !ds4_model_is_qwen4()) {
+                     fprintf(stderr,
+                             "ds4: SSD streaming mixed-precision model: %u/%u routed layers "
+diff --git a/ds4_gpu.h b/ds4_gpu.h
+index 6c00124e..bb9dfb02 100644
+--- a/ds4_gpu.h
++++ b/ds4_gpu.h
+@@ -396,6 +396,8 @@ static inline int ds4_gpu_device_is_m5_or_m6_apple_silicon(void) { return 0; }
+ #endif
+ void ds4_gpu_set_streaming_expert_cache_budget(uint32_t experts);
+ void ds4_gpu_set_streaming_expert_cache_expert_bytes(uint64_t bytes);
++/* Metal Qwen4 only. Enable padded slots after configuring the Q4 slab size. */
++int ds4_gpu_qwen4_enable_mixed_ssd_slots(uint64_t q4_projection_bytes);
+ int ds4_gpu_qwen4_conv_stream_rows_tensor(
+         ds4_gpu_tensor *x, ds4_gpu_tensor *hist_pool,
+         const void *model_map, uint64_t model_size, uint64_t weight_offset,
+diff --git a/ds4_metal.m b/ds4_metal.m
+index 47be0c22..3f432974 100644
+--- a/ds4_metal.m
++++ b/ds4_metal.m
+@@ -772,6 +772,7 @@ static uint64_t g_model_buffer_cache_evictions;
+ static int g_model_buffer_cache_over_limit;
+ static uint64_t g_stream_expert_cache_bytes;
+ static uint64_t g_stream_expert_cache_expert_bytes;
++static uint64_t g_qwen4_mixed_ssd_projection_bytes;
+ static uint32_t g_stream_expert_cache_entry_count;
+ static uint32_t g_stream_expert_cache_budget_override;
+ static uint32_t g_stream_expert_cache_decode_extra;
+@@ -4774,6 +4775,7 @@ void ds4_gpu_set_glm_model(bool enabled) {
+ 
+ void ds4_gpu_set_ssd_streaming(bool enabled) {
+     g_ssd_streaming_mode = enabled ? 1 : 0;
++    g_qwen4_mixed_ssd_projection_bytes = 0;
+     ds4_gpu_stream_expert_cache_clear_all(1);
+     if (g_ssd_streaming_mode) {
+         fprintf(stderr,
+@@ -12027,6 +12029,7 @@ void ds4_gpu_cleanup(void) {
+         [g_transient_buffers removeAllObjects];
+         ds4_gpu_stream_expert_pread_pool_shutdown();
+         ds4_gpu_stream_expert_cache_clear_all(1);
++        g_qwen4_mixed_ssd_projection_bytes = 0;
+         for (uint32_t layer = 0; layer < DS4_METAL_STREAM_EXPERT_CACHE_MAX_LAYER; layer++) {
+             g_stream_expert_cache_gate_addr_buffers[layer] = nil;
+             g_stream_expert_cache_up_addr_buffers[layer] = nil;
+@@ -13486,6 +13489,12 @@ uint32_t ds4_gpu_stream_expert_cache_budget_for_expert_size(
+     return ds4_gpu_stream_expert_cache_configured_budget();
+ }
+ 
++/* The Q4 and IQ2 block widths match. Only gate/up can be shorter. */
++static int ds4_gpu_qwen4_mixed_ssd_slot(uint64_t gate, uint64_t down) {
++    return down != 0 && down == g_qwen4_mixed_ssd_projection_bytes &&
++           (gate == down || gate == (down / 144u) * 66u);
++}
++
+ static int ds4_gpu_stream_expert_cache_note_expert_size(
+         uint64_t gate_expert_bytes,
+         uint64_t down_expert_bytes) {
+@@ -13507,7 +13516,8 @@ static int ds4_gpu_stream_expert_cache_note_expert_size(
+         g_stream_expert_cache_expert_bytes = bytes;
+         return 1;
+     }
+-    return bytes == g_stream_expert_cache_expert_bytes;
++    return bytes == g_stream_expert_cache_expert_bytes ||
++           ds4_gpu_qwen4_mixed_ssd_slot(gate_expert_bytes, down_expert_bytes);
+ }
+ 
+ static uint32_t ds4_gpu_stream_expert_cache_requested_budget(void) {
+@@ -14601,6 +14611,15 @@ static int ds4_gpu_stream_expert_slab_enabled(void) {
+            getenv("DS4_METAL_DISABLE_STREAMING_EXPERT_SLABS") == NULL;
+ }
+ 
++int ds4_gpu_qwen4_enable_mixed_ssd_slots(uint64_t q4_projection_bytes) {
++    if (!ds4_gpu_stream_expert_slab_enabled() || g_stream_expert_cache_slab_count ||
++        g_stream_expert_cache_entry_count || !q4_projection_bytes ||
++        q4_projection_bytes % 144u || q4_projection_bytes > UINT64_MAX / 3u ||
++        g_stream_expert_cache_expert_bytes != 3u * q4_projection_bytes) return 0;
++    g_qwen4_mixed_ssd_projection_bytes = q4_projection_bytes;
++    return 1;
++}
++
+ /*
+  * Large PRO caches otherwise create thousands of small shared Metal buffers.
+  * Slabs keep the buffer object set small while locking pages only for slots
+@@ -14791,20 +14810,22 @@ static int ds4_gpu_stream_expert_slab_slot_buffers(
+         !g_stream_expert_cache_slabs[slab]) {
+         return 0;
+     }
+-    if (gate_expert_bytes > (UINT64_MAX - down_expert_bytes) / 2ull ||
+-        base > UINT64_MAX - (gate_expert_bytes * 2ull + down_expert_bytes) ||
+-        base + gate_expert_bytes * 2ull + down_expert_bytes >
+-            (uint64_t)NSUIntegerMax) {
+-        return 0;
+-    }
++    /* Keep the projection offsets stable when a slot changes gate/up format. */
++    const uint64_t gate_capacity = ds4_gpu_qwen4_mixed_ssd_slot(gate_expert_bytes, down_expert_bytes)
++        ? down_expert_bytes : gate_expert_bytes;
++    if (gate_capacity > (UINT64_MAX - down_expert_bytes) / 2ull) return 0;
++    const uint64_t payload_capacity = 2ull * gate_capacity + down_expert_bytes;
+     id<MTLBuffer> b = g_stream_expert_cache_slabs[slab];
++    if (payload_capacity > g_stream_expert_cache_slab_slot_bytes ||
++        base > (uint64_t)b.length ||
++        payload_capacity > (uint64_t)b.length - base) return 0;
+     if (!ds4_gpu_stream_expert_slab_lock_slot(slot)) return 0;
+     *gate_buf = b;
+     *up_buf = b;
+     *down_buf = b;
+     *gate_inner = (NSUInteger)base;
+-    *up_inner = (NSUInteger)(base + gate_expert_bytes);
+-    *down_inner = (NSUInteger)(base + gate_expert_bytes * 2ull);
++    *up_inner = (NSUInteger)(base + gate_capacity);
++    *down_inner = (NSUInteger)(base + gate_capacity * 2ull);
+     return 1;
+ }
+ 
+@@ -14825,7 +14846,8 @@ static int ds4_gpu_stream_expert_alloc_slab_slot(
+         return 0;
+     }
+ 
+-    uint64_t slot_bytes = gate_expert_bytes * 2ull + down_expert_bytes;
++    uint64_t slot_bytes = ds4_gpu_qwen4_mixed_ssd_slot(gate_expert_bytes, down_expert_bytes)
++        ? 3ull * down_expert_bytes : gate_expert_bytes * 2ull + down_expert_bytes;
+     if (slot_bytes == 0 || slot_bytes > (uint64_t)NSUIntegerMax) return 0;
+     const uint64_t page = (uint64_t)getpagesize();
+     if (page != 0) {
+@@ -16162,8 +16184,11 @@ static int ds4_gpu_stream_expert_cache_entry_reusable(
+            e->gate_buffer &&
+            e->up_buffer &&
+            e->down_buffer &&
+-           e->gate_expert_bytes == gate_expert_bytes &&
+-           e->down_expert_bytes == down_expert_bytes;
++           e->down_expert_bytes == down_expert_bytes &&
++           (e->gate_expert_bytes == gate_expert_bytes ||
++            (e->slab_backed &&
++             ds4_gpu_qwen4_mixed_ssd_slot(e->gate_expert_bytes, down_expert_bytes) &&
++             ds4_gpu_qwen4_mixed_ssd_slot(gate_expert_bytes, down_expert_bytes)));
+ }
+ 
+ static int ds4_gpu_stream_expert_cache_take_reusable(
+diff --git a/tests/test_qwen4_ssd_experts.c b/tests/test_qwen4_ssd_experts.c
+index 865aeebd..fcbf5e3a 100644
+--- a/tests/test_qwen4_ssd_experts.c
++++ b/tests/test_qwen4_ssd_experts.c
+@@ -12,13 +12,13 @@
+ 
+ /* Real SSD reads with a sparse 512-expert file. Only 24 experts contain data;
+  * indices above the older 384-expert cache bound participate in every route. */
+-enum { D = 256, F = 640, E = 512, S = 10, BUDGET = 12, GUARD = 4, HC = 4 };
++enum { D = 256, F = 640, MIXED_F = 512, E = 512, S = 10, BUDGET = 12, GUARD = 4, HC = 4 };
+ static const int32_t active[] = {511, 384, 383, 0, 1, 2, 3, 4, 5, 6,
+                                 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20};
+ static const float poison = -1234.5f;
+ static uint32_t rng = 123;
+ typedef struct {
+-    uint32_t gate_type, down_type, shared_down_type;
++    uint32_t gate_type, down_type, shared_down_type, ff_dim;
+     ds4_gpu_stream_expert_table table;
+     uint64_t shared_gate, shared_up, shared_down;
+ } weights;
+@@ -278,33 +278,35 @@ static void check_mm_lists(const int32_t *ids, uint32_t T, unsigned route,
+ static int project_rows(const weights *w, uint32_t T, uint32_t slots, int has_shared,
+                         int streamed, ds4_gpu_tensor *mid, ds4_gpu_tensor *part,
+                         ds4_gpu_tensor *x, ds4_gpu_tensor *ids) {
++    const uint32_t ff_dim = w->ff_dim ? w->ff_dim : F;
+     const uint32_t shared = has_shared ? 8u : UINT32_MAX;
+     const uint32_t shared_down = has_shared ? w->shared_down_type : UINT32_MAX;
+     const ds4_gpu_stream_expert_table *a = &w->table;
+     if (streamed) return ds4_gpu_qwen4_moe_stream_tensor(mid, part, x, ids, NULL, NULL,
+-        a, w->gate_type, w->down_type, T, slots, D, F, T,
++        a, w->gate_type, w->down_type, T, slots, D, ff_dim, T,
+         w->shared_gate, w->shared_up, w->shared_down, shared, shared_down);
+     return ds4_gpu_qwen4_moe_mid_tensor(mid, x, ids, a->model_map, a->model_size,
+-        a->gate_offset, a->up_offset, w->gate_type, E, T, slots, D, F,
++        a->gate_offset, a->up_offset, w->gate_type, E, T, slots, D, ff_dim,
+         w->shared_gate, w->shared_up, shared) &&
+         ds4_gpu_qwen4_moe_down_tensor(part, mid, ids, a->model_map, a->model_size,
+-        a->down_offset, w->down_type, E, T, slots, F, D, w->shared_down, shared_down);
++        a->down_offset, w->down_type, E, T, slots, ff_dim, D, w->shared_down, shared_down);
+ }
+ 
+ static int project(const weights *w, uint32_t T, int streamed,
+                    ds4_gpu_tensor *mid, ds4_gpu_tensor *part, ds4_gpu_tensor *x,
+                    ds4_gpu_tensor *ids, ds4_gpu_tensor *lists, ds4_gpu_tensor *counts) {
++    const uint32_t ff_dim = w->ff_dim ? w->ff_dim : F;
+     const int mm = lists != NULL;
+     if (!mm) return project_rows(w, T, S, 1, streamed, mid, part, x, ids);
+     const ds4_gpu_stream_expert_table *a = &w->table;
+     if (streamed) return ds4_gpu_qwen4_moe_stream_tensor(mid, part, x, ids, lists, counts,
+-        a, w->gate_type, w->down_type, T, S, D, F, T,
++        a, w->gate_type, w->down_type, T, S, D, ff_dim, T,
+         w->shared_gate, w->shared_up, w->shared_down, UINT32_MAX, UINT32_MAX);
+     return ds4_gpu_qwen4_moe_mm_mid_tensor(mid, x, lists, counts,
+         a->model_map, a->model_size, a->gate_offset, a->up_offset, w->gate_type,
+-        E, T, S, S, D, F, T) &&
++        E, T, S, S, D, ff_dim, T) &&
+         ds4_gpu_qwen4_moe_mm_down_tensor(part, mid, lists, counts,
+-        a->model_map, a->model_size, a->down_offset, w->down_type, E, T, S, S, F, D, T);
++        a->model_map, a->model_size, a->down_offset, w->down_type, E, T, S, S, ff_dim, D, T);
+ }
+ 
+ static int project_split(const weights *w, uint32_t T, uint32_t slots, int shared,
+@@ -322,6 +324,7 @@ static int project_split(const weights *w, uint32_t T, uint32_t slots, int share
+ static void check_case_impl(const weights *w, uint32_t T, unsigned route, int good_fd,
+                             int empty_fd, int fail_first, int warm_probe,
+                             uint32_t reuse_seed_count) {
++    const uint32_t ff_dim = w->ff_dim ? w->ff_dim : F;
+     const int mm = T > 8;
+     const int compare_mm = mm && T <= 128 &&
+         ((w->gate_type == 16 && w->down_type == 10) ||
+@@ -370,7 +373,7 @@ static void check_case_impl(const weights *w, uint32_t T, unsigned route, int go
+         reset(routing); reset(routing + 1);
+     }
+     ds4_gpu_tensor *lists = routing[0].view, *counts = routing[1].view;
+-    guarded outputs[] = {output((uint64_t)T * stride * F), output((uint64_t)T * stride * D),
++    guarded outputs[] = {output((uint64_t)T * stride * ff_dim), output((uint64_t)T * stride * D),
+                          output(xn), output(rn)};
+     const char *stages[] = {"mid", "down", "reduce", "HC residual"};
+     float *reference[4] = {NULL, NULL, NULL, NULL};
+@@ -710,20 +713,23 @@ int main(void) {
+     weights formats[] = {{.gate_type=16, .down_type=10, .shared_down_type=8},
+                          {.gate_type=12, .down_type=39, .shared_down_type=39},
+                          {.gate_type=8, .down_type=8, .shared_down_type=8},
+-                         {.gate_type=30, .down_type=30, .shared_down_type=30}};
++                         {.gate_type=30, .down_type=30, .shared_down_type=30},
++                         {.gate_type=12, .down_type=12, .shared_down_type=8, .ff_dim=MIXED_F},
++                         {.gate_type=16, .down_type=12, .shared_down_type=8, .ff_dim=MIXED_F}};
+     const uint64_t page = (uint64_t)sysconf(_SC_PAGESIZE);
+     uint64_t bytes = page;
+     for (unsigned i = 0; i < sizeof(formats) / sizeof(*formats); i++) {
+         weights *w = formats + i; ds4_gpu_stream_expert_table *t = &w->table;
++        const uint32_t ff_dim = w->ff_dim ? w->ff_dim : F;
+         t->layer = 3 + i; t->n_total_expert = E;
+-        t->gate_expert_bytes = row_bytes(w->gate_type, D) * F;
+-        t->down_expert_bytes = row_bytes(w->down_type, F) * D;
++        t->gate_expert_bytes = row_bytes(w->gate_type, D) * ff_dim;
++        t->down_expert_bytes = row_bytes(w->down_type, ff_dim) * D;
+         t->gate_offset = bytes; bytes = align_up(bytes + E * t->gate_expert_bytes, page);
+         t->up_offset = bytes; bytes = align_up(bytes + E * t->gate_expert_bytes, page);
+         t->down_offset = bytes; bytes = align_up(bytes + E * t->down_expert_bytes, page);
+-        w->shared_gate = bytes; bytes = align_up(bytes + row_bytes(8, D) * F, page);
+-        w->shared_up = bytes; bytes = align_up(bytes + row_bytes(8, D) * F, page);
+-        w->shared_down = bytes; bytes = align_up(bytes + row_bytes(w->shared_down_type, F) * D, page);
++        w->shared_gate = bytes; bytes = align_up(bytes + row_bytes(8, D) * ff_dim, page);
++        w->shared_up = bytes; bytes = align_up(bytes + row_bytes(8, D) * ff_dim, page);
++        w->shared_down = bytes; bytes = align_up(bytes + row_bytes(w->shared_down_type, ff_dim) * D, page);
+     }
+     FILE *file = tmpfile(), *empty = tmpfile();
+     need(file && empty && ftruncate(fileno(file), (off_t)bytes) == 0, "temporary sparse expert file");
+@@ -731,6 +737,7 @@ int main(void) {
+     need(map != MAP_FAILED, "expert file mapping");
+     for (unsigned i = 0; i < sizeof(formats) / sizeof(*formats); i++) {
+         weights *w = formats + i; ds4_gpu_stream_expert_table *t = &w->table;
++        const uint32_t ff_dim = w->ff_dim ? w->ff_dim : F;
+         t->model_map = map; t->model_size = bytes;
+         for (unsigned j = 0; j < sizeof(active) / sizeof(*active); j++) {
+             const uint32_t e = (uint32_t)active[j];
+@@ -739,13 +746,28 @@ int main(void) {
+             /* Q2's physical tail has nonzero data and must never enter the dot product. */
+             fill_weights(map + t->down_offset + e * t->down_expert_bytes, t->down_expert_bytes, w->down_type);
+         }
+-        fill_weights(map + w->shared_gate, row_bytes(8, D) * F, 8);
+-        fill_weights(map + w->shared_up, row_bytes(8, D) * F, 8);
+-        fill_weights(map + w->shared_down, row_bytes(w->shared_down_type, F) * D, w->shared_down_type);
++        fill_weights(map + w->shared_gate, row_bytes(8, D) * ff_dim, 8);
++        fill_weights(map + w->shared_up, row_bytes(8, D) * ff_dim, 8);
++        fill_weights(map + w->shared_down, row_bytes(w->shared_down_type, ff_dim) * D, w->shared_down_type);
+     }
+     need(msync(map, bytes, MS_SYNC) == 0 && ds4_gpu_init(), "fixture initialization");
+     ds4_gpu_set_quality(false); ds4_gpu_set_ssd_streaming(true);
+     need(ds4_gpu_set_model_map(map, bytes) && ds4_gpu_set_model_fd(fileno(file)), "model registration");
++    const weights *q4 = formats + 4, *iq2 = formats + 5;
++    ds4_gpu_set_streaming_expert_cache_budget(S);
++    ds4_gpu_set_streaming_expert_cache_expert_bytes(2 * q4->table.gate_expert_bytes + q4->table.down_expert_bytes);
++    need(!ds4_gpu_stream_expert_cache_budget_for_expert_size(
++         iq2->table.gate_expert_bytes, iq2->table.down_expert_bytes), "IQ2 bypasses Q4 slots by default");
++    need(ds4_gpu_qwen4_enable_mixed_ssd_slots(q4->table.gate_expert_bytes), "enable padded Q4 slots");
++    check_case(q4, 1, 0, fileno(file), fileno(empty), 0, 1);
++    need(ds4_gpu_stream_expert_cache_current_count() == S, "Q4 fills mixed cache");
++    check_case(iq2, 1, 0, fileno(file), fileno(empty), 0, 1);
++    need(ds4_gpu_stream_expert_cache_current_count() == S, "IQ2 replaces Q4 in full mixed cache");
++    check_case(q4, 1, 0, fileno(file), fileno(empty), 0, 1);
++    need(ds4_gpu_stream_expert_cache_current_count() == S, "Q4 replaces IQ2 in full mixed cache");
++    ds4_gpu_set_ssd_streaming(true);
++    need(!ds4_gpu_stream_expert_cache_budget_for_expert_size(
++         iq2->table.gate_expert_bytes, iq2->table.down_expert_bytes), "SSD reset clears mixed layout");
+     const uint32_t shapes[][2] = {{0,1}, {0,2}, {0,3}, {0,9}, {0,128},
+                                   {1,1}, {1,17}, {1,128}, {2,2}, {2,9}, {3,1}, {3,128}};
+     for (unsigned c = 0; c < sizeof(shapes) / sizeof(*shapes); c++) {
