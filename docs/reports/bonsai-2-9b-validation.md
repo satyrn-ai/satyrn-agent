@@ -151,8 +151,10 @@ expose it.
   `test-qwen35-host`, and `test-qwen35-oracle` passed. The host run with
   `DS4_BONSAI2_9B_PQ2_0_GGUF` set reported `real 9B PQ2_0
   metadata/fingerprint/template check passed`.
-- `test-bonsai25-mtp-metal` could not run: it requires `BONSAI25_MTP_MODEL`
-  (the pinned 27B artifact is not present on this host).
+- `test-bonsai25-mtp-metal` passed against the pinned 27B Metal artifact
+  `Ternary-Bonsai-2.5-27B-PQ2_0-mtp.gguf` (SHA-256
+  `ededc9fc0a8a6a8dd30914d107b2d2ce7674d789f1d05a1a481f240609aa6c23`) with
+  `BONSAI25_MTP_MODEL` set: `all Bonsai 2.5 built-in MTP metal tests passed`.
 - Live Satyrn Metal fixture (context 20480):
   `BONSAI2_9B_BACKEND=metal BONSAI2_9B_MODEL=... SATYRN_TEST_LIB=... BONSAI2_9B_CONTEXT=20480
   devenv shell -- uv run --frozen pytest tests/e2e/live/test_bonsai2_9b.py -q`
@@ -192,9 +194,8 @@ Observed:
 - MTP/DFlash, vision, `reasoning_effort`, PTQ1_0/Q2_0 runtime fallback, CUDA,
   KV quantization, and Tinypowers are not supported for Bonsai 2 9B in this
   cycle.
-- The pinned 27B artifact is absent on this host, so
-  `test-bonsai25-mtp-metal` was not executed; the other 27B host/Metal/MTP
-  regression targets passed.
+- The 27B host, Metal, and built-in MTP Metal regression targets passed with
+  the pinned PQ2_0 MTP artifact.
 - Per-token log-probability comparison against the PrismML capture is not
   exposed by `ds4py`; token parity is asserted exactly and the PrismML
   log-probabilities remain recorded in the reference contract.
