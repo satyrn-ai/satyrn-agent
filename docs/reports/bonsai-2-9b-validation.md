@@ -47,3 +47,14 @@ Status: implementation in progress. No live model evidence is claimed yet.
 - Focused gates run: `test-bonsai25-host`, `test-qwen35-host`,
   `test-qwen35-oracle`; real model metadata check remains opt-in through
   `DS4_BONSAI2_9B_PQ2_0_GGUF`.
+
+## Task 4 Metal graph path
+
+- Widened family-level Bonsai packed-tensor admission and RMSNorm gates to the
+  9B variant; kept 27B-only MTP and `prefill_numerics` behavior exact.
+- Added Metal oracle coverage for block-4096 transforms at widths 4096/12288,
+  grouped GDN transform width 4096 with `hd=128, nk=16, rep=2`, transform
+  refusals, and PQ2_0 products at K=4096/12288 across rows and token counts.
+- Focused native gates run: `test-bonsai25-host`, `test-bonsai25-metal`,
+  `test-bonsai25-mtp`; `test-bonsai25-mtp-metal` requires the pinned 27B model
+  and was not run on this host.
