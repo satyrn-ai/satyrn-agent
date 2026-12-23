@@ -70,3 +70,14 @@ Status: implementation in progress. No live model evidence is claimed yet.
   unchanged; `test-bonsai25-host` covers eviction and the 27B control.
 - Focused gates: `test-bonsai25-host`, `test-bonsai25-metal`,
   `test-session-state`, and the model-free suite.
+
+
+## Task 7 live harness and reference scaffold
+
+- Added the environment-gated Metal live harness
+  `tests/e2e/live/test_bonsai2_9b.py` and the pinned corpus/reference contract
+  under `tests/e2e/bonsai2_9b/`.
+- Added README and E2E fixture documentation for the 9B artifact, scope
+  exclusions, 20K-context memory target, and live environment variables.
+- Reference captures and tolerances remain pending live Metal execution; the
+  checked-in reference is intentionally marked `captured: false` until Task 8.

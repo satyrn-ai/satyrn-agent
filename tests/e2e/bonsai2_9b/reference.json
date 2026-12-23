@@ -1,0 +1,63 @@
+{
+  "format_version": 1,
+  "model": {
+    "architecture": "bonsai2_9b",
+    "quantization": "PQ2_0",
+    "repository": "prism-ml/Ternary-Bonsai-2-9B-gguf",
+    "revision": "82265ccc78ddaac4700286a35e9badcc32376dd9",
+    "filename": "Ternary-Bonsai-2-9B-PQ2_0.gguf",
+    "size_bytes": 2416851840,
+    "sha256": "7a89ab48f5038c704480f60781f9b8d4035351f5f6beb7d11fad80001fde23f9",
+    "template_sha256": "a4aee8afcf2e0711942cf848899be66016f8d14a889ff9ede07bca099c28f715",
+    "sampling_defaults": {
+      "temperature": 1.0,
+      "top_k": 20,
+      "top_p": 0.95,
+      "min_p": 0.0
+    }
+  },
+  "runtime": {
+    "repository": "PrismML-Eng/llama.cpp",
+    "release": "prism-b12389-d9963a7",
+    "commit": null
+  },
+  "tolerances": {
+    "max_abs_logprob_delta": null,
+    "max_token_mismatches": null,
+    "rationale": "Pending Stage 0 live capture on the Metal host."
+  },
+  "prompts": [
+    {
+      "id": "ordinary",
+      "prompt": "Reply with exactly: OK",
+      "think": 1,
+      "max_tokens": 24
+    },
+    {
+      "id": "thinking",
+      "prompt": "A train leaves at 14:35 and travels 2.5 hours. What time does it arrive? Think carefully.",
+      "think": 1,
+      "max_tokens": 24
+    },
+    {
+      "id": "non-thinking",
+      "prompt": "A train leaves at 14:35 and travels 2.5 hours. What time does it arrive? Answer briefly.",
+      "think": 0,
+      "max_tokens": 24
+    },
+    {
+      "id": "native-tool",
+      "prompt": "What is the weather in Cape Town? Use the weather tool.",
+      "think": 1,
+      "max_tokens": 64
+    },
+    {
+      "id": "multi-turn",
+      "prompt": "Name a capital city in Europe.",
+      "think": 1,
+      "max_tokens": 24
+    }
+  ],
+  "captures": [],
+  "captured": false
+}

@@ -12,6 +12,7 @@ import pytest
 from ds4py._json import is_string_key_mapping
 
 from tests.e2e.bonsai2_9b import corpus as bonsai
+from tests.e2e.bonsai2_9b import reference as bonsai_reference
 
 
 def _document() -> dict[str, object]:
@@ -169,3 +170,82 @@ def test_load_rejects_invalid_checked_in_document(monkeypatch: pytest.MonkeyPatc
 
     with pytest.raises(ValueError, match="invalid Bonsai 2 9B corpus"):
         bonsai.load_bonsai2_9b_corpus()
+
+
+def _reference_document() -> dict[str, object]:
+    return cast("dict[str, object]", copy.deepcopy(bonsai_reference.load_bonsai2_9b_reference()))
+
+
+def test_checked_in_reference_is_valid_and_pending_captures() -> None:
+    document = bonsai_reference.load_bonsai2_9b_reference()
+
+    assert bonsai_reference.is_bonsai2_9b_reference(document)
+    assert document["model"]["sha256"] == "7a89ab48f5038c704480f60781f9b8d4035351f5f6beb7d11fad80001fde23f9"
+    assert document["captured"] is False
+    assert document["captures"] == []
+    assert document["tolerances"]["max_abs_logprob_delta"] is None
+
+
+def test_reference_rejects_identity_and_tolerance_mutations() -> None:
+    def _mutate_model(key: str, value: object) -> None:
+        document = _reference_document()
+        model = cast("dict[str, object]", document["model"])
+        model[key] = value
+        assert not bonsai_reference.is_bonsai2_9b_reference(document)
+
+    _mutate_model("sha256", "0" * 64)
+    _mutate_model("template_sha256", "1" * 64)
+    _mutate_model("revision", "0" * 40)
+    _mutate_model("filename", "Ternary-Bonsai-2-9B-PTQ1_0.gguf")
+    _mutate_model("architecture", "bonsai25")
+    _mutate_model("quantization", "Q2_0")
+    _mutate_model("size_bytes", 1)
+    _mutate_model("extra", True)
+
+    document = _reference_document()
+    tolerances = cast("dict[str, object]", document["tolerances"])
+    tolerances["max_abs_logprob_delta"] = float("nan")
+    assert not bonsai_reference.is_bonsai2_9b_reference(document)
+
+    document = _reference_document()
+    tolerances = cast("dict[str, object]", document["tolerances"])
+    tolerances["max_abs_logprob_delta"] = -0.1
+    assert not bonsai_reference.is_bonsai2_9b_reference(document)
+
+    document = _reference_document()
+    runtime = cast("dict[str, object]", document["runtime"])
+    runtime["release"] = "prism-other"
+    assert not bonsai_reference.is_bonsai2_9b_reference(document)
+
+
+def test_reference_rejects_bad_capture_states_and_prompts() -> None:
+    document = _reference_document()
+    document["captured"] = True
+    assert not bonsai_reference.is_bonsai2_9b_reference(document)
+
+    document = _reference_document()
+    document["captures"] = [{}]
+    assert not bonsai_reference.is_bonsai2_9b_reference(document)
+
+    document = _reference_document()
+    prompts = cast("list[object]", document["prompts"])
+    prompts.pop()
+    assert not bonsai_reference.is_bonsai2_9b_reference(document)
+
+    document = _reference_document()
+    prompts = cast("list[dict[str, object]]", document["prompts"])
+    prompts[0]["think"] = "high"
+    assert not bonsai_reference.is_bonsai2_9b_reference(document)
+
+    document = _reference_document()
+    document["extra"] = True
+    assert not bonsai_reference.is_bonsai2_9b_reference(document)
+
+
+def test_load_rejects_invalid_reference(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    invalid = tmp_path / "reference.json"
+    invalid.write_text(json.dumps({"format_version": 1}))
+    monkeypatch.setattr(bonsai_reference, "REFERENCE_PATH", invalid)
+
+    with pytest.raises(ValueError, match="invalid Bonsai 2 9B reference"):
+        bonsai_reference.load_bonsai2_9b_reference()
