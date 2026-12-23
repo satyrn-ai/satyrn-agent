@@ -6,6 +6,7 @@ from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Never
 
 from ds4py.engine.decode import PlainStep
+from ds4py.engine.decode import SpeculativeStep as Ds4SpeculativeStep
 from ds4py.tui_commands import CommandError
 from pydantic_ai.messages import FunctionToolResultEvent
 
@@ -263,6 +264,10 @@ class RuntimeController:
             has_builtin_mtp=False,
         )
         if self._family is ModelFamily.QWEN4_35B:
+            engine = self._session.engine
+            # Mirror ds4-py's default embedded-MTP gate at Satyrn's policy boundary.
+            if engine.config.mtp and engine.info.has_speculative and engine.info.mtp_draft_tokens > 1:
+                return Ds4SpeculativeStep(), _verify_off(self._native), policy
             return PlainStep(), _verify_off(self._native), policy
         if self._family is not ModelFamily.QWEN35:
             raise ConfigurationError(f"unsupported model family {self._family}")

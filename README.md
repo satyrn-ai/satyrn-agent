@@ -195,10 +195,12 @@ with `--ui stock` to use the standard interface.
 
 ## Agent package
 
-The package uses the ds4-py companion APIs at commit
-`a11c7aed3e857dfaafd416baa23b5ba456b062e2` with the `agent` extra. Installing it registers 19
-optional bindings through `ds4py.bindings`. Rebuild the ds4 ABI manifest after
-installing or updating the package so the new probes are recorded.
+The package uses ds4-py companion APIs at merged main commit
+`fb813a8eef1d5f2c444bedc84b5bc289e81eb7be` with the `agent` extra. This includes
+merged ds4-py #73 cooperative speculative hooks and the earlier Pax lifecycle
+runtime. Installing it registers 19 optional bindings through `ds4py.bindings`.
+Rebuild the ds4 ABI manifest after installing or updating the package so the
+new probes are recorded.
 
 ```python
 from pathlib import Path
@@ -273,12 +275,15 @@ The reviewed artifact is `antirez/qwen4-35b-a3b-gguf` revision
 SHA-256 `9f4ec1d7a5d00d838ff14ba914076367dd5fa9e58bcb502d0b958de1673ba956`.
 
 The rebased native identities are Qwen4-35B=7, dense qwen35=8, and Bonsai25=9.
-Qwen4 uses ds4-py's native thinking, sampling, and tool templates. Satyrn still
-rejects Qwen4 embedded MTP because its think-budget logits hook currently
-forces ds4-py's `PlainStep`; an option or `EngineInfo` value is not evidence of
-active MTP. Bonsai keeps its separate tri-state `--mtp`, and dense qwen35 keeps
-DFlash. See `docs/reports/2026-12-18-qwen4-upstream-patch-retirement.md` for the
-per-patch audit and current verification limits.
+Qwen4 uses ds4-py's native thinking, sampling, and tool templates. Explicit
+`--embedded-mtp` selects ds4-py's native `SpeculativeStep` only when the native
+speculative symbol exists and draft capacity is greater than one; open
+configured think-budget regions, raw/no-stream rounds, and capability misses
+use plain decode. Satyrn's separate `--mtp on` and `/mtp on` external-draft
+mode remains rejected for Qwen4. Bonsai keeps its separate tri-state `--mtp`,
+and dense qwen35 keeps DFlash. See
+`docs/reports/2026-12-18-qwen4-upstream-patch-retirement.md` for the per-patch
+audit and current verification limits.
 
 ## Agent CLI and TUI
 

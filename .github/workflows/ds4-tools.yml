@@ -53,7 +53,7 @@ jobs:
         with:
           persist-credentials: false
           repository: rochecompaan/ds4-py
-          ref: 783b5c0327dab3a1f7d9268e9f3787908e35d75b
+          ref: fb813a8eef1d5f2c444bedc84b5bc289e81eb7be
           path: .ds4/ds4-py
 
       - name: Install ds4-py environment

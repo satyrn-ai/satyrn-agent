@@ -1,7 +1,7 @@
 {
   "version": 1,
   "id": "qwen4-mtp-on",
-  "description": "Explicit embedded MTP on upstream Qwen4 is rejected while the think hook requires plain decode.",
+  "description": "Satyrn's external `--mtp on` is rejected for Qwen4 because Qwen4 has no Satyrn host MTP policy.",
   "backend": "metal",
   "native": {
     "script": [

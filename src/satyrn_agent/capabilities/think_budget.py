@@ -153,6 +153,11 @@ class ThinkBudgetHook:
         finally:
             self._mask[token_id] = -inf
 
+    def requires_plain_decode(self, *, in_think: bool) -> bool:
+        """Permit native blocks whenever this hook cannot modify logits."""
+        config, _suppressed = self._snapshot()
+        return config is not None and in_think
+
     def __call__(self, view: LogitsView) -> None:
         config, suppressed = self._snapshot()
         closing_tokens: tuple[int, ...] | None = None

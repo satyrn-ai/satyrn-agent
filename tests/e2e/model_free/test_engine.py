@@ -1,9 +1,12 @@
+from dataclasses import replace
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import pytest
 from ds4py import EngineError, ThinkMode
+from ds4py._native.protocol import SessionHandle
 from ds4py.engine.decode import PlainStep
+from ds4py.engine.decode import SpeculativeStep as Ds4SpeculativeStep
 
 import satyrn_agent
 from satyrn_agent._native import CtypesDFlashNative
@@ -11,6 +14,7 @@ from satyrn_agent.config import DFlashMode, MTPMode, ReasoningEffort, SamplingOv
 from satyrn_agent.dflash import DFlashMetrics, DFlashStep, Recorder
 from satyrn_agent.errors import ConfigurationError, DFlashError, DFlashUnavailable
 from satyrn_agent.mtp import MTPMetrics, MTPStep
+from tests.abnormal._decode_helpers import FakeMTPNative, make_decode
 from tests.e2e.model_free._harness import native_for_dflash
 from tests.e2e.model_free._native import ScenarioFakeNative
 
@@ -35,6 +39,72 @@ def test_dflash_steps_share_only_an_explicit_recorder() -> None:
     assert first.metrics == expected
     assert second.metrics == expected
     assert independent.metrics == DFlashMetrics()
+
+
+def _host_step(kind: str, native: FakeMTPNative) -> DFlashStep | MTPStep:
+    if kind == "dflash":
+        return DFlashStep(native)
+    return MTPStep(native)
+
+
+@pytest.mark.parametrize("kind", ["dflash", "mtp"])
+@pytest.mark.parametrize("presence_penalty", [1.5, -0.5])
+def test_host_speculative_presence_uses_plain_decode(kind: str, presence_penalty: float) -> None:
+    fixture = make_decode([10, 11], max_tokens=2, presence_penalty=presence_penalty)
+    native = FakeMTPNative(fixture.session, [11])
+    step = _host_step(kind, native)
+
+    step.run(cast("SessionHandle", fixture.session), fixture.ctx)
+
+    assert fixture.transcript.tokens == (10, 11)
+    assert fixture.session.evaluated == [10, 11]
+    assert fixture.session.noted == [10, 11]
+    assert fixture.ctx.reason == "max_tokens"
+    assert native.calls == []
+    assert step.metrics.committed_blocks == 0
+
+
+@pytest.mark.parametrize("kind", ["dflash", "mtp"])
+def test_host_speculative_presence_stops_before_plain_delegation(kind: str) -> None:
+    fixture = make_decode([10], max_tokens=1, presence_penalty=1.5)
+    native = FakeMTPNative(fixture.session, [11])
+    step = _host_step(kind, native)
+
+    step.run(cast("SessionHandle", fixture.session), fixture.ctx)
+
+    assert fixture.transcript.tokens == (10,)
+    assert fixture.session.evaluated == [10]
+    assert fixture.session.noted == [10]
+    assert fixture.ctx.reason == "max_tokens"
+    assert native.calls == []
+    assert step.metrics.committed_blocks == 0
+
+
+@pytest.mark.parametrize("kind", ["dflash", "mtp"])
+def test_host_speculative_zero_presence_keeps_draft_path(kind: str) -> None:
+    fixture = make_decode([10, 11], max_tokens=2)
+    native = FakeMTPNative(fixture.session, [11])
+    step = _host_step(kind, native)
+
+    step.run(cast("SessionHandle", fixture.session), fixture.ctx)
+
+    assert fixture.transcript.tokens == (10, 11)
+    assert any(call[0] == "draft" for call in native.calls)
+    assert step.metrics.committed_blocks == 1
+
+
+@pytest.mark.parametrize("kind", ["dflash", "mtp"])
+def test_host_speculative_cancel_before_anchor_is_a_noop(kind: str) -> None:
+    fixture = make_decode([], cancelled=lambda: True, presence_penalty=1.5)
+    native = FakeMTPNative(fixture.session)
+    step = _host_step(kind, native)
+
+    step.run(cast("SessionHandle", fixture.session), fixture.ctx)
+
+    assert fixture.transcript.tokens == ()
+    assert fixture.session.sampled == []
+    assert native.calls == []
+    assert fixture.ctx.reason is None
 
 
 def test_close_preserves_last_resolved_step_and_metrics() -> None:
@@ -201,9 +271,14 @@ def test_older_qwen_library_keeps_auto_dflash_and_ignores_absent_mtp_bindings() 
         native=native,
     )
 
-    wrapper.session()
+    session = wrapper.session()
 
     assert isinstance(wrapper.decode_step, DFlashStep)
+    policy = session.engine.sampling_defaults
+    assert policy.temperature == pytest.approx(0.7)
+    assert policy.top_k == 20
+    assert policy.top_p == pytest.approx(0.95)
+    assert policy.min_p == pytest.approx(0.05)
 
 
 def test_qwen_dflash_on_does_not_report_mtp_bindings_as_missing_dflash() -> None:
@@ -227,11 +302,55 @@ def test_qwen_explicit_mtp_on_fails_before_generation() -> None:
         satyrn_agent.open("scenario.gguf", config=SatyrnConfig(mtp=MTPMode.ON), native=native).session()
 
 
-def test_qwen4_embedded_mtp_is_rejected_before_generation() -> None:
+def test_qwen4_embedded_mtp_selects_native_step_when_supported() -> None:
+    native = ScenarioFakeNative({"script": [10], "calls": [], "model_family": "qwen4_35b"})
+    wrapper = satyrn_agent.open("scenario.gguf", native=native, embedded_mtp=True)
+
+    wrapper.session()
+
+    assert isinstance(wrapper.decode_step, Ds4SpeculativeStep)
+    assert wrapper.dflash_metrics is None
+    assert wrapper.mtp_metrics is None
+    assert wrapper.mtp_native_metrics is None
+
+
+def test_qwen4_embedded_mtp_still_rejects_satyrn_mtp_on() -> None:
     native = ScenarioFakeNative({"script": [10], "calls": [], "model_family": "qwen4_35b"})
 
-    with pytest.raises(ConfigurationError, match="embedded MTP"):
-        satyrn_agent.open("scenario.gguf", native=native, embedded_mtp=True).session()
+    with pytest.raises(ConfigurationError, match="not supported for Qwen"):
+        satyrn_agent.open(
+            "scenario.gguf",
+            native=native,
+            config=SatyrnConfig(mtp=MTPMode.ON),
+            embedded_mtp=True,
+        ).session()
+
+
+@pytest.mark.parametrize("common_only", [False, True])
+@pytest.mark.parametrize("missing", ["symbol", "capacity"])
+def test_qwen4_embedded_mtp_missing_capabilities_stay_plain(missing: str, common_only: bool) -> None:
+    native = ScenarioFakeNative({"script": [10], "calls": [], "model_family": "qwen4_35b"})
+    if common_only:
+        native.absent.add("ds4_engine_model_variant")
+    if missing == "symbol":
+        native._info = replace(native._info, has_speculative=False)
+    else:
+        native._info = replace(native._info, mtp_draft_tokens=1)
+    wrapper = satyrn_agent.open("scenario.gguf", native=native, embedded_mtp=True)
+
+    wrapper.session()
+
+    assert isinstance(wrapper.decode_step, PlainStep)
+
+
+def test_common_only_qwen4_embedded_mtp_selects_native_step() -> None:
+    native = ScenarioFakeNative({"script": [10], "calls": [], "model_family": "qwen4_35b"})
+    native.absent.add("ds4_engine_model_variant")
+    wrapper = satyrn_agent.open("scenario.gguf", native=native, embedded_mtp=True)
+
+    wrapper.session()
+
+    assert isinstance(wrapper.decode_step, Ds4SpeculativeStep)
 
 
 def test_qwen4_uses_native_sampling_defaults_without_legacy_merge() -> None:
@@ -248,6 +367,21 @@ def test_qwen4_uses_native_sampling_defaults_without_legacy_merge() -> None:
     assert policy.presence_penalty == 1.5
     session.set_think(ThinkMode.HIGH)
     assert session.engine.sampling_defaults.presence_penalty == 0.0
+    assert not any(call["op"] == "sampling_defaults" for call in native.call_log)
+
+
+def test_common_only_qwen4_uses_engine_identity() -> None:
+    native = ScenarioFakeNative({"script": [10], "calls": [], "model_family": "qwen4_35b"})
+    native.absent.add("ds4_engine_model_variant")
+    wrapper = satyrn_agent.open("scenario.gguf", native=native, think=ThinkMode.NONE)
+
+    session = wrapper.session()
+    policy = session.engine.sampling_defaults
+
+    assert policy.temperature == pytest.approx(0.7)
+    assert policy.top_k == 20
+    assert policy.top_p == pytest.approx(0.8)
+    assert policy.presence_penalty == 1.5
     assert not any(call["op"] == "sampling_defaults" for call in native.call_log)
 
 
@@ -465,11 +599,7 @@ def test_satyrn_open_forwards_embedded_mtp_to_ds4py(monkeypatch: pytest.MonkeyPa
     monkeypatch.setattr(satyrn_agent.engine.ds4py, "open", recording_open)
     wrapper = satyrn_agent.open("scenario.gguf", native=native, embedded_mtp=enabled)
     assert captured["mtp"] is enabled
-    if enabled:
-        with pytest.raises(ConfigurationError, match="embedded MTP"):
-            wrapper.session()
-    else:
-        wrapper.session()
+    wrapper.session()
 
 
 def test_builtin_mtp_draft_cap_never_reaches_the_dflash_open_options(monkeypatch: pytest.MonkeyPatch) -> None:

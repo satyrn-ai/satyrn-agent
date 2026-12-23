@@ -94,9 +94,10 @@ git diff --check
 
 The current pin is `f9d70f7b2b962523c4d93624d1ff1651153031df`. Build the
 reconstructed native tree with the ds4-py dependency pinned in `pyproject.toml`.
-An ordinary agent build does not need an external ds4-py checkout. When using a
-separate ds4-py checkout for development, record its commit and library identity
-separately from live-model evidence.
+The merged main dependency includes ds4-py #73 cooperative hooks and the
+mainline Pax lifecycle runtime. An ordinary agent build does not need an
+external ds4-py checkout. When using a separate ds4-py checkout for development,
+record its commit and library identity separately from live-model evidence.
 
 The README remains the canonical guide for patch-series work and native builds:
 
@@ -177,12 +178,13 @@ devenv shell -- uv build --wheel
 unzip -l dist/*.whl | grep 'satyrn_agent/'
 ```
 
-The package pins ds4-py companion commit
-`a11c7aed3e857dfaafd416baa23b5ba456b062e2` with the `agent` extra,
-including generic harness composition, file-payload guards, tentative decode
-transactions, and fatal-state poisoning. Rebuild the ds4 ABI manifest after
-installing or updating `satyrn_agent`; optional symbols still need a fresh probe
-record.
+The package pins ds4-py merged main commit
+`fb813a8eef1d5f2c444bedc84b5bc289e81eb7be` with the `agent` extra. This adopts
+merged ds4-py #73 cooperative hooks on top of the mainline Pax lifecycle runtime.
+The pin includes generic harness composition, file-payload guards, tentative
+decode transactions, and fatal-state poisoning. Rebuild the ds4 ABI manifest
+after installing or updating `satyrn_agent`; optional symbols still need a fresh
+probe record.
 
 The real patched-engine suite and its required model, drafter, library, and
 SHA-256 inputs are documented in `tests/e2e/README.md`. It includes

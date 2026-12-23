@@ -13,7 +13,6 @@ from .capabilities.think_budget import THINKING_BUDGET_CLOSE, resolve_end_think
 from .config import ModelFamily, SatyrnConfig
 from .controller import RuntimeController
 from .dflash import DFlashMetrics, DFlashStep
-from .errors import ConfigurationError
 from .mtp import MTPMetrics, MTPStep, resolve_think_mode, validate_bonsai_sampling
 
 if TYPE_CHECKING:
@@ -76,6 +75,7 @@ class SatyrnEngine:
         self._session = session
         try:
             native = self._native
+            info = self._engine.info
             model_family = self._model_family(session, native)
             supports_effort = session.on_worker(lambda handles: native.has_reasoning_effort(handles.engine)).result()
             think = resolve_think_mode(
@@ -98,7 +98,7 @@ class SatyrnEngine:
                 interactive=self._interactive,
                 end_think_token=resolve_end_think(self._engine),
                 closing_tokens=self._engine.tokenize(THINKING_BUDGET_CLOSE, rendered=True),
-                vocab_size=self._engine.info.vocab_size,
+                vocab_size=info.vocab_size,
             )
             session.add_logits_hook(self._controller.think_hook)
             self._engine.configure_sampling(
@@ -110,10 +110,6 @@ class SatyrnEngine:
                 seed=self._seed,
             )
             session.set_think(think)
-            if self._embedded_mtp and model_family is ModelFamily.QWEN4_35B:
-                raise ConfigurationError(  # noqa: TRY301 - Use the guarded setup cleanup.
-                    "Qwen4-35B embedded MTP is unavailable while think-budget hooks require PlainStep"
-                )
             defaults = (
                 None
                 if model_family is ModelFamily.QWEN4_35B
@@ -140,6 +136,11 @@ class SatyrnEngine:
     def _model_family(session: Session, native: CtypesDFlashNative) -> ModelFamily:
         variant = session.on_worker(lambda handles: native.model_variant(handles.engine)).result()
         if variant is None:
+            # The optional variant binding is absent. A common-only Qwen4
+            # library still identifies itself through ds4-py's EngineInfo;
+            # preserve Qwen4 sampling and MTP policy without the binding.
+            if session.engine.info.is_qwen4_35b:
+                return ModelFamily.QWEN4_35B
             # An older library predates the variant identity and can only be the
             # Qwen series; Bonsai requires the Stage 0 fingerprint.
             return ModelFamily.QWEN35
