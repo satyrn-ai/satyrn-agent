@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from typing import TYPE_CHECKING, Self
 
 import ds4py
 from ds4py import EngineError, ThinkMode
 
 from ._native import CtypesDFlashNative
-from .capabilities.sampling import merge_sampling
+from .capabilities.sampling import FamilySamplingProfile, bonsai2_9b_sampling_profile, merge_sampling
 from .capabilities.think_budget import THINKING_BUDGET_CLOSE, resolve_end_think
 from .config import ModelFamily, PrefillNumerics, SatyrnConfig
 from .controller import RuntimeController
@@ -49,6 +50,7 @@ class SatyrnEngine:
         self._interactive = interactive
         self._embedded_mtp = embedded_mtp
         self._presence_penalty: float | None = None
+        self._family: ModelFamily | None = None
         self._session: Session | None = None
         self._native = CtypesDFlashNative(engine.native)
         self._finished_step: DecodeStep | None = None
@@ -77,6 +79,7 @@ class SatyrnEngine:
         try:
             native = self._native
             model_family = self._model_family(session, native)
+            self._family = model_family
             # Process-wide native state; apply or reset it before the first prefill.
             numerics = self._config.prefill_numerics
             rounded = None if numerics is None else numerics is PrefillNumerics.ROUNDED
@@ -93,6 +96,7 @@ class SatyrnEngine:
                 think=think,
                 sampling=self._config.sampling,
             )
+            sampling_profile = self._sampling_profile(think, model_family)
             self._controller = RuntimeController(
                 session,
                 native,
@@ -128,6 +132,7 @@ class SatyrnEngine:
                 defaults,
                 self._config.sampling,
                 self._seed,
+                profile=sampling_profile,
             )
             self._controller.initialize()
         except BaseException as error:
@@ -159,9 +164,27 @@ class SatyrnEngine:
     def decode_step(self) -> DecodeStep | None:
         return self._finished_step if self._closed or self._controller is None else self._controller.state.step
 
+    def _sampling_profile(self, think: int, family: ModelFamily | None) -> FamilySamplingProfile | None:
+        if family is not ModelFamily.BONSAI2_9B:
+            return None
+        profile = bonsai2_9b_sampling_profile(think)
+        if self._presence_penalty is not None:
+            profile = replace(profile, presence_penalty=self._presence_penalty)
+        return profile
+
     @property
     def sampling_defaults(self) -> SamplingPolicy:
-        return self._engine.sampling_defaults
+        base = self._engine.sampling_defaults
+        profile = self._sampling_profile(self._engine.think, self._family)
+        if profile is None:
+            return base
+        return merge_sampling(
+            base,
+            None,
+            self._config.sampling,
+            self._seed,
+            profile=profile,
+        )
 
     @property
     def device_compute_capability(self) -> int | None:

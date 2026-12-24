@@ -1,0 +1,111 @@
+{
+  "format_version": 1,
+  "target": {
+    "architecture": "bonsai2_9b",
+    "path_env": "BONSAI2_9B_PQ2_0",
+    "sha256": "7a89ab48f5038c704480f60781f9b8d4035351f5f6beb7d11fad80001fde23f9",
+    "quantization": "PQ2_0",
+    "sampling_defaults": {
+      "temperature": 1.0,
+      "top_k": 20,
+      "top_p": 0.95,
+      "min_p": 0.0
+    },
+    "template_sha256": "a4aee8afcf2e0711942cf848899be66016f8d14a889ff9ede07bca099c28f715",
+    "repository": "prism-ml/Ternary-Bonsai-2-9B-gguf",
+    "revision": "82265ccc78ddaac4700286a35e9badcc32376dd9",
+    "filename": "Ternary-Bonsai-2-9B-PQ2_0.gguf",
+    "size_bytes": 2416851840
+  },
+  "metadata": {
+    "architecture": "qwen35",
+    "block_count": 32,
+    "context_length": 262144,
+    "embedding_length": 4096,
+    "feed_forward_length": 12288,
+    "attention_head_count": 16,
+    "attention_head_count_kv": 4,
+    "attention_key_length": 256,
+    "attention_value_length": 256,
+    "rope_dimension_count": 64,
+    "rope_dimension_sections": [
+      11,
+      11,
+      10,
+      0
+    ],
+    "rope_freq_base": 10000000.0,
+    "layer_norm_rms_epsilon": 9.999999974752427e-07,
+    "ssm_conv_kernel": 4,
+    "ssm_state_size": 128,
+    "ssm_group_count": 16,
+    "ssm_time_step_rank": 32,
+    "ssm_inner_size": 4096,
+    "full_attention_interval": 4,
+    "vocab_size": 248320,
+    "tensor_count": 427,
+    "quantization": "PQ2_0",
+    "hadamard_version": 1,
+    "hadamard_block_size": 4096,
+    "hadamard_transform": "normalized-sylvester-walsh-hadamard",
+    "hadamard_axis": "input-last-dimension",
+    "hadamard_sign_mode": "explicit",
+    "hadamard_sign_widths": [
+      4096,
+      12288
+    ],
+    "hadamard_sign_count": 16384,
+    "hadamard_sign_sha256": "b184319e261905c9eec44b34a74aabfeaf52d0e078ff41bed83b061a34fb18fd",
+    "hadamard_weight_names_count": 201,
+    "hadamard_inverse_weight_names": [
+      "token_embd.weight"
+    ],
+    "hadamard_gdn_v_grouped": true,
+    "hadamard_tied_output": false,
+    "nextn_predict_layers": 0
+  },
+  "cases": [
+    {
+      "name": "ordinary",
+      "prompt": "Reply with exactly: OK",
+      "seed": 1,
+      "temperature": 0.0,
+      "max_tokens": 24,
+      "branches": []
+    },
+    {
+      "name": "thinking",
+      "prompt": "A train leaves at 14:35 and travels 2.5 hours. What time does it arrive? Think carefully.",
+      "seed": 1,
+      "temperature": 0.0,
+      "max_tokens": 24,
+      "branches": [],
+      "think": 1
+    },
+    {
+      "name": "non-thinking",
+      "prompt": "A train leaves at 14:35 and travels 2.5 hours. What time does it arrive? Answer briefly.",
+      "seed": 1,
+      "temperature": 0.0,
+      "max_tokens": 24,
+      "branches": [],
+      "think": 0
+    },
+    {
+      "name": "native-tool",
+      "prompt": "What is the weather in Cape Town? Use the weather tool.",
+      "seed": 1,
+      "temperature": 0.0,
+      "max_tokens": 64,
+      "branches": []
+    },
+    {
+      "name": "multi-turn",
+      "prompt": "Name a capital city in Europe.",
+      "seed": 1,
+      "temperature": 0.0,
+      "max_tokens": 24,
+      "branches": []
+    }
+  ]
+}

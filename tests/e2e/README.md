@@ -432,3 +432,31 @@ you intend to change expected behavior.
 Do not use `create` or `fix` to accept a regression without reviewing it. New
 snapshots still need schema, type, and branch checks. Metric snapshots do not
 need a datamodel-code-generator job.
+
+
+### Bonsai 2 9B Metal fixture
+
+`test_bonsai2_9b.py` is the environment-gated Bonsai 2 9B Metal live matrix.
+It requires:
+
+```bash
+export BONSAI2_9B_BACKEND=metal
+export BONSAI2_9B_MODEL=/path/to/Ternary-Bonsai-2-9B-PQ2_0.gguf
+export SATYRN_TEST_LIB=/path/to/patched/libds4.dylib
+export BONSAI2_9B_CONTEXT=20480
+devenv shell -- uv run --frozen pytest tests/e2e/live/test_bonsai2_9b.py -q
+```
+
+The fixture hash-checks the pinned PQ2_0 artifact against
+`tests/e2e/bonsai2_9b/corpus.json`, asserts the Metal variant 10 identity and
+`PlainStep`, checks the thinking/non-thinking sampling profiles, prompt, tool,
+multi-turn, sampling-override, think-budget, payload/fork, and MTP/DFlash
+refusal paths, and compares deterministic tokens with the captured
+`tests/e2e/bonsai2_9b/reference.json` contract. The source-only `Bonsai 2 9B`
+scope excludes MTP, DFlash, vision, PTQ1_0/Q2_0 runtime support, CUDA, and KV
+quantization. The 20K-context memory target is 3.1 GB (3.5 GB accepted with an
+explicit recorded exception), measured as the unified budget of model, KV,
+and prefill/scratch buffers. With the 256-token 9B prefill workspace the
+native planned budget is 3.08 GiB; process RSS and peak footprint exclude the
+clean file-backed model mapping. Recorded live Metal evidence, memory
+accounting, and limitations are in `docs/reports/bonsai-2-9b-validation.md`.

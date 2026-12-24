@@ -350,6 +350,62 @@ acceptance gates pass, and so does the pinned Qwen Metal live regression on the
 Mac Studio. The full-support claim still waits on the datacenter/Blackwell CUDA
 AUTO live gate, which needs matching hardware.
 
+## Bonsai 2 9B on Metal
+
+The Bonsai 2 9B target is the pinned PQ2_0 artifact
+`Ternary-Bonsai-2-9B-PQ2_0.gguf` from `prism-ml/Ternary-Bonsai-2-9B-gguf`
+at revision `82265ccc78ddaac4700286a35e9badcc32376dd9` (2,416,851,840 bytes,
+SHA-256 `7a89ab48f5038c704480f60781f9b8d4035351f5f6beb7d11fad80001fde23f9`).
+It is a distinct `qwen35` profile with a block-4096 Hadamard transform and
+widths 4096/12288, supported on Metal only. It uses serial decoding with no
+MTP or DFlash, no vision, no `reasoning_effort`, and no PTQ1_0 or Q2_0 runtime
+fallback. The accepted 20,480-context memory target is 3.1 GB, with up to
+3.5 GB allowed and recorded explicitly.
+
+Download and hash-check the artifact:
+
+```bash
+export BONSAI2_9B_PQ2_0="$HOME/models/Ternary-Bonsai-2-9B-PQ2_0.gguf"
+uvx --from huggingface-hub hf download \
+  prism-ml/Ternary-Bonsai-2-9B-gguf Ternary-Bonsai-2-9B-PQ2_0.gguf \
+  --revision 82265ccc78ddaac4700286a35e9badcc32376dd9 \
+  --local-dir "$(dirname "$BONSAI2_9B_PQ2_0")"
+printf '%s  %s\n' \
+  '7a89ab48f5038c704480f60781f9b8d4035351f5f6beb7d11fad80001fde23f9' "$BONSAI2_9B_PQ2_0" \
+  | shasum -a 256 -c -
+```
+
+Build the reconstructed Metal library with `ds4-sync --model qwen35` and:
+
+```bash
+devenv shell -- uv run --frozen ds4py build --src "$PWD/.ds4/tree" \
+  --backend metal --out "$PWD/.ds4/ds4py/lib"
+```
+
+Then start Pax with the 9B model:
+
+```bash
+DS4PY_HOME="$PWD/.ds4/ds4py" uv run --frozen satyrn-agent \
+  --ui pax --model "$BONSAI2_9B_PQ2_0" \
+  --lib "$PWD/.ds4/ds4py/lib/libds4.dylib" \
+  --metal --ctx 20480 --seed 1 --read-only
+```
+
+The live fixture is environment-gated and uses `BONSAI2_9B_BACKEND=metal`,
+`BONSAI2_9B_MODEL`, `SATYRN_TEST_LIB`, and optional
+`BONSAI2_9B_CONTEXT` (default 20480). See
+[tests/e2e/README.md](tests/e2e/README.md) for the acceptance command.
+
+Recorded live evidence on macOS 27.3 / Apple M5 Max: the reconstructed Metal
+build and the 7-test live fixture pass at context 20480 with the pinned
+PrismML `prism-b12389-d9963a7` reference tokens (zero token mismatches). The
+unified-memory budget at `ctx=20480` is 3.08 GiB planned (KV 0.63 GiB +
+buffers 0.21 GiB + model 2.24 GiB), within the 3.1 GiB target; the clean
+file-backed model mapping is separate from process RSS/footprint. Full
+Python/Satyrn probe peak is 430 MB max RSS / 1255 MB footprint. The exact
+reference captures, memory accounting, gate results, and limitations are in
+[docs/reports/bonsai-2-9b-validation.md](docs/reports/bonsai-2-9b-validation.md).
+
 ## Layout
 
 - `src/satyrn_agent/` — typed downstream engine factory, optional native

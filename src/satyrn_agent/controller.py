@@ -267,6 +267,10 @@ class RuntimeController:
             model_family=self._family,
             has_builtin_mtp=False,
         )
+        if self._family is ModelFamily.BONSAI2_9B:
+            if requested is DFlashMode.ON:
+                raise DFlashUnavailable("Bonsai 2 9B does not support DFlash")
+            return PlainStep(), _verify_off(self._native), policy
         if self._family is ModelFamily.QWEN4_35B:
             return PlainStep(), _verify_off(self._native), policy
         if self._family is not ModelFamily.QWEN35:
@@ -391,6 +395,8 @@ class RuntimeController:
         return self._mtp_visible(self.state)
 
     def _mtp_visible(self, state: RuntimeState) -> bool:
+        if self._family is ModelFamily.BONSAI2_9B:
+            return False
         return (
             self._family is ModelFamily.BONSAI25
             or state.mtp_requested is not MTPMode.AUTO
