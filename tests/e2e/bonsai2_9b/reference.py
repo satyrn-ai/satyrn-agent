@@ -12,6 +12,7 @@ from typing_extensions import TypedDict
 from tests.e2e.corpus import (
     SamplingDefaults,
     finite_number,
+    int_list,
     is_sampling_defaults,
     is_sha256,
     nonnegative_int,
@@ -108,10 +109,6 @@ def _string(value: object) -> TypeIs[str]:
     return isinstance(value, str) and bool(value)
 
 
-def _int_list(value: object) -> TypeIs[list[int]]:
-    return isinstance(value, list) and all(type(item) is int for item in value)
-
-
 def _float_list(value: object) -> TypeIs[list[float]]:
     return isinstance(value, list) and all(finite_number(item) for item in value)
 
@@ -172,7 +169,7 @@ def _is_prompt(value: object) -> TypeIs[ReferencePrompt]:
     if not nonnegative_int(max_tokens) or max_tokens <= 0:
         return False
     prompt_token_ids = value.get("prompt_token_ids")
-    return _int_list(prompt_token_ids) and len(prompt_token_ids) > 0
+    return int_list(prompt_token_ids) and len(prompt_token_ids) > 0
 
 
 def _is_capture(value: object) -> TypeIs[ReferenceCapture]:
@@ -182,7 +179,7 @@ def _is_capture(value: object) -> TypeIs[ReferenceCapture]:
         return False
     token_ids = value.get("token_ids")
     logprobs = value.get("selected_logprobs")
-    if not _int_list(token_ids) or not _float_list(logprobs):
+    if not int_list(token_ids) or not _float_list(logprobs):
         return False
     if len(token_ids) != len(logprobs):
         return False
