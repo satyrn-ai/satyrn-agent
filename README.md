@@ -386,7 +386,14 @@ DS4PY_HOME="$PWD/.ds4/ds4py" uv run --frozen satyrn-agent \
   --metal --ctx 20480 --seed 1 --read-only
 ```
 
-The live fixture is environment-gated and uses `BONSAI2_9B_BACKEND=metal`,
+For CUDA, the pinned artifact is `Ternary-Bonsai-2-9B-PTQ1_0.gguf`
+(1,997,486,976 bytes, SHA-256
+`3561df7ac7d26a71ffa991ac2db740b10841c3a350aa2676ccd3ff5d428b4e8b`) from
+the same repository and revision. Build the CUDA library with
+`tools/ds4-cuda.sh uv run --frozen ds4-check --model qwen35 --build --backend cuda`
+and run the live fixture with `BONSAI2_9B_BACKEND=cuda` and that artifact.
+
+The live fixture is environment-gated and uses `BONSAI2_9B_BACKEND=metal|cuda`,
 `BONSAI2_9B_MODEL`, `SATYRN_TEST_LIB`, and optional
 `BONSAI2_9B_CONTEXT` (default 20480). See
 [tests/e2e/README.md](tests/e2e/README.md) for the acceptance command.
@@ -397,8 +404,12 @@ PrismML `prism-b12389-d9963a7` reference tokens (zero token mismatches). The
 unified-memory budget at `ctx=20480` is 3.08 GiB planned (KV 0.63 GiB +
 buffers 0.21 GiB + model 2.24 GiB), within the 3.1 GiB target; the clean
 file-backed model mapping is separate from process RSS/footprint. Full
-Python/Satyrn probe peak is 430 MB max RSS / 1255 MB footprint. The exact
-reference captures, memory accounting, gate results, and limitations are in
+Python/Satyrn probe peak is 430 MB max RSS / 1255 MB footprint. On RunPod
+RTX 4090 with CUDA 12.8.1, the PTQ1_0 live fixture also passes 7 tests in
+50.68s with zero reference token mismatches; planned CUDA memory at
+`ctx=20480` is 2.69 GiB and the RTX 4090 spot benchmark measured 3863 tok/s
+prefill and 199 tok/s generation. The exact reference captures, memory
+accounting, CUDA evidence, gate results, and limitations are in
 [docs/reports/bonsai-2-9b-validation.md](docs/reports/bonsai-2-9b-validation.md).
 
 ## Layout

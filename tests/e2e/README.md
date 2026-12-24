@@ -434,18 +434,21 @@ snapshots still need schema, type, and branch checks. Metric snapshots do not
 need a datamodel-code-generator job.
 
 
-### Bonsai 2 9B Metal fixture
+### Bonsai 2 9B Metal/CUDA fixture
 
-`test_bonsai2_9b.py` is the environment-gated Bonsai 2 9B Metal live matrix.
-It requires:
+`test_bonsai2_9b.py` is the environment-gated Bonsai 2 9B Metal and CUDA live
+matrix. It requires:
 
 ```bash
-export BONSAI2_9B_BACKEND=metal
-export BONSAI2_9B_MODEL=/path/to/Ternary-Bonsai-2-9B-PQ2_0.gguf
-export SATYRN_TEST_LIB=/path/to/patched/libds4.dylib
+export BONSAI2_9B_BACKEND=metal   # or cuda
+export BONSAI2_9B_MODEL=/path/to/Ternary-Bonsai-2-9B-PQ2_0.gguf  # or -PTQ1_0.gguf on CUDA
+export SATYRN_TEST_LIB=/path/to/patched/libds4.so # or .dylib on Metal
 export BONSAI2_9B_CONTEXT=20480
 devenv shell -- uv run --frozen pytest tests/e2e/live/test_bonsai2_9b.py -q
 ```
+
+The fixture selects the target from `tests/e2e/bonsai2_9b/corpus.json` for
+the requested backend and hash-checks the artifact.
 
 The fixture hash-checks the pinned PQ2_0 artifact against
 `tests/e2e/bonsai2_9b/corpus.json`, asserts the Metal variant 10 identity and
