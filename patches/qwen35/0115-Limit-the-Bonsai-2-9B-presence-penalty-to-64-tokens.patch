@@ -14,10 +14,10 @@ Carried-commits: none (authored here)
  2 files changed, 77 insertions(+), 2 deletions(-)
 
 diff --git a/ds4.c b/ds4.c
-index 01057892..bff7ba19 100644
+index f2c45f57..fa83f2e8 100644
 --- a/ds4.c
 +++ b/ds4.c
-@@ -67235,6 +67235,12 @@ struct ds4_session {
+@@ -67234,6 +67234,12 @@ struct ds4_session {
      float *sample_probs;
      float presence_penalty;
      float *presence_bias, *penalized_logits;
@@ -30,7 +30,7 @@ index 01057892..bff7ba19 100644
      float *mtp_logits;
      int greedy_splitkv_anchor_len;
  #ifndef DS4_NO_GPU
-@@ -81606,6 +81612,9 @@ int ds4_session_create(ds4_session **out, ds4_engine *e, int ctx_size) {
+@@ -81605,6 +81611,9 @@ int ds4_session_create(ds4_session **out, ds4_engine *e, int ctx_size) {
  
  void ds4_session_begin_sampling(ds4_session *s, float presence_penalty) {
      s->presence_penalty = presence_penalty;
@@ -40,7 +40,7 @@ index 01057892..bff7ba19 100644
      if (presence_penalty == 0.0f) return;
      const size_t bytes = DS4_N_VOCAB * sizeof(float);
      if (!s->presence_bias) {
-@@ -81616,8 +81625,29 @@ void ds4_session_begin_sampling(ds4_session *s, float presence_penalty) {
+@@ -81615,8 +81624,29 @@ void ds4_session_begin_sampling(ds4_session *s, float presence_penalty) {
  }
  
  void ds4_session_note_output(ds4_session *s, int token) {

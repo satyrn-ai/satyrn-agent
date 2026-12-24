@@ -10,11 +10,11 @@ Retire-when: upstream supports the Bonsai 2 9B Metal profile
 Carried-commits: none (authored here)
 ---
  Makefile                   |   2 +-
- ds4.c                      | 139 +++++++++---
+ ds4.c                      | 138 +++++++++---
  ds4.h                      |   6 +-
  tests/bonsai2_9b_signs.h   |  76 +++++++
  tests/test_bonsai25_host.c | 443 +++++++++++++++++++++++++++++++++----
- 5 files changed, 592 insertions(+), 74 deletions(-)
+ 5 files changed, 591 insertions(+), 74 deletions(-)
  create mode 100644 tests/bonsai2_9b_signs.h
 
 diff --git a/Makefile b/Makefile
@@ -31,7 +31,7 @@ index 476bafa4..ce741df7 100644
  
  tests/test_bonsai25_host: tests/test_bonsai25_host.o tests/bonsai25_test.o $(filter-out ds4_cpu.o,$(CPU_CORE_OBJS))
 diff --git a/ds4.c b/ds4.c
-index 4cd2e30a..9ddb7161 100644
+index 4cd2e30a..e9a2ad34 100644
 --- a/ds4.c
 +++ b/ds4.c
 @@ -1113,17 +1113,21 @@ static bool ds4_model_is_qwen4(void) {
@@ -62,7 +62,7 @@ index 4cd2e30a..9ddb7161 100644
  }
  
  /* Trunk layers repeat 3 GDN + 1 full attention; the MTP block is attention. */
-@@ -7822,21 +7826,47 @@ enum {
+@@ -7822,21 +7826,46 @@ enum {
   * weight; cap the allocation a caller may derive from a layout. */
  #define BONSAI25_MAX_TENSOR_BYTES ((uint64_t)2 << 30)
  #define BONSAI25_MAX_SIGN_ENTRIES ((uint64_t)1 << 20)
@@ -76,7 +76,6 @@ index 4cd2e30a..9ddb7161 100644
 + * product kernels but have distinct Hadamard, template and MTP contracts. */
 +typedef struct {
 +    ds4_variant variant;
-+    const char *name;
 +    uint32_t block_size;
 +    uint32_t sign_width_count;
 +    uint32_t sign_widths[4];
@@ -90,10 +89,10 @@ index 4cd2e30a..9ddb7161 100644
 +} bonsai_profile;
 +
 +static const bonsai_profile bonsai_profiles[] = {
-+    {DS4_VARIANT_BONSAI25, "Bonsai 2.5 27B", 1024u, 3u, {5120, 6144, 17408}, 28672u,
++    {DS4_VARIANT_BONSAI25, 1024u, 3u, {5120, 6144, 17408}, 28672u,
 +     0u, 0u, true, false, true,
 +     "939b15735899a3cd7f34fcf0dd80930b636c6c8b2ff99276c0290a8fe67fa645"},
-+    {DS4_VARIANT_BONSAI2_9B, "Bonsai 2 9B", 4096u, 2u, {4096, 12288}, 16384u,
++    {DS4_VARIANT_BONSAI2_9B, 4096u, 2u, {4096, 12288}, 16384u,
 +     201u, DS4_TENSOR_PQ2_0, false, true, false,
 +     "b184319e261905c9eec44b34a74aabfeaf52d0e078ff41bed83b061a34fb18fd"},
 +};
@@ -120,7 +119,7 @@ index 4cd2e30a..9ddb7161 100644
  static uint32_t g_bonsai25_sign_width_count;
  static uint32_t g_bonsai25_block;
  
-@@ -7870,6 +7900,7 @@ typedef struct {
+@@ -7870,6 +7899,7 @@ typedef struct {
  typedef struct {
      uint32_t version;
      uint32_t block_size;
@@ -128,7 +127,7 @@ index 4cd2e30a..9ddb7161 100644
  } bonsai25_hadamard;
  
  static bool bonsai25_fwht_block_supported(uint64_t n) {
-@@ -8007,8 +8038,9 @@ static bool bonsai25_validate_hadamard(const ds4_model *m, bonsai25_hadamard *ou
+@@ -8007,8 +8037,9 @@ static bool bonsai25_validate_hadamard(const ds4_model *m, bonsai25_hadamard *ou
          *error = "prism.hadamard.block_size is missing";
          return false;
      }
@@ -140,7 +139,7 @@ index 4cd2e30a..9ddb7161 100644
          return false;
      }
      ds4_str text;
-@@ -8045,6 +8077,10 @@ static bool bonsai25_validate_hadamard(const ds4_model *m, bonsai25_hadamard *ou
+@@ -8045,6 +8076,10 @@ static bool bonsai25_validate_hadamard(const ds4_model *m, bonsai25_hadamard *ou
  
      ds4_array_ref names;
      if (!bonsai25_string_array(m, "prism.hadamard.weight_names", &names, error)) return false;
@@ -151,7 +150,7 @@ index 4cd2e30a..9ddb7161 100644
      bool have_inverse = false;
      ds4_array_ref inverse;
      if (model_get_array(m, "prism.hadamard.inverse_weight_names", &inverse) &&
-@@ -8073,8 +8109,10 @@ static bool bonsai25_validate_hadamard(const ds4_model *m, bonsai25_hadamard *ou
+@@ -8073,8 +8108,10 @@ static bool bonsai25_validate_hadamard(const ds4_model *m, bonsai25_hadamard *ou
  
      ds4_array_ref widths_ref;
      if (!bonsai25_i32_array(m, "prism.hadamard.sign_widths", &widths_ref, error)) return false;
@@ -164,7 +163,7 @@ index 4cd2e30a..9ddb7161 100644
          return false;
      }
      ds4_array_ref values_ref;
-@@ -8083,6 +8121,10 @@ static bool bonsai25_validate_hadamard(const ds4_model *m, bonsai25_hadamard *ou
+@@ -8083,6 +8120,10 @@ static bool bonsai25_validate_hadamard(const ds4_model *m, bonsai25_hadamard *ou
          *error = "prism.hadamard.sign_values is empty or above the compiled limit";
          return false;
      }
@@ -175,7 +174,7 @@ index 4cd2e30a..9ddb7161 100644
      ds4_cursor wc = cursor_at(m, widths_ref.data_pos);
      uint64_t total = 0;
      for (uint64_t i = 0; i < widths_ref.len; i++) {
-@@ -8091,8 +8133,10 @@ static bool bonsai25_validate_hadamard(const ds4_model *m, bonsai25_hadamard *ou
+@@ -8091,8 +8132,10 @@ static bool bonsai25_validate_hadamard(const ds4_model *m, bonsai25_hadamard *ou
              *error = "prism.hadamard.sign_widths is malformed";
              return false;
          }
@@ -188,7 +187,7 @@ index 4cd2e30a..9ddb7161 100644
              return false;
          }
          total += (uint64_t)width;
-@@ -8133,7 +8177,7 @@ static bool bonsai25_validate_hadamard(const ds4_model *m, bonsai25_hadamard *ou
+@@ -8133,7 +8176,7 @@ static bool bonsai25_validate_hadamard(const ds4_model *m, bonsai25_hadamard *ou
      /* Task 1 derives the digest rather than serializing it, so always compare
       * the recomputed value with the reviewed constant. A GGUF that also
       * carries the key must agree with it. */
@@ -197,7 +196,7 @@ index 4cd2e30a..9ddb7161 100644
          *error = "prism.hadamard.sign_values do not match the inventoried sign table";
          return false;
      }
-@@ -8147,6 +8191,7 @@ static bool bonsai25_validate_hadamard(const ds4_model *m, bonsai25_hadamard *ou
+@@ -8147,6 +8190,7 @@ static bool bonsai25_validate_hadamard(const ds4_model *m, bonsai25_hadamard *ou
      }
      out->version = version;
      out->block_size = block_size;
@@ -205,7 +204,7 @@ index 4cd2e30a..9ddb7161 100644
      return true;
  }
  
-@@ -8178,11 +8223,12 @@ static bool bonsai25_has_hadamard_key(const ds4_model *m) {
+@@ -8178,11 +8222,12 @@ static bool bonsai25_has_hadamard_key(const ds4_model *m) {
  static bool bonsai25_load_signs(const ds4_model *m, const bonsai25_hadamard *hadamard,
                                  const char **error) {
      bonsai25_clear_signs();
@@ -220,7 +219,7 @@ index 4cd2e30a..9ddb7161 100644
          return false;
      }
      float *table = xmalloc((size_t)values.len * sizeof(table[0]));
-@@ -8289,8 +8335,15 @@ static bool bonsai25_require_shaped(const ds4_model *m, const char *name, uint32
+@@ -8289,8 +8334,15 @@ static bool bonsai25_require_shaped(const ds4_model *m, const char *name, uint32
  /* The MTP block is optional: Bonsai ships with and without one, and Qwen3.5
   * MTP GGUFs must still load as Qwen. When `qwen35.nextn_predict_layers` says
   * the block exists, every tensor the drafter binds has to be inventoried. */
@@ -237,7 +236,7 @@ index 4cd2e30a..9ddb7161 100644
      if (nextn == 0) return true;
      const uint32_t il = DS4_N_LAYER - nextn;
      const uint64_t q_dim = (uint64_t)DS4_N_HEAD * DS4_N_HEAD_DIM;
-@@ -8426,9 +8479,27 @@ static ds4_tensor *bonsai25_find_mutable(const ds4_model *m, const char *name) {
+@@ -8426,9 +8478,27 @@ static ds4_tensor *bonsai25_find_mutable(const ds4_model *m, const char *name) {
      return (ds4_tensor *)model_find_tensor(m, name);
  }
  
@@ -266,7 +265,7 @@ index 4cd2e30a..9ddb7161 100644
      if (!ds4_qwen4_layer_is_linear(0)) {
          *error = "Bonsai block 0 must be a recurrent GDN block";
          return false;
-@@ -8504,6 +8575,10 @@ static bool bonsai25_validate_fingerprint(const ds4_model *m, const char **error
+@@ -8504,6 +8574,10 @@ static bool bonsai25_validate_fingerprint(const ds4_model *m, const char **error
          *error = "prism.hadamard.weight_names must list blk.0.ffn_down.weight as a forward weight";
          return false;
      }
@@ -277,7 +276,7 @@ index 4cd2e30a..9ddb7161 100644
  
      const uint64_t lin_qkv = (uint64_t)DS4_N_LIN_K_HEAD * DS4_N_LIN_HEAD_DIM * 2u +
                               (uint64_t)DS4_N_LIN_V_HEAD * DS4_N_LIN_HEAD_DIM;
-@@ -8531,7 +8606,9 @@ static bool bonsai25_validate_fingerprint(const ds4_model *m, const char **error
+@@ -8531,7 +8605,9 @@ static bool bonsai25_validate_fingerprint(const ds4_model *m, const char **error
              return false;
          }
      }
@@ -288,7 +287,7 @@ index 4cd2e30a..9ddb7161 100644
  }
  
  /* Distinguish the dense qwen35 family members before any weight binding.
-@@ -8550,9 +8627,7 @@ static bool qwen35_detect_variant(const ds4_model *m, ds4_variant *out, const ch
+@@ -8550,9 +8626,7 @@ static bool qwen35_detect_variant(const ds4_model *m, ds4_variant *out, const ch
          }
          return true;
      }
@@ -299,7 +298,7 @@ index 4cd2e30a..9ddb7161 100644
  }
  
  /* qwen35 widths are read from the GGUF instead of fixed profiles, so one
-@@ -79957,7 +80032,7 @@ void ds4_engine_sampling_defaults(ds4_engine *e, float *temperature,
+@@ -79957,7 +80031,7 @@ void ds4_engine_sampling_defaults(ds4_engine *e, float *temperature,
      if (ds4_engine_is_glm_dsa(e)) {
          *top_p = 0.95f;
          *min_p = 0.0f;

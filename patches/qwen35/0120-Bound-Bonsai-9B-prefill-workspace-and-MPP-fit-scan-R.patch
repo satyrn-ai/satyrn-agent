@@ -15,7 +15,7 @@ Carried-commits: none (authored here)
  2 files changed, 64 insertions(+), 4 deletions(-)
 
 diff --git a/ds4.c b/ds4.c
-index f7e36ed7..ade97e64 100644
+index c0353ce3..1f06fd0c 100644
 --- a/ds4.c
 +++ b/ds4.c
 @@ -1176,7 +1176,7 @@ static uint32_t qwen4_prefill_chunk_resolve(uint32_t ctx, uint32_t requested) {
@@ -27,7 +27,7 @@ index f7e36ed7..ade97e64 100644
          const unsigned long v = env && env[0] ? strtoul(env, NULL, 10) : fallback;
          chunk = v == 0 || v > 65536ul ? (uint32_t)fallback : (uint32_t)v;
      }
-@@ -7904,6 +7904,39 @@ static int64_t bonsai25_sign_offset_of(uint64_t width) {
+@@ -7903,6 +7903,39 @@ static int64_t bonsai25_sign_offset_of(uint64_t width) {
      return -1;
  }
  
@@ -67,7 +67,7 @@ index f7e36ed7..ade97e64 100644
  /* A group may share one transformed activation row when every weight uses
   * the same Bonsai transform width and permutation mode. Transform output is
   * deterministic for a given x and sign vector, so sharing is bit-identical to
-@@ -8567,7 +8600,9 @@ static bool bonsai25_validate_fingerprint(const ds4_model *m, ds4_variant *out,
+@@ -8566,7 +8599,9 @@ static bool bonsai25_validate_fingerprint(const ds4_model *m, ds4_variant *out,
              }
          }
          if (t->type == DS4_TENSOR_PQ2_0 && mpp_route) {
