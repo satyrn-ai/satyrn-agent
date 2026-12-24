@@ -1,4 +1,4 @@
-# Bonsai 2 9B on Metal Validation Report
+# Bonsai 2 9B on Metal and CUDA Validation Report
 
 Status: accepted for the pinned 9B PQ2_0 artifact on Metal and the pinned 9B PTQ1_0 artifact on CUDA. MTP, DFlash, vision, Q2_0 runtime fallback, Metal PTQ1_0, CUDA PQ2_0, KV quantization, and Tinypowers remain out of scope.
 
@@ -13,17 +13,20 @@ Status: accepted for the pinned 9B PQ2_0 artifact on Metal and the pinned 9B PTQ
 | Compiler | Apple clang 21.1.8 in devenv; PrismML runtime built with AppleClang 21.0.0 |
 | Host | macOS 27.3 (26C62), Apple M5 Max (40 cores, 128 GiB), Metal 4 |
 
-## Target artifact and reference facts
+## Target artifact and reference facts (Metal PQ2_0 baseline)
 
 - Repository: `prism-ml/Ternary-Bonsai-2-9B-gguf` at revision
   `82265ccc78ddaac4700286a35e9badcc32376dd9`.
-- Supported artifact: `Ternary-Bonsai-2-9B-PQ2_0.gguf`, 2,416,851,840 bytes,
+- Metal artifact: `Ternary-Bonsai-2-9B-PQ2_0.gguf`, 2,416,851,840 bytes,
   SHA-256 `7a89ab48f5038c704480f60781f9b8d4035351f5f6beb7d11fad80001fde23f9`.
+- CUDA extension (§9): `Ternary-Bonsai-2-9B-PTQ1_0.gguf`, 1,997,486,976 bytes,
+  SHA-256 `3561df7ac7d26a71ffa991ac2db740b10841c3a350aa2676ccd3ff5d428b4e8b`.
 - Architecture: `qwen35`, 32 blocks, hidden 4096, FFN 12288, 16/4 heads,
   GDN rank 32, group count 16, state size 128, inner size 4096, conv kernel 4,
   full-attention interval 4, rope dim count 64 with sections `[11, 11, 10, 0]`,
   context 262144, vocab 248320.
-- Tensor inventory: 427 tensors of F32 and PQ2_0 only; no MTP/nextn block.
+- Tensor inventory: 427 tensors of F32 and PQ2_0 only on Metal; CUDA uses the
+  same architecture with PTQ1_0 folded packing; no MTP/nextn block.
 - Bonsai profile: block 4096, sign widths `[4096, 12288]`, 16,384 sign values,
   sign digest `b184319e261905c9eec44b34a74aabfeaf52d0e078ff41bed83b061a34fb18fd`,
   201 forward weight names, inverse `token_embd.weight`, `gdn_v_grouped = true`,
@@ -40,8 +43,8 @@ Status: accepted for the pinned 9B PQ2_0 artifact on Metal and the pinned 9B PTQ
 - Added `DS4_VARIANT_BONSAI2_9B = 10` and an exact Bonsai profile table beside
   the unchanged 2.5 27B profile.
 - 9B profile validation covers block 4096, widths `[4096, 12288]`, 16,384
-  signs, canonical digest `b184319e…`, 201 forward names, PQ2_0 folded packing,
-  no MTP block, and the `enable_thinking` / no-`reasoning_effort` template.
+  signs, canonical digest `b184319e…`, 201 forward names, PQ2_0 folded packing
+  (Metal acceptance point; CUDA PTQ1_0 is accepted by the §9 extension), no MTP block, and the `enable_thinking` / no-`reasoning_effort` template.
 - Added `tests/bonsai2_9b_signs.h` to pin the reviewed 9B sign table in the
   host fixture.
 - Focused gates run: `test-bonsai25-host`, `test-qwen35-host`,

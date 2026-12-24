@@ -352,12 +352,15 @@ AUTO live gate, which needs matching hardware.
 
 ## Bonsai 2 9B on Metal and CUDA
 
-The Bonsai 2 9B target is the pinned PQ2_0 artifact
-`Ternary-Bonsai-2-9B-PQ2_0.gguf` from `prism-ml/Ternary-Bonsai-2-9B-gguf`
-at revision `82265ccc78ddaac4700286a35e9badcc32376dd9` (2,416,851,840 bytes,
-SHA-256 `7a89ab48f5038c704480f60781f9b8d4035351f5f6beb7d11fad80001fde23f9`).
-It is a distinct `qwen35` profile with a block-4096 Hadamard transform and
-widths 4096/12288, supported on Metal (PQ2_0) and CUDA (PTQ1_0). It uses
+The Bonsai 2 9B target uses two pinned artifacts from
+`prism-ml/Ternary-Bonsai-2-9B-gguf` at revision
+`82265ccc78ddaac4700286a35e9badcc32376dd9`: `Ternary-Bonsai-2-9B-PQ2_0.gguf`
+on Metal (2,416,851,840 bytes, SHA-256
+`7a89ab48f5038c704480f60781f9b8d4035351f5f6beb7d11fad80001fde23f9`) and
+`Ternary-Bonsai-2-9B-PTQ1_0.gguf` on CUDA (1,997,486,976 bytes, SHA-256
+`3561df7ac7d26a71ffa991ac2db740b10841c3a350aa2676ccd3ff5d428b4e8b`). It is a
+distinct `qwen35` profile with a block-4096 Hadamard transform and widths
+4096/12288, supported on Metal (PQ2_0) and CUDA (PTQ1_0). It uses
 serial decoding with no MTP or DFlash, no vision, no `reasoning_effort`, and
 no Q2_0 runtime fallback; Metal accepts only PQ2_0 and CUDA only PTQ1_0. The
 accepted 20,480-context memory target is 3.1 GB, with up to 3.5 GB allowed

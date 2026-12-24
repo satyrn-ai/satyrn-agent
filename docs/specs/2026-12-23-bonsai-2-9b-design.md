@@ -1,11 +1,11 @@
-# Bonsai 2 9B on Metal
+# Bonsai 2 9B on Metal and CUDA
 
 | | |
 | --- | --- |
 | Date | 2026-12-23 |
 | Status | Accepted and implemented; see validation report |
 | Request | Add Bonsai 2 9B support to Satyrn Agent as the next coding-agent model |
-| Target backend | macOS Metal |
+| Target backend | macOS Metal; CUDA PTQ1_0 extension in §9 |
 | Target artifact | `prism-ml/Ternary-Bonsai-2-9B-gguf` / `Ternary-Bonsai-2-9B-PQ2_0.gguf` (Metal); `Ternary-Bonsai-2-9B-PTQ1_0.gguf` (CUDA extension) |
 | Base stack | PR #90 head `008e242dfa4bc26385ce4ef495d5924d1e582f35` (contains #51 and #52) |
 | Memory goal | Peak process memory at 20,480 context of 3.1 GB or less; up to 3.5 GB accepted |

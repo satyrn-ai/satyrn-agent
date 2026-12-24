@@ -447,11 +447,9 @@ export BONSAI2_9B_CONTEXT=20480
 devenv shell -- uv run --frozen pytest tests/e2e/live/test_bonsai2_9b.py -q
 ```
 
-The fixture selects the target from `tests/e2e/bonsai2_9b/corpus.json` for
-the requested backend and hash-checks the artifact.
-
-The fixture hash-checks the pinned PQ2_0 (Metal) or PTQ1_0 (CUDA) artifact
-against `tests/e2e/bonsai2_9b/corpus.json`, asserts the Bonsai 2 9B variant 10
+The fixture selects the target for the requested backend and hash-checks the
+pinned PQ2_0 (Metal) or PTQ1_0 (CUDA) artifact against
+`tests/e2e/bonsai2_9b/corpus.json`, asserts the Bonsai 2 9B variant 10
 identity and `PlainStep`, checks the thinking/non-thinking sampling profiles,
 prompt, tool, multi-turn, sampling-override, think-budget, payload/fork, and
 MTP/DFlash refusal paths, and compares deterministic tokens with the captured
