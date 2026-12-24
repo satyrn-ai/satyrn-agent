@@ -25,6 +25,7 @@ __all__ = [
     "Bonsai29BCorpus",
     "Bonsai29BMetadata",
     "Bonsai29BTarget",
+    "Bonsai29BTargets",
     "CorpusCase",
     "SamplingDefaults",
     "is_bonsai2_9b_corpus",
@@ -36,8 +37,9 @@ __all__ = [
 CORPUS_PATH = Path(__file__).with_name("corpus.json")
 
 type Architecture = Literal["bonsai2_9b"]
-type PathEnv = Literal["BONSAI2_9B_PQ2_0"]
-type Quantization = Literal["PQ2_0"]
+type Backend = Literal["metal", "cuda"]
+type PathEnv = Literal["BONSAI2_9B_PQ2_0", "BONSAI2_9B_PTQ1_0"]
+type Quantization = Literal["PQ2_0", "PTQ1_0"]
 
 _TARGET_KEYS = frozenset(
     {
@@ -76,7 +78,6 @@ _METADATA_KEYS = frozenset(
         "full_attention_interval",
         "vocab_size",
         "tensor_count",
-        "quantization",
         "hadamard_version",
         "hadamard_block_size",
         "hadamard_transform",
@@ -92,9 +93,38 @@ _METADATA_KEYS = frozenset(
         "nextn_predict_layers",
     }
 )
-_CORPUS_KEYS = frozenset({"format_version", "target", "metadata", "cases"})
+_CORPUS_KEYS = frozenset({"format_version", "targets", "metadata", "cases"})
+_TARGETS_KEYS = frozenset({"metal", "cuda"})
 _SIGN_DIGEST = "b184319e261905c9eec44b34a74aabfeaf52d0e078ff41bed83b061a34fb18fd"
 _TEMPLATE_DIGEST = "a4aee8afcf2e0711942cf848899be66016f8d14a889ff9ede07bca099c28f715"
+_MODEL_SHA = "7a89ab48f5038c704480f60781f9b8d4035351f5f6beb7d11fad80001fde23f9"
+_CUDA_MODEL_SHA = "3561df7ac7d26a71ffa991ac2db740b10841c3a350aa2676ccd3ff5d428b4e8b"
+
+
+class _TargetExpectation(TypedDict, closed=True):
+    path_env: PathEnv
+    sha256: str
+    quantization: Quantization
+    filename: str
+    size_bytes: int
+
+
+_TARGET_EXPECTATIONS: dict[Backend, _TargetExpectation] = {
+    "metal": {
+        "path_env": "BONSAI2_9B_PQ2_0",
+        "sha256": _MODEL_SHA,
+        "quantization": "PQ2_0",
+        "filename": "Ternary-Bonsai-2-9B-PQ2_0.gguf",
+        "size_bytes": 2416851840,
+    },
+    "cuda": {
+        "path_env": "BONSAI2_9B_PTQ1_0",
+        "sha256": _CUDA_MODEL_SHA,
+        "quantization": "PTQ1_0",
+        "filename": "Ternary-Bonsai-2-9B-PTQ1_0.gguf",
+        "size_bytes": 1997486976,
+    },
+}
 
 
 class Bonsai29BTarget(TypedDict, closed=True):
@@ -108,6 +138,11 @@ class Bonsai29BTarget(TypedDict, closed=True):
     revision: str
     filename: str
     size_bytes: int
+
+
+class Bonsai29BTargets(TypedDict, closed=True):
+    metal: Bonsai29BTarget
+    cuda: Bonsai29BTarget
 
 
 class Bonsai29BMetadata(TypedDict, closed=True):
@@ -132,7 +167,6 @@ class Bonsai29BMetadata(TypedDict, closed=True):
     full_attention_interval: int
     vocab_size: int
     tensor_count: int
-    quantization: Quantization
     hadamard_version: int
     hadamard_block_size: int
     hadamard_transform: str
@@ -150,7 +184,7 @@ class Bonsai29BMetadata(TypedDict, closed=True):
 
 class Bonsai29BCorpus(TypedDict, closed=True):
     format_version: int
-    target: Bonsai29BTarget
+    targets: Bonsai29BTargets
     metadata: Bonsai29BMetadata
     cases: list[CorpusCase]
 
@@ -159,24 +193,29 @@ def _positive_int(value: object) -> TypeIs[int]:
     return nonnegative_int(value) and value > 0
 
 
-def is_bonsai2_9b_target(value: object) -> TypeIs[Bonsai29BTarget]:
+def _is_bonsai2_9b_target_for(value: object, backend: Backend) -> TypeIs[Bonsai29BTarget]:
     if not is_string_key_mapping(value) or set(value) != _TARGET_KEYS:
         return False
+    expected = _TARGET_EXPECTATIONS[backend]
     return (
         value.get("architecture") == "bonsai2_9b"
-        and value.get("path_env") == "BONSAI2_9B_PQ2_0"
-        and value.get("sha256") == "7a89ab48f5038c704480f60781f9b8d4035351f5f6beb7d11fad80001fde23f9"
-        and value.get("quantization") == "PQ2_0"
+        and value.get("path_env") == expected["path_env"]
+        and value.get("sha256") == expected["sha256"]
+        and value.get("quantization") == expected["quantization"]
         and is_sampling_defaults(value.get("sampling_defaults"))
         and value["sampling_defaults"] == {"temperature": 1.0, "top_k": 20, "top_p": 0.95, "min_p": 0.0}
         and value.get("template_sha256") == _TEMPLATE_DIGEST
         and is_sha256(value.get("template_sha256"))
         and value.get("repository") == "prism-ml/Ternary-Bonsai-2-9B-gguf"
         and value.get("revision") == "82265ccc78ddaac4700286a35e9badcc32376dd9"
-        and value.get("filename") == "Ternary-Bonsai-2-9B-PQ2_0.gguf"
+        and value.get("filename") == expected["filename"]
         and type(value.get("size_bytes")) is int
-        and value.get("size_bytes") == 2416851840
+        and value.get("size_bytes") == expected["size_bytes"]
     )
+
+
+def is_bonsai2_9b_target(value: object) -> TypeIs[Bonsai29BTarget]:
+    return _is_bonsai2_9b_target_for(value, "metal") or _is_bonsai2_9b_target_for(value, "cuda")
 
 
 def is_bonsai2_9b_metadata(value: object) -> TypeIs[Bonsai29BMetadata]:
@@ -184,7 +223,6 @@ def is_bonsai2_9b_metadata(value: object) -> TypeIs[Bonsai29BMetadata]:
         return False
     if (
         value.get("architecture") != "qwen35"
-        or value.get("quantization") != "PQ2_0"
         or not _positive_int(value.get("block_count"))
         or value.get("block_count") != 32
         or not _positive_int(value.get("embedding_length"))
@@ -266,7 +304,15 @@ def is_bonsai2_9b_corpus(value: object) -> TypeIs[Bonsai29BCorpus]:
         return False
     if type(value.get("format_version")) is not int or value.get("format_version") != 1:
         return False
-    if not is_bonsai2_9b_target(value.get("target")) or not is_bonsai2_9b_metadata(value.get("metadata")):
+    targets = value.get("targets")
+    if (
+        not is_string_key_mapping(targets)
+        or set(targets) != _TARGETS_KEYS
+        or not _is_bonsai2_9b_target_for(targets.get("metal"), "metal")
+        or not _is_bonsai2_9b_target_for(targets.get("cuda"), "cuda")
+    ):
+        return False
+    if not is_bonsai2_9b_metadata(value.get("metadata")):
         return False
     cases = value.get("cases")
     if not isinstance(cases, list) or not cases:

@@ -1,6 +1,6 @@
-# Bonsai 2 9B on Metal Validation Report
+# Bonsai 2 9B on Metal and CUDA Validation Report
 
-Status: accepted for the pinned Metal PQ2_0 artifact. Live Metal evidence is recorded below. MTP, DFlash, vision, PTQ1_0/Q2_0 runtime support, CUDA, KV quantization, and Tinypowers remain out of scope.
+Status: accepted for the pinned 9B PQ2_0 artifact on Metal and the pinned 9B PTQ1_0 artifact on CUDA. MTP, DFlash, vision, Q2_0 runtime fallback, Metal PTQ1_0, CUDA PQ2_0, KV quantization, and Tinypowers remain out of scope.
 
 ## Baseline
 
@@ -8,22 +8,25 @@ Status: accepted for the pinned Metal PQ2_0 artifact. Live Metal evidence is rec
 | --- | --- |
 | Base stack | PR #90 head `008e242dfa4bc26385ce4ef495d5924d1e582f35` (contains #51 and #52) |
 | Upstream ds4 pin | `f9d70f7b2b962523c4d93624d1ff1651153031df` |
-| qwen35 patch count | 120 |
+| qwen35 patch count | 121 |
 | Python | 3.14.10 |
 | Compiler | Apple clang 21.1.8 in devenv; PrismML runtime built with AppleClang 21.0.0 |
 | Host | macOS 27.3 (26C62), Apple M5 Max (40 cores, 128 GiB), Metal 4 |
 
-## Target artifact and reference facts
+## Target artifact and reference facts (Metal PQ2_0 baseline)
 
 - Repository: `prism-ml/Ternary-Bonsai-2-9B-gguf` at revision
   `82265ccc78ddaac4700286a35e9badcc32376dd9`.
-- Supported artifact: `Ternary-Bonsai-2-9B-PQ2_0.gguf`, 2,416,851,840 bytes,
+- Metal artifact: `Ternary-Bonsai-2-9B-PQ2_0.gguf`, 2,416,851,840 bytes,
   SHA-256 `7a89ab48f5038c704480f60781f9b8d4035351f5f6beb7d11fad80001fde23f9`.
+- CUDA extension (§9): `Ternary-Bonsai-2-9B-PTQ1_0.gguf`, 1,997,486,976 bytes,
+  SHA-256 `3561df7ac7d26a71ffa991ac2db740b10841c3a350aa2676ccd3ff5d428b4e8b`.
 - Architecture: `qwen35`, 32 blocks, hidden 4096, FFN 12288, 16/4 heads,
   GDN rank 32, group count 16, state size 128, inner size 4096, conv kernel 4,
   full-attention interval 4, rope dim count 64 with sections `[11, 11, 10, 0]`,
   context 262144, vocab 248320.
-- Tensor inventory: 427 tensors of F32 and PQ2_0 only; no MTP/nextn block.
+- Tensor inventory: 427 tensors of F32 and PQ2_0 only on Metal; CUDA uses the
+  same architecture with PTQ1_0 folded packing; no MTP/nextn block.
 - Bonsai profile: block 4096, sign widths `[4096, 12288]`, 16,384 sign values,
   sign digest `b184319e261905c9eec44b34a74aabfeaf52d0e078ff41bed83b061a34fb18fd`,
   201 forward weight names, inverse `token_embd.weight`, `gdn_v_grouped = true`,
@@ -40,8 +43,8 @@ Status: accepted for the pinned Metal PQ2_0 artifact. Live Metal evidence is rec
 - Added `DS4_VARIANT_BONSAI2_9B = 10` and an exact Bonsai profile table beside
   the unchanged 2.5 27B profile.
 - 9B profile validation covers block 4096, widths `[4096, 12288]`, 16,384
-  signs, canonical digest `b184319e…`, 201 forward names, PQ2_0 folded packing,
-  no MTP block, and the `enable_thinking` / no-`reasoning_effort` template.
+  signs, canonical digest `b184319e…`, 201 forward names, PQ2_0 folded packing
+  (Metal acceptance point; CUDA PTQ1_0 is accepted by the §9 extension), no MTP block, and the `enable_thinking` / no-`reasoning_effort` template.
 - Added `tests/bonsai2_9b_signs.h` to pin the reviewed 9B sign table in the
   host fixture.
 - Focused gates run: `test-bonsai25-host`, `test-qwen35-host`,
@@ -249,11 +252,46 @@ The TensorOps MPP routes remain opt-in and are not enabled by this patch.
   on the same 2056-token prompt; MPP remains opt-in and its benefit is reduced
   by chunk alignment until a tile-aligned MPP schedule is added.
 
+### CUDA PTQ1_0 port (patch 0121)
+
+The user-approved CUDA extension adds the pinned 9B PTQ1_0 artifact on CUDA
+while keeping the Metal PQ2_0 contract unchanged.
+
+- Artifact: `Ternary-Bonsai-2-9B-PTQ1_0.gguf` from
+  `prism-ml/Ternary-Bonsai-2-9B-gguf` at revision
+  `82265ccc78ddaac4700286a35e9badcc32376dd9`, 1,997,486,976 bytes, SHA-256
+  `3561df7ac7d26a71ffa991ac2db740b10841c3a350aa2676ccd3ff5d428b4e8b`.
+- Native change: the exact 9B profile accepts PTQ1_0 folded weights on CUDA
+  and keeps PQ2_0 as the Metal contract. CUDA tests cover block-4096
+  transforms at widths 4096/12288, grouped GDN permutations, PTQ1_0 products
+  at those widths, and refusal of the 1024-only fused stage fallback. The
+  host suite adds the real 9B PTQ1_0 metadata/fingerprint/template check.
+- Host: RunPod Secure Cloud `EUR-IS-2`, pod `5sywpqktwbc7b1`, NVIDIA GeForce
+  RTX 4090 24 GB (`sm_89`), driver `595.112.13`, CUDA 12.8.1, GCC 13.3.0,
+  image `runpod/pytorch:1.0.2-cu1281-torch280-ubuntu2404`.
+- Build/tests: `uv sync --frozen`; `CUDA_ARCH=sm_89 uv run --frozen ds4py
+  build --src "$PWD/.ds4/tree" --backend cuda --out /workspace/ds4cuda`;
+  `test-bonsai25-host` with `DS4_BONSAI2_9B_PTQ1_0_GGUF` passed;
+  `test-bonsai25-cuda` passed including the new 9B cases.
+- Live Satyrn Metal/CUDA fixture with `BONSAI2_9B_BACKEND=cuda`,
+  `BONSAI2_9B_MODEL=.../Ternary-Bonsai-2-9B-PTQ1_0.gguf`,
+  `SATYRN_TEST_LIB=/workspace/ds4cuda/libds4.so`, `BONSAI2_9B_CONTEXT=20480`:
+  **7 passed in 50.68s**. All five reference prompts matched the recorded
+  PrismML token captures with zero mismatches.
+- CUDA memory at `ctx=20480`: `KV 0.63 GiB + buffers 0.21 GiB + resident
+  model 1.85 GiB = 2.69 GiB planned` (about 2888 MB).
+- CUDA spot benchmark on the RTX 4090, 2056-token prompt, 256 greedy tokens,
+  `ctx=3072`: prefill median **3863 tok/s** (`3744-3901`, n=3); generation
+  median **199 tok/s** (`197-200`, n=3).
+- The 9B block-4096 transform uses the standalone transform plus PTQ1_0
+  product on CUDA; the fused 1024-wide FWHT/planar-Q8 stage remains
+  unchanged and is refused for block 4096.
+
 ### Scope and remaining limitations
 
-- MTP/DFlash, vision, `reasoning_effort`, PTQ1_0/Q2_0 runtime fallback, CUDA,
-  KV quantization, and Tinypowers are not supported for Bonsai 2 9B in this
-  cycle.
+- MTP/DFlash, vision, `reasoning_effort`, Q2_0 runtime fallback, Metal
+  PTQ1_0, CUDA PQ2_0, KV quantization, and Tinypowers are not supported for
+  Bonsai 2 9B in this cycle. PTQ1_0 is supported on CUDA and PQ2_0 on Metal.
 - The 27B host, Metal, and built-in MTP Metal regression targets passed with
   the pinned PQ2_0 MTP artifact.
 - Per-token log-probability comparison against the PrismML capture is not

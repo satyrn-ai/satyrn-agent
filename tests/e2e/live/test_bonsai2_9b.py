@@ -1,4 +1,4 @@
-"""Environment-gated Bonsai 2 9B Metal live and reference checks."""
+"""Environment-gated Bonsai 2 9B Metal/CUDA live and reference checks."""
 
 from __future__ import annotations
 
@@ -42,6 +42,7 @@ class Bonsai29BLiveSettings:
     lib: Path
     source: Path | None
     context: int
+    backend: Literal["metal", "cuda"]
     target: Bonsai29BTarget
 
 
@@ -74,9 +75,10 @@ def _context_override() -> int:
 @pytest.fixture(scope="session")
 def bonsai29b_live_settings() -> Bonsai29BLiveSettings:
     backend = os.environ.get("BONSAI2_9B_BACKEND", "metal")
-    if backend != "metal":
-        pytest.fail("BONSAI2_9B_BACKEND must be metal")
-    target = load_bonsai2_9b_corpus()["target"]
+    if backend not in {"metal", "cuda"}:
+        pytest.fail("BONSAI2_9B_BACKEND must be metal or cuda")
+    selected_backend: Literal["metal", "cuda"] = "cuda" if backend == "cuda" else "metal"
+    target = load_bonsai2_9b_corpus()["targets"][selected_backend]
     model = _required("BONSAI2_9B_MODEL")
     lib = _required("SATYRN_TEST_LIB")
     actual = _sha256(model)
@@ -88,6 +90,7 @@ def bonsai29b_live_settings() -> Bonsai29BLiveSettings:
         lib=lib,
         source=Path(source).resolve() if source is not None else None,
         context=_context_override(),
+        backend=selected_backend,
         target=target,
     )
 
@@ -102,7 +105,7 @@ def _open(settings: Bonsai29BLiveSettings, config: SatyrnConfig, *, think: int =
     return satyrn_agent.open(
         settings.model,
         config=config,
-        backend="metal",
+        backend=settings.backend,
         lib=settings.lib,
         ctx=settings.context,
         seed=1,
@@ -113,12 +116,12 @@ def _open(settings: Bonsai29BLiveSettings, config: SatyrnConfig, *, think: int =
 def _assert_identity(wrapper: satyrn_agent.SatyrnEngine, settings: Bonsai29BLiveSettings) -> None:
     assert settings.target["architecture"] == "bonsai2_9b"
     assert isinstance(wrapper.decode_step, PlainStep)
-    assert wrapper._engine.native.backend == "metal"
+    assert wrapper._engine.native.backend == settings.backend
     assert wrapper.controller._family is ModelFamily.BONSAI2_9B
     assert wrapper.controller.mtp_visible is False
     assert wrapper.mtp_native_metrics is None
     print(
-        f'{{"check":"native-identity","backend":"metal","variant":"bonsai2_9b",'
+        f'{{"check":"native-identity","backend":"{settings.backend}","variant":"bonsai2_9b",'
         f'"context":{settings.context},"plain_step":true,"mtp":false}}',
         flush=True,
     )
@@ -281,7 +284,7 @@ def _open_runtime(
             "--lib",
             str(settings.lib),
             "--backend",
-            "metal",
+            settings.backend,
             "--ctx",
             str(settings.context),
             "--nothink",

@@ -350,17 +350,21 @@ acceptance gates pass, and so does the pinned Qwen Metal live regression on the
 Mac Studio. The full-support claim still waits on the datacenter/Blackwell CUDA
 AUTO live gate, which needs matching hardware.
 
-## Bonsai 2 9B on Metal
+## Bonsai 2 9B on Metal and CUDA
 
-The Bonsai 2 9B target is the pinned PQ2_0 artifact
-`Ternary-Bonsai-2-9B-PQ2_0.gguf` from `prism-ml/Ternary-Bonsai-2-9B-gguf`
-at revision `82265ccc78ddaac4700286a35e9badcc32376dd9` (2,416,851,840 bytes,
-SHA-256 `7a89ab48f5038c704480f60781f9b8d4035351f5f6beb7d11fad80001fde23f9`).
-It is a distinct `qwen35` profile with a block-4096 Hadamard transform and
-widths 4096/12288, supported on Metal only. It uses serial decoding with no
-MTP or DFlash, no vision, no `reasoning_effort`, and no PTQ1_0 or Q2_0 runtime
-fallback. The accepted 20,480-context memory target is 3.1 GB, with up to
-3.5 GB allowed and recorded explicitly.
+The Bonsai 2 9B target uses two pinned artifacts from
+`prism-ml/Ternary-Bonsai-2-9B-gguf` at revision
+`82265ccc78ddaac4700286a35e9badcc32376dd9`: `Ternary-Bonsai-2-9B-PQ2_0.gguf`
+on Metal (2,416,851,840 bytes, SHA-256
+`7a89ab48f5038c704480f60781f9b8d4035351f5f6beb7d11fad80001fde23f9`) and
+`Ternary-Bonsai-2-9B-PTQ1_0.gguf` on CUDA (1,997,486,976 bytes, SHA-256
+`3561df7ac7d26a71ffa991ac2db740b10841c3a350aa2676ccd3ff5d428b4e8b`). It is a
+distinct `qwen35` profile with a block-4096 Hadamard transform and widths
+4096/12288, supported on Metal (PQ2_0) and CUDA (PTQ1_0). It uses
+serial decoding with no MTP or DFlash, no vision, no `reasoning_effort`, and
+no Q2_0 runtime fallback; Metal accepts only PQ2_0 and CUDA only PTQ1_0. The
+accepted 20,480-context memory target is 3.1 GB, with up to 3.5 GB allowed
+and recorded explicitly.
 
 Download and hash-check the artifact:
 
@@ -391,7 +395,28 @@ DS4PY_HOME="$PWD/.ds4/ds4py" uv run --frozen satyrn-agent \
   --metal --ctx 20480 --seed 1 --read-only
 ```
 
-The live fixture is environment-gated and uses `BONSAI2_9B_BACKEND=metal`,
+For CUDA, the pinned artifact is `Ternary-Bonsai-2-9B-PTQ1_0.gguf`
+(1,997,486,976 bytes, SHA-256
+`3561df7ac7d26a71ffa991ac2db740b10841c3a350aa2676ccd3ff5d428b4e8b`) from
+the same repository and revision. Download and hash-check it:
+
+```bash
+export BONSAI2_9B_PTQ1_0="$HOME/models/Ternary-Bonsai-2-9B-PTQ1_0.gguf"
+uvx --from huggingface-hub hf download \
+  prism-ml/Ternary-Bonsai-2-9B-gguf Ternary-Bonsai-2-9B-PTQ1_0.gguf \
+  --revision 82265ccc78ddaac4700286a35e9badcc32376dd9 \
+  --local-dir "$(dirname "$BONSAI2_9B_PTQ1_0")"
+printf '%s  %s\n' \
+  '3561df7ac7d26a71ffa991ac2db740b10841c3a350aa2676ccd3ff5d428b4e8b' "$BONSAI2_9B_PTQ1_0" \
+  | shasum -a 256 -c -
+```
+
+Build the CUDA library with
+`tools/ds4-cuda.sh uv run --frozen ds4-check --model qwen35 --build --backend cuda`
+and run the live fixture with `BONSAI2_9B_BACKEND=cuda` and
+`BONSAI2_9B_MODEL="$BONSAI2_9B_PTQ1_0"`.
+
+The live fixture is environment-gated and uses `BONSAI2_9B_BACKEND=metal|cuda`,
 `BONSAI2_9B_MODEL`, `SATYRN_TEST_LIB`, and optional
 `BONSAI2_9B_CONTEXT` (default 20480). See
 [tests/e2e/README.md](tests/e2e/README.md) for the acceptance command.
@@ -402,8 +427,12 @@ PrismML `prism-b12389-d9963a7` reference tokens (zero token mismatches). The
 unified-memory budget at `ctx=20480` is 3.08 GiB planned (KV 0.63 GiB +
 buffers 0.21 GiB + model 2.24 GiB), within the 3.1 GiB target; the clean
 file-backed model mapping is separate from process RSS/footprint. Full
-Python/Satyrn probe peak is 430 MB max RSS / 1255 MB footprint. The exact
-reference captures, memory accounting, gate results, and limitations are in
+Python/Satyrn probe peak is 430 MB max RSS / 1255 MB footprint. On RunPod
+RTX 4090 with CUDA 12.8.1, the PTQ1_0 live fixture also passes 7 tests in
+50.68s with zero reference token mismatches; planned CUDA memory at
+`ctx=20480` is 2.69 GiB and the RTX 4090 spot benchmark measured 3863 tok/s
+prefill and 199 tok/s generation. The exact reference captures, memory
+accounting, CUDA evidence, gate results, and limitations are in
 [docs/reports/bonsai-2-9b-validation.md](docs/reports/bonsai-2-9b-validation.md).
 
 ## Layout

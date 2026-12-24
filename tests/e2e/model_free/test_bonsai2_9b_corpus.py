@@ -13,14 +13,17 @@ from ds4py._json import is_string_key_mapping
 
 from tests.e2e.bonsai2_9b import corpus as bonsai
 from tests.e2e.bonsai2_9b import reference as bonsai_reference
+from tests.e2e.bonsai2_9b.corpus import Backend
 
 
 def _document() -> dict[str, object]:
     return cast("dict[str, object]", copy.deepcopy(bonsai.load_bonsai2_9b_corpus()))
 
 
-def _target(document: Mapping[str, object]) -> dict[str, object]:
-    value = document["target"]
+def _target(document: Mapping[str, object], backend: Backend = "metal") -> dict[str, object]:
+    targets = document["targets"]
+    assert is_string_key_mapping(targets)
+    value = targets[backend]
     assert is_string_key_mapping(value)
     return cast("dict[str, object]", value)
 
@@ -50,17 +53,30 @@ def test_checked_in_corpus_is_valid() -> None:
     assert bonsai.is_bonsai2_9b_corpus(document)
     assert document["format_version"] == 1
     target = _target(cast("Mapping[str, object]", document))
+    sampling = {"temperature": 1.0, "top_k": 20, "top_p": 0.95, "min_p": 0.0}
     assert target == {
         "architecture": "bonsai2_9b",
         "path_env": "BONSAI2_9B_PQ2_0",
         "sha256": "7a89ab48f5038c704480f60781f9b8d4035351f5f6beb7d11fad80001fde23f9",
         "quantization": "PQ2_0",
-        "sampling_defaults": {"temperature": 1.0, "top_k": 20, "top_p": 0.95, "min_p": 0.0},
+        "sampling_defaults": sampling,
         "template_sha256": "a4aee8afcf2e0711942cf848899be66016f8d14a889ff9ede07bca099c28f715",
         "repository": "prism-ml/Ternary-Bonsai-2-9B-gguf",
         "revision": "82265ccc78ddaac4700286a35e9badcc32376dd9",
         "filename": "Ternary-Bonsai-2-9B-PQ2_0.gguf",
         "size_bytes": 2416851840,
+    }
+    assert _target(cast("Mapping[str, object]", document), "cuda") == {
+        "architecture": "bonsai2_9b",
+        "path_env": "BONSAI2_9B_PTQ1_0",
+        "sha256": "3561df7ac7d26a71ffa991ac2db740b10841c3a350aa2676ccd3ff5d428b4e8b",
+        "quantization": "PTQ1_0",
+        "sampling_defaults": sampling,
+        "template_sha256": "a4aee8afcf2e0711942cf848899be66016f8d14a889ff9ede07bca099c28f715",
+        "repository": "prism-ml/Ternary-Bonsai-2-9B-gguf",
+        "revision": "82265ccc78ddaac4700286a35e9badcc32376dd9",
+        "filename": "Ternary-Bonsai-2-9B-PTQ1_0.gguf",
+        "size_bytes": 1997486976,
     }
     assert [case["name"] for case in document["cases"]] == [
         "ordinary",
@@ -76,11 +92,11 @@ def test_target_rejects_mutations() -> None:
         "architecture": lambda t: _set(t, "architecture", "bonsai25"),
         "path_env": lambda t: _set(t, "path_env", "BONSAI25_PQ2_0_MTP"),
         "sha256": lambda t: _set(t, "sha256", "0" * 64),
-        "quantization": lambda t: _set(t, "quantization", "PTQ1_0"),
+        "quantization": lambda t: _set(t, "quantization", "Q2_0"),
         "template_sha256": lambda t: _set(t, "template_sha256", "1" * 64),
         "repository": lambda t: _set(t, "repository", "prism-ml/Ternary-Bonsai-2.5-27B-GGUF"),
         "revision": lambda t: _set(t, "revision", "0" * 40),
-        "filename": lambda t: _set(t, "filename", "Ternary-Bonsai-2-9B-PTQ1_0.gguf"),
+        "filename": lambda t: _set(t, "filename", "Ternary-Bonsai-2-9B-Q2_0.gguf"),
         "size_bytes": lambda t: _set(t, "size_bytes", 1),
         "temperature": lambda t: _set_sampling(t, "temperature", 0.7),
         "top_k": lambda t: _set_sampling(t, "top_k", 0),
@@ -94,6 +110,17 @@ def test_target_rejects_mutations() -> None:
         document = _document()
         mutate(_target(document))
         assert not bonsai.is_bonsai2_9b_corpus(document), name
+    cuda_mutations: dict[str, Callable[[dict[str, object]], None]] = {
+        "path_env": lambda t: _set(t, "path_env", "BONSAI2_9B_PQ2_0"),
+        "sha256": lambda t: _set(t, "sha256", "7a89ab48f5038c704480f60781f9b8d4035351f5f6beb7d11fad80001fde23f9"),
+        "quantization": lambda t: _set(t, "quantization", "PQ2_0"),
+        "filename": lambda t: _set(t, "filename", "Ternary-Bonsai-2-9B-PQ2_0.gguf"),
+        "size_bytes": lambda t: _set(t, "size_bytes", 2416851840),
+    }
+    for name, mutate in cuda_mutations.items():
+        document = _document()
+        mutate(_target(document, "cuda"))
+        assert not bonsai.is_bonsai2_9b_corpus(document), f"cuda {name}"
 
 
 def test_metadata_rejects_mutations() -> None:
@@ -149,6 +176,29 @@ def test_corpus_rejects_unknown_fields_and_wrong_types() -> None:
     cases = cast("list[dict[str, object]]", document["cases"])
     cases[0]["branches"] = ["not-a-branch"]
     assert not bonsai.is_bonsai2_9b_corpus(document)
+
+
+def test_corpus_rejects_invalid_target_collections() -> None:
+    def missing_cuda(document: dict[str, object]) -> None:
+        targets = cast("dict[str, object]", document["targets"])
+        targets.pop("cuda")
+
+    def extra_backend(document: dict[str, object]) -> None:
+        targets = cast("dict[str, object]", document["targets"])
+        targets["rocm"] = targets["cuda"]
+
+    def targets_is_a_list(document: dict[str, object]) -> None:
+        document["targets"] = []
+
+    mutations: dict[str, Callable[[dict[str, object]], None]] = {
+        "missing-cuda": missing_cuda,
+        "extra-backend": extra_backend,
+        "targets-is-a-list": targets_is_a_list,
+    }
+    for name, mutate in mutations.items():
+        document = _document()
+        mutate(document)
+        assert not bonsai.is_bonsai2_9b_corpus(document), name
 
 
 def test_27b_target_is_not_9b() -> None:

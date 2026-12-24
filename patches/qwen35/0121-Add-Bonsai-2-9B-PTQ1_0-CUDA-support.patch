@@ -1,0 +1,317 @@
+From Mon Sep 17 00:00:00 2001
+From: pauleveritt <pauleveritt@me.com>
+Date: Thu, 24 Dec 2026 07:51:11 -0500
+Subject: [PATCH 121] Add Bonsai 2 9B PTQ1_0 CUDA support
+
+Allow the exact 9B profile to accept PTQ1_0 folded weights on CUDA while keeping PQ2_0 as the Metal contract. Extend the CUDA tests with block-4096 transforms at widths 4096/12288, grouped GDN permutations, PTQ1_0 products at those widths, and refusal of the 1024-only fused stage. Update host fixtures and add the real 9B PTQ1_0 metadata check.
+
+Upstream: not offered, fork only
+Retire-when: upstream supports the Bonsai 2 9B PTQ1_0 CUDA profile and tests
+Carried-commits: none (authored here)
+---
+ ds4.c                      | 14 +++++-
+ tests/test_bonsai25_cuda.c | 91 ++++++++++++++++++++++++++++++++++++++
+ tests/test_bonsai25_host.c | 60 ++++++++++++++++++++++---
+ 3 files changed, 156 insertions(+), 9 deletions(-)
+
+diff --git a/ds4.c b/ds4.c
+index 1f06fd0c..0a61367f 100644
+--- a/ds4.c
++++ b/ds4.c
+@@ -7857,12 +7857,20 @@ typedef struct {
+     const char *sign_table_sha256;
+ } bonsai_profile;
+ 
++#if defined(__APPLE__)
++#define BONSAI9B_REQUIRED_FOLDED_TYPE DS4_TENSOR_PQ2_0
++#define BONSAI9B_REQUIRED_FOLDED_NAME "PQ2_0"
++#else
++#define BONSAI9B_REQUIRED_FOLDED_TYPE DS4_TENSOR_PTQ1_0
++#define BONSAI9B_REQUIRED_FOLDED_NAME "PTQ1_0"
++#endif
++
+ static const bonsai_profile bonsai_profiles[] = {
+     {DS4_VARIANT_BONSAI25, 1024u, 3u, {5120, 6144, 17408}, 28672u,
+      0u, 0u, true, false, true,
+      "939b15735899a3cd7f34fcf0dd80930b636c6c8b2ff99276c0290a8fe67fa645"},
+     {DS4_VARIANT_BONSAI2_9B, 4096u, 2u, {4096, 12288}, 16384u,
+-     201u, DS4_TENSOR_PQ2_0, false, true, false,
++     201u, BONSAI9B_REQUIRED_FOLDED_TYPE, false, true, false,
+      "b184319e261905c9eec44b34a74aabfeaf52d0e078ff41bed83b061a34fb18fd"},
+ };
+ 
+@@ -7903,6 +7911,7 @@ static int64_t bonsai25_sign_offset_of(uint64_t width) {
+     return -1;
+ }
+ 
++#if defined(__APPLE__)
+ /* Validate a mapped or file-backed PQ2_0 tensor without keeping the whole
+  * mapping resident. The model loader already owns the file descriptor; read
+  * bounded blocks through it so the check does not charge the scan to RSS. */
+@@ -7935,6 +7944,7 @@ static bool bonsai25_pq2_0_half_weights_fit_fd(int fd, uint64_t offset, uint64_t
+     free(buf);
+     return ok;
+ }
++#endif
+ 
+ /* A group may share one transformed activation row when every weight uses
+  * the same Bonsai transform width and permutation mode. Transform output is
+@@ -8639,7 +8649,7 @@ static bool bonsai25_validate_fingerprint(const ds4_model *m, ds4_variant *out,
+         return false;
+     }
+     if (profile->required_folded_type && folded_type != profile->required_folded_type) {
+-        *error = "Bonsai 2 9B requires the PQ2_0 folded packing";
++        *error = "Bonsai 2 9B requires the " BONSAI9B_REQUIRED_FOLDED_NAME " folded packing";
+         return false;
+     }
+ 
+diff --git a/tests/test_bonsai25_cuda.c b/tests/test_bonsai25_cuda.c
+index 51f7a557..7cf38d54 100644
+--- a/tests/test_bonsai25_cuda.c
++++ b/tests/test_bonsai25_cuda.c
+@@ -2053,6 +2053,8 @@ static void check_ptq1_0_fwht_support(void) {
+         {1, BONSAI_BLOCK, 512, 0},
+         {1, BONSAI_BLOCK, 2048, 0},
+         {1, BONSAI_BLOCK, 0, 0},
++        {1, 4096, 4096, 0},
++        {1, 12288, 4096, 0},
+     };
+     for (size_t i = 0; i < sizeof(shapes) / sizeof(shapes[0]); i++) {
+         const int fits = ds4_gpu_bonsai25_ptq1_0_fwht_mm_supported(
+@@ -3907,6 +3909,94 @@ static void check_rms_norm_float4_refusals(void) {
+     printf("bonsai cuda: float4 RMSNorm refusals preserve outputs\n");
+ }
+ 
++/* Bonsai 2 9B on CUDA: block-4096 transforms at widths 4096/12288 with the
++ * grouped GDN value-head permutation, plus PTQ1_0 products at those widths. */
++static void check_bonsai9b_transform_rows(uint32_t rows, uint32_t width, uint32_t block, int grouped) {
++    const uint32_t hd = grouped ? 128u : 0u;
++    const uint32_t nk = grouped ? 16u : 0u;
++    const uint32_t rep = grouped ? 2u : 0u;
++    const uint64_t n = (uint64_t)rows * width;
++    float *x = q35_alloc(n * sizeof(float));
++    float *go = q35_alloc(n * sizeof(float));
++    double *ref = q35_alloc((uint64_t)block * sizeof(double));
++    uint8_t *signs = q35_alloc(width);
++    float *sign_floats = q35_alloc((uint64_t)width * sizeof(float));
++    fill_random(x, n);
++    fill_signs(signs, width);
++    signs_to_floats(sign_floats, signs, width);
++    ds4_gpu_tensor *gx = q35_upload(x, n);
++    ds4_gpu_tensor *gf = ds4_gpu_tensor_alloc(n * sizeof(float));
++    ds4_gpu_tensor *gi = ds4_gpu_tensor_alloc(n * sizeof(float));
++    ds4_gpu_tensor *gs = q35_upload(sign_floats, width);
++    q35_require(gf && gi && gs, "9B transform buffers");
++    q35_require(ds4_gpu_bonsai25_transform_rows_tensor(gf, gx, gs, 0, rows, width, block,
++                                                       hd, nk, rep, 0), "9B forward transform");
++    q35_require(ds4_gpu_bonsai25_transform_rows_tensor(gi, gx, gs, 0, rows, width, block,
++                                                       hd, nk, rep, 1), "9B inverse transform");
++    for (int inverse = 0; inverse < 2; inverse++) {
++        ds4_gpu_tensor *g = inverse ? gi : gf;
++        q35_require(ds4_gpu_tensor_read(g, 0, go, n * sizeof(float)) != 0, "read 9B transform rows");
++        for (uint32_t r = 0; r < rows; r++) {
++            for (uint32_t base = 0; base < width; base += block) {
++                for (uint32_t i = 0; i < block; i++) {
++                    const uint32_t o = base + i;
++                    uint32_t src = o;
++                    if (grouped) {
++                        const uint32_t d = o % hd, q = o / hd;
++                        src = d + hd * ((q % rep) * nk + q / rep);
++                    }
++                    double v = (double)x[(uint64_t)r * width + src];
++                    if (!inverse) v *= signs[o] ? 1.0 : -1.0;
++                    ref[i] = v;
++                }
++                bonsai25_fwht_ref(ref, block, inverse != 0);
++                if (inverse) {
++                    for (uint32_t i = 0; i < block; i++) ref[i] *= signs[base + i] ? 1.0 : -1.0;
++                }
++                for (uint32_t i = 0; i < block; i++) {
++                    const double scale = fmax(1.0, fabs(ref[i]));
++                    const double diff = fabs((double)go[(uint64_t)r * width + base + i] - ref[i]);
++                    if (diff > 1e-5 * scale) {
++                        fprintf(stderr, "bonsai cuda: 9B %s transform rows=%u width=%u grouped=%d differ by %g\n",
++                                inverse ? "inverse" : "forward", rows, width, grouped, diff);
++                        exit(1);
++                    }
++                }
++            }
++        }
++    }
++    ds4_gpu_tensor_free(gs);
++    ds4_gpu_tensor_free(gi);
++    ds4_gpu_tensor_free(gf);
++    ds4_gpu_tensor_free(gx);
++    free(sign_floats);
++    free(signs);
++    free(ref);
++    free(go);
++    free(x);
++}
++
++static void check_bonsai9b_cuda(void) {
++    const uint32_t rows[] = {1, 2, 37};
++    for (size_t r = 0; r < sizeof(rows) / sizeof(rows[0]); r++) {
++        check_bonsai9b_transform_rows(rows[r], 4096u, 4096u, 0);
++        check_bonsai9b_transform_rows(rows[r], 12288u, 4096u, 0);
++    }
++    check_bonsai9b_transform_rows(2u, 4096u, 4096u, 1);
++    check_bonsai9b_transform_rows(37u, 4096u, 4096u, 1);
++    check_ptq1_0_rows(1u, 4096u, 17u);
++    check_ptq1_0_rows(4u, 4096u, 3u);
++    check_ptq1_0_rows(9u, 4096u, 3u);
++    check_ptq1_0_rows(1u, 12288u, 3u);
++    check_ptq1_0_rows(2u, 12288u, 17u);
++    if (ds4_gpu_bonsai25_ptq1_0_fwht_mm_supported(1u, 4096u, 4096u) ||
++        ds4_gpu_bonsai25_ptq1_0_fwht_mm_supported(1u, 12288u, 4096u)) {
++        fprintf(stderr, "bonsai cuda: 9B block-4096 rows unexpectedly took the 1024-only fused stage\n");
++        exit(1);
++    }
++    printf("bonsai cuda: 9B block-4096 transforms and PTQ1_0 products pass\n");
++}
++
+ int main(void) {
+     q35_init();
+     /* A gate result only counts when it came from the GPU the gate names, so
+@@ -3936,6 +4026,7 @@ int main(void) {
+     check_ptq1_0_grid_before_resolution();
+     check_graph();
+     check_ptq1_0_graph();
++    check_bonsai9b_cuda();
+     check_gdn_alpha_beta_shape();
+     check_gdn_alpha_beta_pair();
+     check_gdn_front_f32();
+diff --git a/tests/test_bonsai25_host.c b/tests/test_bonsai25_host.c
+index 712adc5d..9a78542a 100644
+--- a/tests/test_bonsai25_host.c
++++ b/tests/test_bonsai25_host.c
+@@ -1529,6 +1529,22 @@ static model_spec bonsai_spec(void) {
+     return s;
+ }
+ 
++static uint32_t bonsai9b_folded_type(void) {
++#if defined(__APPLE__)
++    return DS4_TENSOR_PQ2_0;
++#else
++    return DS4_TENSOR_PTQ1_0;
++#endif
++}
++
++static const char *bonsai9b_folded_name(void) {
++#if defined(__APPLE__)
++    return "PQ2_0";
++#else
++    return "PTQ1_0";
++#endif
++}
++
+ static model_spec bonsai9b_spec(void) {
+     model_spec s;
+     memset(&s, 0, sizeof(s));
+@@ -1536,8 +1552,8 @@ static model_spec bonsai9b_spec(void) {
+     s.bonsai9b = true;
+     s.enable_thinking = true;
+     s.context_length = 262144u;
+-    s.dense_type = DS4_TENSOR_PQ2_0;
+-    s.output_type = DS4_TENSOR_PQ2_0;
++    s.dense_type = bonsai9b_folded_type();
++    s.output_type = bonsai9b_folded_type();
+     s.block_size = 4096u;
+     return s;
+ }
+@@ -2072,7 +2088,7 @@ static void check_fingerprint(void) {
+ 
+ static void check_bonsai9b_fingerprint(void) {
+     model_spec s = bonsai9b_spec();
+-    check_variant(&s, DS4_VARIANT_BONSAI2_9B, NULL, "Bonsai 2 9B PQ2_0 is detected");
++    check_variant(&s, DS4_VARIANT_BONSAI2_9B, NULL, "Bonsai 2 9B exact profile is detected");
+ 
+     s = bonsai9b_spec();
+     s.block_size = 1024u;
+@@ -2122,12 +2138,14 @@ static void check_bonsai9b_fingerprint(void) {
+     s = bonsai9b_spec();
+     s.dense_type = DS4_TENSOR_Q2_0;
+     s.output_type = DS4_TENSOR_Q2_0;
+-    check_variant(&s, DS4_VARIANT_FLASH, "PQ2_0", "a 9B Q2_0 pack is refused");
++    check_variant(&s, DS4_VARIANT_FLASH, "folded packing", "a 9B Q2_0 pack is refused");
+ 
+     s = bonsai9b_spec();
+-    s.dense_type = DS4_TENSOR_PTQ1_0;
+-    s.output_type = DS4_TENSOR_PTQ1_0;
+-    check_variant(&s, DS4_VARIANT_FLASH, "PQ2_0", "a 9B PTQ1_0 pack is refused");
++    s.dense_type = bonsai9b_folded_type() == DS4_TENSOR_PQ2_0
++        ? DS4_TENSOR_PTQ1_0 : DS4_TENSOR_PQ2_0;
++    s.output_type = s.dense_type;
++    check_variant(&s, DS4_VARIANT_FLASH, bonsai9b_folded_name(),
++                  "a 9B pack with the other backend packing is refused");
+ 
+     s = bonsai9b_spec();
+     s.bad_nextn = true;
+@@ -2156,6 +2174,8 @@ static void check_bonsai9b_fingerprint(void) {
+     g_ds4_shape.variant = DS4_VARIANT_BONSAI2_9B;
+     expect(tensor_type_is_qwen35_dense(DS4_TENSOR_PQ2_0),
+            "a Bonsai 2 9B pack accepts PQ2_0 dense rows");
++    expect(tensor_type_is_qwen35_dense(DS4_TENSOR_PTQ1_0),
++           "a Bonsai 2 9B pack accepts PTQ1_0 dense rows");
+     expect(tensor_type_is_qwen35_dense(DS4_TENSOR_Q2_0),
+            "a Bonsai 2 9B pack accepts the shared folded family row type");
+     g_ds4_shape.variant = DS4_VARIANT_QWEN35;
+@@ -2530,6 +2550,27 @@ static void check_real_bonsai9b_metadata(void) {
+     printf("bonsai25 host test: real 9B PQ2_0 metadata/fingerprint/template check passed\n");
+ }
+ 
++/* The real 9B PTQ1_0 artifact check is opt-in through
++ * DS4_BONSAI2_9B_PTQ1_0_GGUF; it loads metadata and validates the fingerprint
++ * without reading weights or running inference. */
++static void check_real_bonsai9b_ptq1_0_metadata(void) {
++    const char *path = getenv("DS4_BONSAI2_9B_PTQ1_0_GGUF");
++    if (!path || !path[0]) {
++        printf("bonsai25 host test: no DS4_BONSAI2_9B_PTQ1_0_GGUF, skipping the real-9B PTQ1_0 metadata check\n");
++        return;
++    }
++    ds4_model model;
++    model_open(&model, path, false, false);
++    config_validate_qwen35_model(&model);
++    expect(ds4_engine_model_variant(NULL) == DS4_VARIANT_BONSAI2_9B,
++           "the real 9B PTQ1_0 pack is detected as Bonsai 2 9B");
++    expect(g_qwen4_native_ctx == 262144u, "the real 9B PTQ1_0 context limit matches the inventory");
++    expect(!ds4_engine_has_reasoning_effort(NULL),
++           "the real 9B PTQ1_0 template does not expose reasoning_effort");
++    model_close(&model);
++    printf("bonsai25 host test: real 9B PTQ1_0 metadata/fingerprint/template check passed\n");
++}
++
+ static void check_bonsai9b_presence_window(void) {
+     ds4_shape saved = g_ds4_shape;
+     g_ds4_shape = DS4_SHAPE_QWEN35;
+@@ -2635,6 +2676,7 @@ static void check_bonsai9b_prefill_tail_policy(void) {
+     g_ds4_shape = saved;
+ }
+ 
++#if defined(__APPLE__)
+ static void check_bonsai_mpp_fit_scan(void) {
+     char path[] = "/tmp/ds4_bonsai_fit_XXXXXX";
+     const int fd = mkstemp(path);
+@@ -2656,6 +2698,7 @@ static void check_bonsai_mpp_fit_scan(void) {
+     close(fd);
+     unlink(path);
+ }
++#endif
+ 
+ static void check_bonsai_shared_transform_eligibility(void) {
+     ds4_tensor a = {0}, b = {0}, narrow = {0}, grouped = {0}, plain = {0};
+@@ -2728,11 +2771,14 @@ int main(void) {
+     check_real_pq2_0_metadata();
+     check_real_ptq1_0_metadata();
+     check_real_bonsai9b_metadata();
++    check_real_bonsai9b_ptq1_0_metadata();
+     check_bonsai9b_presence_window();
+     check_bonsai9b_prefill_chunk_default();
+     check_bonsai9b_prefill_tail_policy();
+     check_bonsai_shared_transform_eligibility();
++#if defined(__APPLE__)
+     check_bonsai_mpp_fit_scan();
++#endif
+     check_mpp_rounded_setter();
+     printf("all Bonsai 2.5 host tests passed\n");
+     return 0;

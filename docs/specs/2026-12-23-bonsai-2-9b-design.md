@@ -1,12 +1,12 @@
-# Bonsai 2 9B on Metal
+# Bonsai 2 9B on Metal and CUDA
 
 | | |
 | --- | --- |
 | Date | 2026-12-23 |
 | Status | Accepted and implemented; see validation report |
 | Request | Add Bonsai 2 9B support to Satyrn Agent as the next coding-agent model |
-| Target backend | macOS Metal |
-| Target artifact | `prism-ml/Ternary-Bonsai-2-9B-gguf` / `Ternary-Bonsai-2-9B-PQ2_0.gguf` |
+| Target backend | macOS Metal; CUDA PTQ1_0 extension in §9 |
+| Target artifact | `prism-ml/Ternary-Bonsai-2-9B-gguf` / `Ternary-Bonsai-2-9B-PQ2_0.gguf` (Metal); `Ternary-Bonsai-2-9B-PTQ1_0.gguf` (CUDA extension) |
 | Base stack | PR #90 head `008e242dfa4bc26385ce4ef495d5924d1e582f35` (contains #51 and #52) |
 | Memory goal | Peak process memory at 20,480 context of 3.1 GB or less; up to 3.5 GB accepted |
 
@@ -46,7 +46,8 @@ Metal runtime, as it already is on the #90 stack.
   external reference-oracle artifact.
 - Built-in MTP, DFlash, DFlash2, or any speculative decoding for Bonsai 2 9B.
 - Vision, mmproj loading, image input, or PDF input.
-- CUDA, ROCm, Vulkan, SYCL, CPU-only inference, or other Bonsai 2 sizes.
+- ROCm, Vulkan, SYCL, CPU-only inference, or other Bonsai 2 sizes. CUDA
+  PTQ1_0 is added by §9.
 - KV-cache quantization, cache-format changes, or other memory reductions
   beyond the existing f16 cache. The accepted memory target does not require
   them.
@@ -280,8 +281,8 @@ footprint. On the recorded Apple M5 Max host the exact 9B artifact at
   workflow, `tools/ds4-cuda.sh` only for CUDA, and the repository static,
   shell, and model-free gates.
 - Keep the #90 Metal stack's 27B behavior and tests unchanged.
-- No MTP/DFlash, vision, PTQ1_0 Metal, CUDA, or KV-quantization work is added
-  to this cycle.
+- No MTP/DFlash, vision, Metal PTQ1_0, CUDA PQ2_0, or KV-quantization work
+  is added to this cycle; the CUDA PTQ1_0 extension is recorded in §9.
 - No live model/GPU/RunPod work, commits, pushes, or issue creation before the
   design is approved and the user authorizes live work.
 - Do not modify the `satyrn-evals` worktree.
@@ -292,8 +293,9 @@ The project is complete when the pinned 9B PQ2_0 artifact loads as the exact
 9B Bonsai profile on Metal, serial thinking/non-thinking agent sessions pass
 the prompt and tool matrix, 27B regressions pass, all portable gates pass, the
 live Metal memory and reference gates are recorded in a validation report, and
-the documentation states that MTP, DFlash, vision, PTQ1_0 Metal, CUDA, and
-Tinypowers remain out of scope.
+the documentation states that MTP, DFlash, vision, Metal PTQ1_0, CUDA PQ2_0,
+Q2_0 fallback, and Tinypowers remain out of scope, while §9 records the CUDA
+PTQ1_0 extension.
 
 ## 8. Builder discretion
 
@@ -310,3 +312,15 @@ The builder may choose:
 
 The builder must not change the selected artifact, backend, profile identity,
 no-MTP/DFlash scope, memory target, or 27B contract without a design revision.
+
+## 9. Post-design CUDA PTQ1_0 extension
+
+After the Metal acceptance, the user approved extending Bonsai 2 9B to CUDA
+with the pinned `Ternary-Bonsai-2-9B-PTQ1_0.gguf` artifact (1,997,486,976
+bytes, SHA-256
+`3561df7ac7d26a71ffa991ac2db740b10841c3a350aa2676ccd3ff5d428b4e8b`). The
+exact 9B profile now requires PQ2_0 on Metal and PTQ1_0 on CUDA; block-4096
+transforms and PTQ1_0 products are covered by CUDA tests, and the live
+Satyrn fixture passes on an RTX 4090 with zero reference token mismatches.
+The remaining exclusions above (MTP/DFlash, vision, KV quantization, Q2_0
+fallback, and the Metal PTQ1_0/CUDA PQ2_0 cross-packings) stay in force.
