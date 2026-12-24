@@ -8,7 +8,7 @@ Status: accepted for the pinned 9B PQ2_0 artifact on Metal and the pinned 9B PTQ
 | --- | --- |
 | Base stack | PR #90 head `008e242dfa4bc26385ce4ef495d5924d1e582f35` (contains #51 and #52) |
 | Upstream ds4 pin | `f9d70f7b2b962523c4d93624d1ff1651153031df` |
-| qwen35 patch count | 122 |
+| qwen35 patch count | 121 |
 | Python | 3.14.10 |
 | Compiler | Apple clang 21.1.8 in devenv; PrismML runtime built with AppleClang 21.0.0 |
 | Host | macOS 27.3 (26C62), Apple M5 Max (40 cores, 128 GiB), Metal 4 |

@@ -669,6 +669,71 @@ def test_bonsai2_9b_cli_presence_penalty_override_wins(tmp_path: Path, monkeypat
         assert harness.wrappers[0].sampling_defaults.presence_penalty == 0.0
 
 
+def test_bonsai2_9b_public_think_change_applies_profile_and_keeps_presence(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    native = ScenarioFakeNative(
+        {
+            "script": [0],
+            "calls": [],
+            "model_family": "bonsai2_9b",
+            "sampling_defaults": {"temperature": 1.0, "top_k": 20, "top_p": 0.95, "min_p": 0.0},
+        }
+    )
+    with open_harness(
+        tmp_path,
+        native,
+        ["--dflash", "off", "--presence-penalty", "0.25"],
+        monkeypatch,
+    ) as harness:
+        wrapper = harness.wrappers[0]
+        session = harness.runtime.model.session
+        session.set_think(ThinkMode.NONE)
+        policy = wrapper.sampling_defaults
+        assert (policy.temperature, policy.top_k, policy.top_p, policy.min_p) == (0.7, 20, pytest.approx(0.8), 0.0)
+        assert policy.presence_penalty == pytest.approx(0.25)
+
+
+def test_bonsai2_9b_public_think_change_preserves_explicit_overrides_and_presence(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    native = ScenarioFakeNative(
+        {
+            "script": [0],
+            "calls": [],
+            "model_family": "bonsai2_9b",
+            "sampling_defaults": {"temperature": 1.0, "top_k": 20, "top_p": 0.95, "min_p": 0.0},
+        }
+    )
+    with open_harness(
+        tmp_path,
+        native,
+        [
+            "--dflash",
+            "off",
+            "--nothink",
+            "--presence-penalty",
+            "0.25",
+            "--temp",
+            "0",
+            "--top-k",
+            "0",
+            "--top-p",
+            "0",
+            "--min-p",
+            "0",
+        ],
+        monkeypatch,
+    ) as harness:
+        wrapper = harness.wrappers[0]
+        session = harness.runtime.model.session
+        session.set_think(ThinkMode.HIGH)
+        policy = wrapper.sampling_defaults
+        assert (policy.temperature, policy.top_k, policy.top_p, policy.min_p) == (0.0, 0, 0.0, 0.0)
+        assert policy.presence_penalty == pytest.approx(0.25)
+        assert harness.runtime.model._request_config({})[0] == policy
+
+
 def test_agent_request_uses_current_policy_after_public_think_change(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

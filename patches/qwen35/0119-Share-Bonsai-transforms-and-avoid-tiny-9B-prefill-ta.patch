@@ -15,7 +15,7 @@ Carried-commits: none (authored here)
  2 files changed, 124 insertions(+), 17 deletions(-)
 
 diff --git a/ds4.c b/ds4.c
-index 7b98bb72..f7e36ed7 100644
+index 0a8a63fb..c0353ce3 100644
 --- a/ds4.c
 +++ b/ds4.c
 @@ -1183,6 +1183,20 @@ static uint32_t qwen4_prefill_chunk_resolve(uint32_t ctx, uint32_t requested) {
@@ -39,7 +39,7 @@ index 7b98bb72..f7e36ed7 100644
  static ds4_context_memory qwen4_graph_memory_estimate(uint32_t ctx, uint32_t prefill_chunk) {
      ds4_context_memory m = {0};
      /* Match the bounded graph workspace, including CPU staging. This API
-@@ -7890,6 +7904,20 @@ static int64_t bonsai25_sign_offset_of(uint64_t width) {
+@@ -7889,6 +7903,20 @@ static int64_t bonsai25_sign_offset_of(uint64_t width) {
      return -1;
  }
  
@@ -60,7 +60,7 @@ index 7b98bb72..f7e36ed7 100644
  typedef struct {
      uint64_t rows;
      uint64_t cols;
-@@ -63569,8 +63597,9 @@ static bool bonsai25_graph_transform(const ds4_qwen4_gpu_graph *g, const ds4_ten
+@@ -63568,8 +63596,9 @@ static bool bonsai25_graph_transform(const ds4_qwen4_gpu_graph *g, const ds4_ten
  
  /* A matvec of the graph's forward in progress: under a qwen35 verify, its
   * mode's kernels; otherwise qwen4_gemv. */
@@ -72,7 +72,7 @@ index 7b98bb72..f7e36ed7 100644
      if (g->bonsai_signs && w->bonsai_transform) {
  #if !defined(__APPLE__)
          /* The forward ternary projection can take the fused transform-and-Q8
-@@ -63604,7 +63633,7 @@ static bool qwen4_graph_gemv_route(const ds4_qwen4_gpu_graph *g, ds4_gpu_tensor
+@@ -63603,7 +63632,7 @@ static bool qwen4_graph_gemv_route(const ds4_qwen4_gpu_graph *g, ds4_gpu_tensor
              return false;
          }
  #endif
@@ -81,7 +81,7 @@ index 7b98bb72..f7e36ed7 100644
          x = g->bonsai_xform;
      }
  #if !defined(__APPLE__)
-@@ -63640,6 +63669,24 @@ static bool qwen4_graph_gemv_route(const ds4_qwen4_gpu_graph *g, ds4_gpu_tensor
+@@ -63639,6 +63668,24 @@ static bool qwen4_graph_gemv_route(const ds4_qwen4_gpu_graph *g, ds4_gpu_tensor
      return qwen4_gemv_rows(out, m, w, x, n_tok, 0u, g->qwen35_verify_now);
  }
  
@@ -106,7 +106,7 @@ index 7b98bb72..f7e36ed7 100644
  static bool qwen4_graph_gemv(const ds4_qwen4_gpu_graph *g, ds4_gpu_tensor *out, const ds4_model *m,
                               const ds4_tensor *w, const ds4_gpu_tensor *x, uint32_t n_tok) {
      return qwen4_graph_gemv_route(g, out, m, w, x, n_tok, false);
-@@ -63839,9 +63886,11 @@ static bool qwen4_graph_linear_encode(ds4_qwen4_gpu_graph *g, const ds4_model *m
+@@ -63838,9 +63885,11 @@ static bool qwen4_graph_linear_encode(ds4_qwen4_gpu_graph *g, const ds4_model *m
      }
      const bool qkv_mpp = T >= 32u && bonsai25_mpp_requested("DS4_BONSAI25_QKV_MPP");
      const bool recurrent_mpp = T >= 32u && bonsai25_mpp_requested("DS4_BONSAI25_RECURRENT_MPP");
@@ -121,7 +121,7 @@ index 7b98bb72..f7e36ed7 100644
      }
      bool ok;
      if (qwen4_graph_fused(g, T)) {
-@@ -64544,11 +64593,12 @@ static bool qwen35_graph_attn_prefix_encode(ds4_qwen4_gpu_graph *g, const ds4_mo
+@@ -64543,11 +64592,12 @@ static bool qwen35_graph_attn_prefix_encode(ds4_qwen4_gpu_graph *g, const ds4_mo
                                              const ds4_layer_weights *l, uint32_t T) {
      const uint32_t E = DS4_N_EMBD;
      const bool use_mpp = T >= 32u && bonsai25_mpp_requested("DS4_BONSAI25_FULL_ATTN_MPP");
@@ -137,7 +137,7 @@ index 7b98bb72..f7e36ed7 100644
  }
  
  /* Decode island 3.  Same contract as the other islands: capture once, replay
-@@ -65106,9 +65156,14 @@ static bool qwen35_graph_mlp_tail_encode(ds4_qwen4_gpu_graph *g, const ds4_model
+@@ -65105,9 +65155,14 @@ static bool qwen35_graph_mlp_tail_encode(ds4_qwen4_gpu_graph *g, const ds4_model
                    gate->bonsai_mpp_half_weights_fit, up->bonsai_mpp_half_weights_fit) != 0;
      }
  #endif
@@ -155,7 +155,7 @@ index 7b98bb72..f7e36ed7 100644
             ds4_gpu_swiglu_tensor(g->ffn_mid, g->ffn_gate, g->ffn_up, T * F, 0.0f, 1.0f) != 0 &&
             qwen4_graph_gemv_route(g, g->blk, m, l->ffn_down, g->ffn_mid, T, ffn_mpp);
  }
-@@ -66186,8 +66241,8 @@ static int generate_qwen4_metal_argmax(
+@@ -66185,8 +66240,8 @@ static int generate_qwen4_metal_argmax(
      const double t_prefill0 = now_sec();
      bool ok = true;
      for (int i = 0; i < prompt->len && ok;) {
@@ -166,7 +166,7 @@ index 7b98bb72..f7e36ed7 100644
          ok = qwen4_graph_forward_tokens(g, model, weights, prompt->v + i, chunk,
                                          i + (int)chunk == prompt->len ? logits : NULL, false);
          i += (int)chunk;
-@@ -75212,7 +75267,7 @@ static int qwen4_first_token_test(const ds4_model *model, const ds4_vocab *vocab
+@@ -75211,7 +75266,7 @@ static int qwen4_first_token_test(const ds4_model *model, const ds4_vocab *vocab
              if (p_len == 0 || ln == 0) continue;
              bool fok = true;
              for (uint32_t p = 0; p < p_len && fok;) {
@@ -175,7 +175,7 @@ index 7b98bb72..f7e36ed7 100644
                  float *dst = bar ? (p + n == p_len ? out : NULL) :
                                     out + (uint64_t)p * DS4_N_VOCAB;
                  fok = qwen4_graph_forward_tokens(g, model, weights, lseq + p, n,
-@@ -83865,8 +83920,8 @@ static int ds4_session_sync_internal(ds4_session *s, const ds4_tokens *prompt, c
+@@ -83864,8 +83919,8 @@ static int ds4_session_sync_internal(ds4_session *s, const ds4_tokens *prompt, c
                  prefill_rc = DS4_SESSION_SYNC_INTERRUPTED;
                  break;
              }

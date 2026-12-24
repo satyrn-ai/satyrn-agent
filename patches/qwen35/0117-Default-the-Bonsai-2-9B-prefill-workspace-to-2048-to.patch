@@ -15,7 +15,7 @@ Carried-commits: none (authored here)
  2 files changed, 22 insertions(+), 2 deletions(-)
 
 diff --git a/ds4.c b/ds4.c
-index 6b554eda..809b7189 100644
+index 70885396..501e0ea1 100644
 --- a/ds4.c
 +++ b/ds4.c
 @@ -1176,8 +1176,9 @@ static uint32_t qwen4_prefill_chunk_resolve(uint32_t ctx, uint32_t requested) {

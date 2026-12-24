@@ -13,10 +13,10 @@ Carried-commits: none (authored here)
  1 file changed, 1 insertion(+), 1 deletion(-)
 
 diff --git a/ds4.c b/ds4.c
-index 809b7189..7b98bb72 100644
+index 501e0ea1..0a8a63fb 100644
 --- a/ds4.c
 +++ b/ds4.c
-@@ -83842,7 +83842,7 @@ static int ds4_session_sync_internal(ds4_session *s, const ds4_tokens *prompt, c
+@@ -83841,7 +83841,7 @@ static int ds4_session_sync_internal(ds4_session *s, const ds4_tokens *prompt, c
                                          DS4_N_EMBD * sizeof(float);
          /* One next-chunk buffer at most; skip tiny chunks where thread startup
           * outweighs the disk read and large chunks that add memory pressure. */

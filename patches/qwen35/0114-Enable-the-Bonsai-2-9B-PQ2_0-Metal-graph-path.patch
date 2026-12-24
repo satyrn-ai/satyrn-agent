@@ -16,7 +16,7 @@ Carried-commits: none (authored here)
  4 files changed, 129 insertions(+), 10 deletions(-)
 
 diff --git a/ds4.c b/ds4.c
-index 9ddb7161..01057892 100644
+index e9a2ad34..f2c45f57 100644
 --- a/ds4.c
 +++ b/ds4.c
 @@ -6149,7 +6149,7 @@ static void weights_validate_qwen4_layout(
@@ -28,7 +28,7 @@ index 9ddb7161..01057892 100644
  }
  
  /* Name a Bonsai product packing explicitly when its backend or row contract
-@@ -62660,15 +62660,15 @@ static bool qwen4_graph_expert_ok(const ds4_tensor *t) {
+@@ -62659,15 +62659,15 @@ static bool qwen4_graph_expert_ok(const ds4_tensor *t) {
  static bool qwen35_graph_dense_ok(const ds4_tensor *t) {
      return qwen4_graph_dense_ok(t) ||
             (t && (t->type == DS4_TENSOR_Q4_K || t->type == DS4_TENSOR_Q6_K) && (t->dim[0] % 256u) == 0) ||
@@ -47,7 +47,7 @@ index 9ddb7161..01057892 100644
                 (t->dim[0] % BONSAI25_PTQ1_0_BLOCK_ELEMS) == 0)
  #endif
             ;
-@@ -65074,7 +65074,7 @@ static bool qwen35_graph_rms_norm_weight_rows(
+@@ -65073,7 +65073,7 @@ static bool qwen35_graph_rms_norm_weight_rows(
          ds4_gpu_tensor *out, const ds4_gpu_tensor *x, const ds4_model *m,
          uint64_t weight_offset, uint32_t n, uint32_t rows, float eps) {
  #if !defined(__APPLE__) && !defined(DS4_ROCM_BUILD) && !defined(DS4_NO_GPU)

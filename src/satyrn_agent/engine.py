@@ -50,6 +50,7 @@ class SatyrnEngine:
         self._interactive = interactive
         self._embedded_mtp = embedded_mtp
         self._presence_penalty: float | None = None
+        self._family: ModelFamily | None = None
         self._session: Session | None = None
         self._native = CtypesDFlashNative(engine.native)
         self._finished_step: DecodeStep | None = None
@@ -78,6 +79,7 @@ class SatyrnEngine:
         try:
             native = self._native
             model_family = self._model_family(session, native)
+            self._family = model_family
             # Process-wide native state; apply or reset it before the first prefill.
             numerics = self._config.prefill_numerics
             rounded = None if numerics is None else numerics is PrefillNumerics.ROUNDED
@@ -166,7 +168,19 @@ class SatyrnEngine:
 
     @property
     def sampling_defaults(self) -> SamplingPolicy:
-        return self._engine.sampling_defaults
+        base = self._engine.sampling_defaults
+        if self._family is not ModelFamily.BONSAI2_9B:
+            return base
+        profile = bonsai2_9b_sampling_profile(self._engine.think)
+        if self._presence_penalty is not None:
+            profile = replace(profile, presence_penalty=self._presence_penalty)
+        return merge_sampling(
+            base,
+            None,
+            self._config.sampling,
+            self._seed,
+            profile=profile,
+        )
 
     @property
     def device_compute_capability(self) -> int | None:

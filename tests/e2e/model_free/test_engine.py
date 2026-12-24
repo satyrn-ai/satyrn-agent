@@ -268,6 +268,29 @@ def test_bonsai2_9b_thinking_sampling_defaults() -> None:
     assert policy.presence_penalty == pytest.approx(1.0)
 
 
+def test_bonsai2_9b_wrapper_sampling_defaults_follow_public_think_change() -> None:
+    native = bonsai9b_native()
+    wrapper = satyrn_agent.open("scenario.gguf", config=SatyrnConfig(), native=native, think=ThinkMode.HIGH)
+
+    session = wrapper.session()
+    session.set_think(ThinkMode.NONE)
+
+    policy = wrapper.sampling_defaults
+    assert policy.temperature == pytest.approx(0.7)
+    assert policy.top_k == 20
+    assert policy.top_p == pytest.approx(0.8)
+    assert policy.min_p == pytest.approx(0.0)
+    assert policy.presence_penalty == pytest.approx(1.5)
+
+    session.set_think(ThinkMode.HIGH)
+    policy = wrapper.sampling_defaults
+    assert policy.temperature == pytest.approx(1.0)
+    assert policy.top_k == 20
+    assert policy.top_p == pytest.approx(0.95)
+    assert policy.min_p == pytest.approx(0.0)
+    assert policy.presence_penalty == pytest.approx(1.0)
+
+
 def test_bonsai2_9b_non_thinking_sampling_defaults_without_explicit_profile() -> None:
     native = bonsai9b_native()
     wrapper = satyrn_agent.open("scenario.gguf", config=SatyrnConfig(), native=native, think=ThinkMode.NONE)
