@@ -373,12 +373,17 @@ uvx --from huggingface-hub hf download \
   --local-dir "$(dirname "$BONSAI2_9B_PQ2_0")"
 printf '%s  %s\n' \
   '7a89ab48f5038c704480f60781f9b8d4035351f5f6beb7d11fad80001fde23f9' "$BONSAI2_9B_PQ2_0" \
-  | sha256sum -c -
+  | shasum -a 256 -c -
 ```
 
-Build the reconstructed Metal library with `ds4-sync --model qwen35`,
-`devenv shell -- uv run --frozen ds4-check --build --backend metal`, and then
-start Pax with the 9B model:
+Build the reconstructed Metal library with `ds4-sync --model qwen35` and:
+
+```bash
+devenv shell -- uv run --frozen ds4py build --src "$PWD/.ds4/tree" \
+  --backend metal --out "$PWD/.ds4/ds4py/lib"
+```
+
+Then start Pax with the 9B model:
 
 ```bash
 DS4PY_HOME="$PWD/.ds4/ds4py" uv run --frozen satyrn-agent \

@@ -242,8 +242,12 @@ def test_bonsai2_9b_live_reference_tokens(bonsai29b_live_settings: Bonsai29BLive
             _assert_identity(wrapper, bonsai29b_live_settings)
             observation = _run_prompt(session, prompt["prompt"], max_tokens=prompt["max_tokens"])
             expected = tuple(capture["token_ids"])
-            actual = observation.token_ids[: len(expected)]
-            mismatches = sum(1 for left, right in zip(actual, expected, strict=False) if left != right)
+            actual = observation.token_ids
+            shortfall = max(0, len(expected) - len(actual))
+            excess = max(0, len(actual) - len(expected))
+            mismatches = (
+                shortfall + excess + sum(1 for left, right in zip(actual, expected, strict=False) if left != right)
+            )
             assert mismatches <= max_mismatches
 
 

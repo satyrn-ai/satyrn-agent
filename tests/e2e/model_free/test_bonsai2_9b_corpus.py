@@ -202,15 +202,15 @@ def test_corpus_rejects_invalid_target_collections() -> None:
 
 
 def test_27b_target_is_not_9b() -> None:
-    assert not bonsai.is_bonsai2_9b_target(
-        {
-            "architecture": "bonsai25",
-            "path_env": "BONSAI25_PQ2_0_MTP",
-            "sha256": "ededc9fc0a8a6a8dd30914d107b2d2ce7674d789f1d05a1a481f240609aa6c23",
-            "quantization": "PQ2_0",
-            "sampling_defaults": {"temperature": 1.0, "top_k": 20, "top_p": 0.95, "min_p": 0.0},
-        }
-    )
+    for key, value in (
+        ("architecture", "bonsai25"),
+        ("path_env", "BONSAI25_PQ2_0_MTP"),
+        ("sha256", "ededc9fc0a8a6a8dd30914d107b2d2ce7674d789f1d05a1a481f240609aa6c23"),
+    ):
+        document = _document()
+        target = _target(document)
+        target[key] = value
+        assert not bonsai.is_bonsai2_9b_target(target), key
 
 
 def test_load_rejects_invalid_checked_in_document(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:

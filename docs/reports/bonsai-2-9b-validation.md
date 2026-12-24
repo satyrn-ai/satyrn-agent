@@ -55,9 +55,10 @@ Status: accepted for the pinned 9B PQ2_0 artifact on Metal and the pinned 9B PTQ
 - Added Metal oracle coverage for block-4096 transforms at widths 4096/12288,
   grouped GDN transform width 4096 with `hd=128, nk=16, rep=2`, transform
   refusals, and PQ2_0 products at K=4096/12288 across rows and token counts.
-- Focused native gates run: `test-bonsai25-host`, `test-bonsai25-metal`,
-  `test-bonsai25-mtp`; `test-bonsai25-mtp-metal` requires the pinned 27B model
-  and was not run on this host.
+- Focused native gates run at Task 4 time: `test-bonsai25-host`,
+  `test-bonsai25-metal`, `test-bonsai25-mtp`; `test-bonsai25-mtp-metal`
+  requires the pinned 27B model and was not run then. Task 8 later ran it
+  against the pinned 27B Metal artifact and recorded it below.
 
 ## Task 6 sampling profiles
 
@@ -79,8 +80,9 @@ Status: accepted for the pinned 9B PQ2_0 artifact on Metal and the pinned 9B PTQ
   under `tests/e2e/bonsai2_9b/`.
 - Added README and E2E fixture documentation for the 9B artifact, scope
   exclusions, 20K-context memory target, and live environment variables.
-- Reference captures and tolerances remain pending live Metal execution; the
-  checked-in reference is intentionally marked `captured: false` until Task 8.
+- At Task 7 time reference captures and tolerances remained pending live Metal
+  execution. Task 8 captured them; the checked-in reference is now marked
+  `captured: true`.
 
 
 ## Task 8 live Metal reference and acceptance gates
@@ -97,7 +99,7 @@ Status: accepted for the pinned 9B PQ2_0 artifact on Metal and the pinned 9B PTQ
   `d9963a723f05424ff5608f6484d07d3b9f70c1c1`, built with AppleClang 21.0.0 for
   Darwin arm64.
 - Branch chain: PR #90 head `008e242dfa4bc26385ce4ef495d5924d1e582f35` plus the
-  native patches `0113` through `0118` and the agent changes.
+  native patches `0113` through `0120` and the agent changes.
 
 ### Reference capture
 

@@ -13,6 +13,7 @@ from tests.e2e.corpus import (
     CorpusCase,
     SamplingDefaults,
     finite_number,
+    int_list,
     is_corpus_case,
     is_sampling_defaults,
     is_sha256,
@@ -192,10 +193,6 @@ def _positive_int(value: object) -> TypeIs[int]:
     return nonnegative_int(value) and value > 0
 
 
-def _int_list(value: object) -> TypeIs[list[int]]:
-    return isinstance(value, list) and all(type(item) is int for item in value)
-
-
 def _is_bonsai2_9b_target_for(value: object, backend: Backend) -> TypeIs[Bonsai29BTarget]:
     if not is_string_key_mapping(value) or set(value) != _TARGET_KEYS:
         return False
@@ -237,7 +234,7 @@ def is_bonsai2_9b_metadata(value: object) -> TypeIs[Bonsai29BMetadata]:
         or value.get("attention_key_length") != 256
         or value.get("attention_value_length") != 256
         or value.get("rope_dimension_count") != 64
-        or not _int_list(value.get("rope_dimension_sections"))
+        or not int_list(value.get("rope_dimension_sections"))
         or value.get("rope_dimension_sections") != [11, 11, 10, 0]
         or value.get("ssm_conv_kernel") != 4
         or value.get("ssm_state_size") != 128
@@ -258,7 +255,7 @@ def is_bonsai2_9b_metadata(value: object) -> TypeIs[Bonsai29BMetadata]:
         and value.get("hadamard_transform") == "normalized-sylvester-walsh-hadamard"
         and value.get("hadamard_axis") == "input-last-dimension"
         and value.get("hadamard_sign_mode") == "explicit"
-        and _int_list(value.get("hadamard_sign_widths"))
+        and int_list(value.get("hadamard_sign_widths"))
         and value.get("hadamard_sign_widths") == [4096, 12288]
         and value.get("hadamard_sign_count") == 16384
         and value.get("hadamard_sign_sha256") == _SIGN_DIGEST
