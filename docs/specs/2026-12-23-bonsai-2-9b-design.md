@@ -3,7 +3,7 @@
 | | |
 | --- | --- |
 | Date | 2026-12-23 |
-| Status | Proposed, awaiting approval |
+| Status | Accepted and implemented; see validation report |
 | Request | Add Bonsai 2 9B support to Satyrn Agent as the next coding-agent model |
 | Target backend | macOS Metal |
 | Target artifact | `prism-ml/Ternary-Bonsai-2-9B-gguf` / `Ternary-Bonsai-2-9B-PQ2_0.gguf` |
