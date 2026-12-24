@@ -405,7 +405,7 @@ uvx --from huggingface-hub hf download \
   --local-dir "$(dirname "$BONSAI2_9B_PTQ1_0")"
 printf '%s  %s\n' \
   '3561df7ac7d26a71ffa991ac2db740b10841c3a350aa2676ccd3ff5d428b4e8b' "$BONSAI2_9B_PTQ1_0" \
-  | sha256sum -c -
+  | shasum -a 256 -c -
 ```
 
 Build the CUDA library with
