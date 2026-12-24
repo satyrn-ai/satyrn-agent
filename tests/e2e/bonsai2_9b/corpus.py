@@ -16,6 +16,8 @@ from tests.e2e.corpus import (
     is_corpus_case,
     is_sampling_defaults,
     is_sha256,
+    nonnegative_int,
+    string_list,
 )
 
 __all__ = [
@@ -176,24 +178,12 @@ class Bonsai29BCorpus(TypedDict, closed=True):
     cases: list[CorpusCase]
 
 
-def _nonnegative_int(value: object) -> TypeIs[int]:
-    return type(value) is int and value >= 0
-
-
 def _positive_int(value: object) -> TypeIs[int]:
-    return _nonnegative_int(value) and value > 0
-
-
-def _string(value: object) -> TypeIs[str]:
-    return isinstance(value, str) and bool(value)
+    return nonnegative_int(value) and value > 0
 
 
 def _int_list(value: object) -> TypeIs[list[int]]:
     return isinstance(value, list) and all(type(item) is int for item in value)
-
-
-def _string_list(value: object) -> TypeIs[list[str]]:
-    return isinstance(value, list) and all(isinstance(item, str) for item in value)
 
 
 def _is_bonsai2_9b_target_for(value: object, backend: Backend) -> TypeIs[Bonsai29BTarget]:
@@ -265,7 +255,7 @@ def is_bonsai2_9b_metadata(value: object) -> TypeIs[Bonsai29BMetadata]:
         and value.get("hadamard_sign_sha256") == _SIGN_DIGEST
         and is_sha256(value.get("hadamard_sign_sha256"))
         and value.get("hadamard_weight_names_count") == 201
-        and _string_list(value.get("hadamard_inverse_weight_names"))
+        and string_list(value.get("hadamard_inverse_weight_names"))
         and value.get("hadamard_inverse_weight_names") == ["token_embd.weight"]
         and value.get("hadamard_gdn_v_grouped") is True
         and value.get("hadamard_tied_output") is False
