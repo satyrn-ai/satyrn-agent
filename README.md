@@ -390,9 +390,23 @@ DS4PY_HOME="$PWD/.ds4/ds4py" uv run --frozen satyrn-agent \
 For CUDA, the pinned artifact is `Ternary-Bonsai-2-9B-PTQ1_0.gguf`
 (1,997,486,976 bytes, SHA-256
 `3561df7ac7d26a71ffa991ac2db740b10841c3a350aa2676ccd3ff5d428b4e8b`) from
-the same repository and revision. Build the CUDA library with
+the same repository and revision. Download and hash-check it:
+
+```bash
+export BONSAI2_9B_PTQ1_0="$HOME/models/Ternary-Bonsai-2-9B-PTQ1_0.gguf"
+uvx --from huggingface-hub hf download \
+  prism-ml/Ternary-Bonsai-2-9B-gguf Ternary-Bonsai-2-9B-PTQ1_0.gguf \
+  --revision 82265ccc78ddaac4700286a35e9badcc32376dd9 \
+  --local-dir "$(dirname "$BONSAI2_9B_PTQ1_0")"
+printf '%s  %s\n' \
+  '3561df7ac7d26a71ffa991ac2db740b10841c3a350aa2676ccd3ff5d428b4e8b' "$BONSAI2_9B_PTQ1_0" \
+  | sha256sum -c -
+```
+
+Build the CUDA library with
 `tools/ds4-cuda.sh uv run --frozen ds4-check --model qwen35 --build --backend cuda`
-and run the live fixture with `BONSAI2_9B_BACKEND=cuda` and that artifact.
+and run the live fixture with `BONSAI2_9B_BACKEND=cuda` and
+`BONSAI2_9B_MODEL="$BONSAI2_9B_PTQ1_0"`.
 
 The live fixture is environment-gated and uses `BONSAI2_9B_BACKEND=metal|cuda`,
 `BONSAI2_9B_MODEL`, `SATYRN_TEST_LIB`, and optional
