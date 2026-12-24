@@ -55,9 +55,10 @@ Status: accepted for the pinned Metal PQ2_0 artifact. Live Metal evidence is rec
 - Added Metal oracle coverage for block-4096 transforms at widths 4096/12288,
   grouped GDN transform width 4096 with `hd=128, nk=16, rep=2`, transform
   refusals, and PQ2_0 products at K=4096/12288 across rows and token counts.
-- Focused native gates run: `test-bonsai25-host`, `test-bonsai25-metal`,
-  `test-bonsai25-mtp`; `test-bonsai25-mtp-metal` requires the pinned 27B model
-  and was not run on this host.
+- Focused native gates run at Task 4 time: `test-bonsai25-host`,
+  `test-bonsai25-metal`, `test-bonsai25-mtp`; `test-bonsai25-mtp-metal`
+  requires the pinned 27B model and was not run then. Task 8 later ran it
+  against the pinned 27B Metal artifact and recorded it below.
 
 ## Task 6 sampling profiles
 
@@ -79,8 +80,9 @@ Status: accepted for the pinned Metal PQ2_0 artifact. Live Metal evidence is rec
   under `tests/e2e/bonsai2_9b/`.
 - Added README and E2E fixture documentation for the 9B artifact, scope
   exclusions, 20K-context memory target, and live environment variables.
-- Reference captures and tolerances remain pending live Metal execution; the
-  checked-in reference is intentionally marked `captured: false` until Task 8.
+- At Task 7 time reference captures and tolerances remained pending live Metal
+  execution. Task 8 captured them; the checked-in reference is now marked
+  `captured: true`.
 
 
 ## Task 8 live Metal reference and acceptance gates
