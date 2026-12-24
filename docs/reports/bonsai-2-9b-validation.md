@@ -97,7 +97,7 @@ Status: accepted for the pinned Metal PQ2_0 artifact. Live Metal evidence is rec
   `d9963a723f05424ff5608f6484d07d3b9f70c1c1`, built with AppleClang 21.0.0 for
   Darwin arm64.
 - Branch chain: PR #90 head `008e242dfa4bc26385ce4ef495d5924d1e582f35` plus the
-  native patches `0113` through `0118` and the agent changes.
+  native patches `0113` through `0120` and the agent changes.
 
 ### Reference capture
 
