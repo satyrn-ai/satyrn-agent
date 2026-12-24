@@ -241,7 +241,10 @@ def test_bonsai2_9b_live_reference_tokens(bonsai29b_live_settings: Bonsai29BLive
             expected = tuple(capture["token_ids"])
             actual = observation.token_ids
             shortfall = max(0, len(expected) - len(actual))
-            mismatches = shortfall + sum(1 for left, right in zip(actual, expected, strict=False) if left != right)
+            excess = max(0, len(actual) - len(expected))
+            mismatches = (
+                shortfall + excess + sum(1 for left, right in zip(actual, expected, strict=False) if left != right)
+            )
             assert mismatches <= max_mismatches
 
 
