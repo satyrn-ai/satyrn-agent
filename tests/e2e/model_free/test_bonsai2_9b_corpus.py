@@ -13,13 +13,14 @@ from ds4py._json import is_string_key_mapping
 
 from tests.e2e.bonsai2_9b import corpus as bonsai
 from tests.e2e.bonsai2_9b import reference as bonsai_reference
+from tests.e2e.bonsai2_9b.corpus import Backend
 
 
 def _document() -> dict[str, object]:
     return cast("dict[str, object]", copy.deepcopy(bonsai.load_bonsai2_9b_corpus()))
 
 
-def _target(document: Mapping[str, object], backend: str = "metal") -> dict[str, object]:
+def _target(document: Mapping[str, object], backend: Backend = "metal") -> dict[str, object]:
     targets = document["targets"]
     assert is_string_key_mapping(targets)
     value = targets[backend]
@@ -109,16 +110,17 @@ def test_target_rejects_mutations() -> None:
         document = _document()
         mutate(_target(document))
         assert not bonsai.is_bonsai2_9b_corpus(document), name
-    for mutate in (
-        lambda t: _set(t, "path_env", "BONSAI2_9B_PQ2_0"),
-        lambda t: _set(t, "sha256", "7a89ab48f5038c704480f60781f9b8d4035351f5f6beb7d11fad80001fde23f9"),
-        lambda t: _set(t, "quantization", "PQ2_0"),
-        lambda t: _set(t, "filename", "Ternary-Bonsai-2-9B-PQ2_0.gguf"),
-        lambda t: _set(t, "size_bytes", 2416851840),
-    ):
+    cuda_mutations: dict[str, Callable[[dict[str, object]], None]] = {
+        "path_env": lambda t: _set(t, "path_env", "BONSAI2_9B_PQ2_0"),
+        "sha256": lambda t: _set(t, "sha256", "7a89ab48f5038c704480f60781f9b8d4035351f5f6beb7d11fad80001fde23f9"),
+        "quantization": lambda t: _set(t, "quantization", "PQ2_0"),
+        "filename": lambda t: _set(t, "filename", "Ternary-Bonsai-2-9B-PQ2_0.gguf"),
+        "size_bytes": lambda t: _set(t, "size_bytes", 2416851840),
+    }
+    for name, mutate in cuda_mutations.items():
         document = _document()
         mutate(_target(document, "cuda"))
-        assert not bonsai.is_bonsai2_9b_corpus(document)
+        assert not bonsai.is_bonsai2_9b_corpus(document), f"cuda {name}"
 
 
 def test_metadata_rejects_mutations() -> None:
@@ -174,6 +176,29 @@ def test_corpus_rejects_unknown_fields_and_wrong_types() -> None:
     cases = cast("list[dict[str, object]]", document["cases"])
     cases[0]["branches"] = ["not-a-branch"]
     assert not bonsai.is_bonsai2_9b_corpus(document)
+
+
+def test_corpus_rejects_invalid_target_collections() -> None:
+    def missing_cuda(document: dict[str, object]) -> None:
+        targets = cast("dict[str, object]", document["targets"])
+        targets.pop("cuda")
+
+    def extra_backend(document: dict[str, object]) -> None:
+        targets = cast("dict[str, object]", document["targets"])
+        targets["rocm"] = targets["cuda"]
+
+    def targets_is_a_list(document: dict[str, object]) -> None:
+        document["targets"] = []
+
+    mutations: dict[str, Callable[[dict[str, object]], None]] = {
+        "missing-cuda": missing_cuda,
+        "extra-backend": extra_backend,
+        "targets-is-a-list": targets_is_a_list,
+    }
+    for name, mutate in mutations.items():
+        document = _document()
+        mutate(document)
+        assert not bonsai.is_bonsai2_9b_corpus(document), name
 
 
 def test_27b_target_is_not_9b() -> None:
