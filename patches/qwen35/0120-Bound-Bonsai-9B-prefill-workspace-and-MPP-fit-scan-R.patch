@@ -1,0 +1,141 @@
+From Mon Sep 17 00:00:00 2001
+From: pauleveritt <pauleveritt@me.com>
+Date: Wed, 23 Dec 2026 19:18:51 -0500
+Subject: [PATCH 120] Bound Bonsai 9B prefill workspace and MPP fit-scan
+ RSS
+
+Reduce the Bonsai 2 9B default prefill workspace to 256 tokens, bringing native planned memory to 3.08 GiB at ctx=20480 while retaining full tiled prefill behavior. Validate MPP PQ2_0 binary16 fit through bounded pread blocks instead of faulting the whole model mapping into process RSS. Update the host tests for the 256-token default, small-tail policy, and fit-scan refusals.
+
+Upstream: not offered, fork only
+Retire-when: upstream has a 9B-sized prefill workspace and a non-resident MPP fit check
+Carried-commits: none (authored here)
+---
+ ds4.c                      | 39 ++++++++++++++++++++++++++++++++++++--
+ tests/test_bonsai25_host.c | 29 ++++++++++++++++++++++++++--
+ 2 files changed, 64 insertions(+), 4 deletions(-)
+
+diff --git a/ds4.c b/ds4.c
+index f7e36ed7..ade97e64 100644
+--- a/ds4.c
++++ b/ds4.c
+@@ -1176,7 +1176,7 @@ static uint32_t qwen4_prefill_chunk_resolve(uint32_t ctx, uint32_t requested) {
+     uint32_t chunk = requested;
+     if (!chunk) {
+         const char *env = getenv("DS4_QWEN4_PREFILL_CHUNK");
+-        const unsigned long fallback = DS4_MODEL_VARIANT == DS4_VARIANT_BONSAI2_9B ? 2048ul : 8192ul;
++        const unsigned long fallback = DS4_MODEL_VARIANT == DS4_VARIANT_BONSAI2_9B ? 256ul : 8192ul;
+         const unsigned long v = env && env[0] ? strtoul(env, NULL, 10) : fallback;
+         chunk = v == 0 || v > 65536ul ? (uint32_t)fallback : (uint32_t)v;
+     }
+@@ -7904,6 +7904,39 @@ static int64_t bonsai25_sign_offset_of(uint64_t width) {
+     return -1;
+ }
+ 
++/* Validate a mapped or file-backed PQ2_0 tensor without keeping the whole
++ * mapping resident. The model loader already owns the file descriptor; read
++ * bounded blocks through it so the check does not charge the scan to RSS. */
++static bool bonsai25_pq2_0_half_weights_fit_fd(int fd, uint64_t offset, uint64_t bytes) {
++    if (fd < 0 || !bytes || (bytes % 34u) != 0u ||
++        offset > (uint64_t)INT64_MAX || offset > UINT64_MAX - bytes) return false;
++    enum { CHUNK_BLOCKS = 32768u };
++    const size_t chunk = (size_t)CHUNK_BLOCKS * 34u;
++    uint8_t *buf = malloc(chunk);
++    if (!buf) return false;
++    bool ok = true;
++    for (uint64_t done = 0; done < bytes;) {
++        uint64_t want = bytes - done;
++        if (want > chunk) want = chunk;
++        const ssize_t got = pread(fd, buf, (size_t)want, (off_t)(offset + done));
++        if (got != (ssize_t)want) {
++            ok = false;
++            break;
++        }
++        for (uint64_t off = 0; off < want; off += 34u) {
++            const uint16_t scale = (uint16_t)buf[off] | (uint16_t)buf[off + 1u] << 8u;
++            if ((scale & 0x7fffu) >= 0x7800u) {
++                ok = false;
++                break;
++            }
++        }
++        if (!ok) break;
++        done += want;
++    }
++    free(buf);
++    return ok;
++}
++
+ /* A group may share one transformed activation row when every weight uses
+  * the same Bonsai transform width and permutation mode. Transform output is
+  * deterministic for a given x and sign vector, so sharing is bit-identical to
+@@ -8567,7 +8600,9 @@ static bool bonsai25_validate_fingerprint(const ds4_model *m, ds4_variant *out,
+             }
+         }
+         if (t->type == DS4_TENSOR_PQ2_0 && mpp_route) {
+-            const bool fits = ds4_bonsai25_pq2_0_half_weights_fit(tensor_data(m, t), t->bytes);
++            const bool fits = m->fd >= 0
++                ? bonsai25_pq2_0_half_weights_fit_fd(m->fd, t->abs_offset, t->bytes)
++                : ds4_bonsai25_pq2_0_half_weights_fit(tensor_data(m, t), t->bytes);
+             mutable_t->bonsai_mpp_half_weights_fit = fits;
+             if (!fits) {
+                 fprintf(stderr, "ds4: Bonsai 2.5 TensorOps disabled for %.*s: decoded weight exceeds binary16 fit\n",
+diff --git a/tests/test_bonsai25_host.c b/tests/test_bonsai25_host.c
+index c4f57430..712adc5d 100644
+--- a/tests/test_bonsai25_host.c
++++ b/tests/test_bonsai25_host.c
+@@ -2593,8 +2593,8 @@ static void check_bonsai9b_prefill_chunk_default(void) {
+     g_ds4_shape = DS4_SHAPE_QWEN35;
+     unsetenv("DS4_QWEN4_PREFILL_CHUNK");
+     g_ds4_shape.variant = DS4_VARIANT_BONSAI2_9B;
+-    expect(qwen4_prefill_chunk_resolve(20480u, 0u) == 2048u,
+-           "Bonsai 2 9B defaults to a 2048-token prefill chunk");
++    expect(qwen4_prefill_chunk_resolve(20480u, 0u) == 256u,
++           "Bonsai 2 9B defaults to a 256-token prefill chunk");
+     g_ds4_shape.variant = DS4_VARIANT_BONSAI25;
+     expect(qwen4_prefill_chunk_resolve(20480u, 0u) == 8192u,
+            "Bonsai 2.5 keeps the existing 8192-token prefill chunk");
+@@ -2624,6 +2624,8 @@ static void check_bonsai9b_prefill_tail_policy(void) {
+            "a long prompt keeps full leading chunks");
+     expect(qwen4_prefill_chunk_for_remaining(18u, 10u) == 9u,
+            "a small non-default chunk also avoids a 2-8 token tail");
++    expect(qwen4_prefill_chunk_for_remaining(264u, 256u) == 255u,
++           "a 256-token chunk leaves nine tokens at the tail");
+     g_ds4_shape.variant = DS4_VARIANT_BONSAI25;
+     expect(qwen4_prefill_chunk_for_remaining(2056u, 2048u) == 2048u,
+            "Bonsai 2.5 keeps its existing chunking");
+@@ -2633,6 +2635,28 @@ static void check_bonsai9b_prefill_tail_policy(void) {
+     g_ds4_shape = saved;
+ }
+ 
++static void check_bonsai_mpp_fit_scan(void) {
++    char path[] = "/tmp/ds4_bonsai_fit_XXXXXX";
++    const int fd = mkstemp(path);
++    expect(fd >= 0, "temporary file for the MPP fit scan");
++    uint8_t good[34] = {0};
++    good[0] = 0x00; good[1] = 0x3c; /* binary16 1.0, doubled value still finite */
++    uint8_t bad[34] = {0};
++    bad[0] = 0x00; bad[1] = 0x7c; /* binary16 infinity exceeds the binary16 fit */
++    expect(write(fd, good, sizeof(good)) == (ssize_t)sizeof(good), "write valid PQ2_0 block");
++    expect(write(fd, good, sizeof(good)) == (ssize_t)sizeof(good), "write second valid PQ2_0 block");
++    expect(bonsai25_pq2_0_half_weights_fit_fd(fd, 0u, 68u), "valid PQ2_0 blocks fit");
++    expect(!bonsai25_pq2_0_half_weights_fit_fd(fd, 0u, 35u), "partial PQ2_0 block is refused");
++    expect(!bonsai25_pq2_0_half_weights_fit_fd(fd, 0u, 69u), "unaligned PQ2_0 byte count is refused");
++    expect(!bonsai25_pq2_0_half_weights_fit_fd(fd, 0u, 102u), "short file is refused");
++    expect(lseek(fd, 34, SEEK_SET) == 34, "seek to the second PQ2_0 block");
++    expect(write(fd, bad, sizeof(bad)) == (ssize_t)sizeof(bad), "write overflowing PQ2_0 block");
++    expect(!bonsai25_pq2_0_half_weights_fit_fd(fd, 0u, 68u), "overflowing binary16 scale fails the fit");
++    expect(bonsai25_pq2_0_half_weights_fit_fd(fd, 0u, 34u), "the valid first block still fits");
++    close(fd);
++    unlink(path);
++}
++
+ static void check_bonsai_shared_transform_eligibility(void) {
+     ds4_tensor a = {0}, b = {0}, narrow = {0}, grouped = {0}, plain = {0};
+     a.ndim = 2; a.dim[0] = 4096u; a.bonsai_transform = 1u;
+@@ -2708,6 +2732,7 @@ int main(void) {
+     check_bonsai9b_prefill_chunk_default();
+     check_bonsai9b_prefill_tail_policy();
+     check_bonsai_shared_transform_eligibility();
++    check_bonsai_mpp_fit_scan();
+     check_mpp_rounded_setter();
+     printf("all Bonsai 2.5 host tests passed\n");
+     return 0;

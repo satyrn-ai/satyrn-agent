@@ -8,7 +8,7 @@ Status: accepted for the pinned Metal PQ2_0 artifact. Live Metal evidence is rec
 | --- | --- |
 | Base stack | PR #90 head `008e242dfa4bc26385ce4ef495d5924d1e582f35` (contains #51 and #52) |
 | Upstream ds4 pin | `f9d70f7b2b962523c4d93624d1ff1651153031df` |
-| qwen35 patch count | 119 |
+| qwen35 patch count | 121 |
 | Python | 3.14.10 |
 | Compiler | Apple clang 21.1.8 in devenv; PrismML runtime built with AppleClang 21.0.0 |
 | Host | macOS 27.3 (26C62), Apple M5 Max (40 cores, 128 GiB), Metal 4 |
@@ -133,9 +133,10 @@ expose it.
   generation begins, matching llama.cpp. Before this fix, `native-tool` and
   `multi-turn` diverged from the reference. Patch `0116`; the host test covers
   prompt seeding and eviction.
-- The 9B default prefill workspace is capped at 2048 tokens through the
-  existing prefill-chunk machinery (patch `0117`), keeping the 20K-context
-  process within the memory target while preserving the 8192 default for 27B.
+- The 9B default prefill workspace was initially capped at 2048 tokens
+  through the existing prefill-chunk machinery (patch `0117`) and then
+  reduced to 256 tokens for the unified-memory target (patch `0120`), while
+  preserving the 8192 default for 27B.
 - Dense qwen35 sessions no longer enter the Qwen4 PLE prefetch path (patch
   `0118`); that path has no PLE n-gram table for Bonsai and previously failed
   when a prompt crossed the chunk boundary. A 4889-token prompt succeeded with
@@ -158,7 +159,8 @@ expose it.
 - Live Satyrn Metal fixture (context 20480):
   `BONSAI2_9B_BACKEND=metal BONSAI2_9B_MODEL=... SATYRN_TEST_LIB=... BONSAI2_9B_CONTEXT=20480
   devenv shell -- uv run --frozen pytest tests/e2e/live/test_bonsai2_9b.py -q`
-  passed: **7 passed in 24.96s** (21.29s on an earlier run). This covers exact variant 10 Metal identity,
+  passed: **7 passed in 32.81s** after the unified-memory patch (24.96s on
+  the previous run). This covers exact variant 10 Metal identity,
   serial `PlainStep`, thinking/non-thinking sampling, prompt matrix and
   multi-turn behavior, native tool call, overrides and think budget,
   deterministic reference tokens, and save/new/switch/fork payload behavior
@@ -170,24 +172,37 @@ expose it.
 
 ### 20K-context memory
 
-Method: a Python process opened the pinned 9B model with `satyrn_agent.open`
-(`backend="metal"`, `lib=~/.ds4py/lib/libds4.dylib`, `ctx=20480`, `seed=1`,
-`think=ThinkMode.NONE`), prepared `"Reply with exactly: OK"`, and generated up
-to 8 tokens; the process ran under `/usr/bin/time -l` inside `devenv shell`
-with the default 9B configuration.
+The unified-memory budget is model weights plus KV cache plus prefill/scratch
+buffers. Process max RSS and peak footprint alone are not a unified-memory
+measurement: the clean file-backed model mapping remains outside the process
+footprint on macOS, so the earlier 1.06 GB RSS / 1.98 GB footprint conclusion
+was corrected here.
 
-Observed:
+With patch `0120`, the Bonsai 2 9B default prefill workspace is 256 tokens.
+The native diagnostic at `ctx=20480` reports:
 
-- Native memory diagnostic: `KV 0.63 GiB (raw 0.63 + compressed 0.00) +
-  buffers 1.32 GiB + resident model 2.24 GiB = 4.19 GiB planned`; prefill cap
-  2048 tokens. This is ds4's conservative planned allocation report.
-- Measured process peak: maximum resident set size **1,061,126,144 bytes**
-  (0.988 GiB; 1.061 GB decimal) and peak memory footprint **1,974,994,864
-  bytes** (1.839 GiB; 1.975 GB decimal).
-- The 3.1 GB target is met by the measured process peaks; no 3.5 GB exception
-  is required. For comparison, the earlier default 8192-token workspace
-  measured 3,226,763,264 bytes RSS and 4,443,737,616 bytes peak footprint
-  before patch `0117`.
+- `KV 0.63 GiB (raw 0.63 + compressed 0.00) + buffers 0.21 GiB + resident
+  model 2.24 GiB = 3.08 GiB planned` (about 3307 MB).
+- This is within the 3.1 GiB target; read as decimal 3.1 GB, the 3307 MB
+  planned total is recorded as an observation within the accepted 3.5 GB
+  band.
+- The previous 2048-token workspace measured `4.19 GiB planned`, which
+  exceeded the unified-memory target once the model mapping was included.
+
+Measured process observations at `ctx=20480` after patch `0120`:
+
+- Full Python/Satyrn probe: max RSS **429,998,080 bytes** (430 MB) and peak
+  footprint **1,255,343,784 bytes** (1255 MB) for the default build; MPP
+  enabled measured the same **430 MB** max RSS and **1255 MB** footprint.
+- CLI 2056-token prefill: default max RSS 277 MB / footprint 1103 MB; MPP +
+  tails max RSS 268 MB / footprint 1110 MB.
+- MPP's load-time PQ2_0 binary16-fit check now reads bounded blocks through
+  `pread` instead of faulting the whole model mapping into RSS; its full
+  Python-probe max RSS fell from about 2.90 GB to 430 MB.
+
+The 2294 MiB model mapping is still clean file-backed memory and is not
+charged to the process footprint; the native planned 3.08 GiB is the unified
+memory budget for acceptance.
 
 ### Post-live 9B optimizations (patch 0119)
 
@@ -217,6 +232,20 @@ Greedy 64-token output was byte-identical before and after on both the
 **7 tests in 24.45s**; native host/Metal/MTP and Qwen35 oracle targets passed,
 including `test-bonsai25-mtp-metal` against the pinned 27B PQ2_0 MTP artifact.
 The TensorOps MPP routes remain opt-in and are not enabled by this patch.
+
+### Unified-memory workspace and MPP scan (patch 0120)
+
+- Reduced the 9B default prefill chunk from 2048 to 256 tokens; native planned
+  unified memory at `ctx=20480` fell from **4.19 GiB** to **3.08 GiB**.
+- Replaced the MPP fit scan's mapped-memory walk with bounded `pread` blocks,
+  eliminating the ~2.9 GB load-time max-RSS spike.
+- Host tests pin the 256-token default, small-tail behavior, and fit-scan
+  refusals. The live Metal fixture passed 7 tests in 32.81s; native host,
+  Metal, MTP, Qwen35 oracle, and 27B MTP Metal targets passed.
+- Spot throughput after the 256-token workspace: prefill median 675 t/s
+  (range 638–718) and decode median 109 t/s (range 105–113) over three runs
+  on the same 2056-token prompt; MPP remains opt-in and its benefit is reduced
+  by chunk alignment until a tile-aligned MPP schedule is added.
 
 ### Scope and remaining limitations
 

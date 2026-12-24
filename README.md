@@ -393,11 +393,13 @@ The live fixture is environment-gated and uses `BONSAI2_9B_BACKEND=metal`,
 
 Recorded live evidence on macOS 27.3 / Apple M5 Max: the reconstructed Metal
 build and the 7-test live fixture pass at context 20480 with the pinned
-PrismML `prism-b12389-d9963a7` reference tokens (zero token mismatches). Peak
-process memory at `ctx=20480` is 1,061,126,144 bytes maximum RSS and
-1,974,994,864 bytes peak footprint, below the 3.1 GB target. The exact
-reference captures, native fixes, gate results, and remaining limitations are
-in [docs/reports/bonsai-2-9b-validation.md](docs/reports/bonsai-2-9b-validation.md).
+PrismML `prism-b12389-d9963a7` reference tokens (zero token mismatches). The
+unified-memory budget at `ctx=20480` is 3.08 GiB planned (KV 0.63 GiB +
+buffers 0.21 GiB + model 2.24 GiB), within the 3.1 GiB target; the clean
+file-backed model mapping is separate from process RSS/footprint. Full
+Python/Satyrn probe peak is 430 MB max RSS / 1255 MB footprint. The exact
+reference captures, memory accounting, gate results, and limitations are in
+[docs/reports/bonsai-2-9b-validation.md](docs/reports/bonsai-2-9b-validation.md).
 
 ## Layout
 

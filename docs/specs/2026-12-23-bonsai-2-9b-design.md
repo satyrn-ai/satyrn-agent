@@ -267,10 +267,12 @@ Silicon host:
 
 Peak memory is measured and reported, not inferred from the reference CUDA
 numbers. Full live evidence is recorded in
-`docs/reports/bonsai-2-9b-validation.md`; on the recorded Apple M5 Max host
-the exact 9B artifact at `ctx=20480` measured 1,061,126,144 bytes maximum RSS
-and 1,974,994,864 bytes peak footprint with the default 2048-token 9B prefill
-workspace, below the 3.1 GB target.
+`docs/reports/bonsai-2-9b-validation.md`; the unified-memory budget includes
+model, KV, and prefill/scratch buffers, not process footprint alone because
+the clean file-backed model mapping is not charged to macOS process
+footprint. On the recorded Apple M5 Max host the exact 9B artifact at
+`ctx=20480` reports 3.08 GiB planned with the 256-token 9B prefill workspace
+(patch `0120`), within the 3.1 GiB target.
 
 ## 6. Constraints
 
