@@ -98,7 +98,17 @@ _SIGN_DIGEST = "b184319e261905c9eec44b34a74aabfeaf52d0e078ff41bed83b061a34fb18fd
 _TEMPLATE_DIGEST = "a4aee8afcf2e0711942cf848899be66016f8d14a889ff9ede07bca099c28f715"
 _MODEL_SHA = "7a89ab48f5038c704480f60781f9b8d4035351f5f6beb7d11fad80001fde23f9"
 _CUDA_MODEL_SHA = "3561df7ac7d26a71ffa991ac2db740b10841c3a350aa2676ccd3ff5d428b4e8b"
-_TARGET_EXPECTATIONS: dict[Backend, dict[str, object]] = {
+
+
+class _TargetExpectation(TypedDict, closed=True):
+    path_env: PathEnv
+    sha256: str
+    quantization: Quantization
+    filename: str
+    size_bytes: int
+
+
+_TARGET_EXPECTATIONS: dict[Backend, _TargetExpectation] = {
     "metal": {
         "path_env": "BONSAI2_9B_PQ2_0",
         "sha256": _MODEL_SHA,
@@ -194,7 +204,6 @@ def _is_bonsai2_9b_target_for(value: object, backend: Backend) -> TypeIs[Bonsai2
         value.get("architecture") == "bonsai2_9b"
         and value.get("path_env") == expected["path_env"]
         and value.get("sha256") == expected["sha256"]
-        and is_sha256(value.get("sha256"))
         and value.get("quantization") == expected["quantization"]
         and is_sampling_defaults(value.get("sampling_defaults"))
         and value["sampling_defaults"] == {"temperature": 1.0, "top_k": 20, "top_p": 0.95, "min_p": 0.0}
