@@ -1,6 +1,6 @@
 From Mon Sep 17 00:00:00 2001
 From: pauleveritt <pauleveritt@me.com>
-Date: Wed, 23 Dec 2026 20:02:12 -0500
+Date: Thu, 24 Dec 2026 07:51:11 -0500
 Subject: [PATCH 121] Add Bonsai 2 9B PTQ1_0 CUDA support
 
 Allow the exact 9B profile to accept PTQ1_0 folded weights on CUDA while keeping PQ2_0 as the Metal contract. Extend the CUDA tests with block-4096 transforms at widths 4096/12288, grouped GDN permutations, PTQ1_0 products at those widths, and refusal of the 1024-only fused stage. Update host fixtures and add the real 9B PTQ1_0 metadata check.
@@ -15,10 +15,10 @@ Carried-commits: none (authored here)
  3 files changed, 156 insertions(+), 9 deletions(-)
 
 diff --git a/ds4.c b/ds4.c
-index ade97e64..b0ae15bd 100644
+index 1f06fd0c..0a61367f 100644
 --- a/ds4.c
 +++ b/ds4.c
-@@ -7858,12 +7858,20 @@ typedef struct {
+@@ -7857,12 +7857,20 @@ typedef struct {
      const char *sign_table_sha256;
  } bonsai_profile;
  
@@ -31,16 +31,16 @@ index ade97e64..b0ae15bd 100644
 +#endif
 +
  static const bonsai_profile bonsai_profiles[] = {
-     {DS4_VARIANT_BONSAI25, "Bonsai 2.5 27B", 1024u, 3u, {5120, 6144, 17408}, 28672u,
+     {DS4_VARIANT_BONSAI25, 1024u, 3u, {5120, 6144, 17408}, 28672u,
       0u, 0u, true, false, true,
       "939b15735899a3cd7f34fcf0dd80930b636c6c8b2ff99276c0290a8fe67fa645"},
-     {DS4_VARIANT_BONSAI2_9B, "Bonsai 2 9B", 4096u, 2u, {4096, 12288}, 16384u,
+     {DS4_VARIANT_BONSAI2_9B, 4096u, 2u, {4096, 12288}, 16384u,
 -     201u, DS4_TENSOR_PQ2_0, false, true, false,
 +     201u, BONSAI9B_REQUIRED_FOLDED_TYPE, false, true, false,
       "b184319e261905c9eec44b34a74aabfeaf52d0e078ff41bed83b061a34fb18fd"},
  };
  
-@@ -7904,6 +7912,7 @@ static int64_t bonsai25_sign_offset_of(uint64_t width) {
+@@ -7903,6 +7911,7 @@ static int64_t bonsai25_sign_offset_of(uint64_t width) {
      return -1;
  }
  
@@ -48,7 +48,7 @@ index ade97e64..b0ae15bd 100644
  /* Validate a mapped or file-backed PQ2_0 tensor without keeping the whole
   * mapping resident. The model loader already owns the file descriptor; read
   * bounded blocks through it so the check does not charge the scan to RSS. */
-@@ -7936,6 +7945,7 @@ static bool bonsai25_pq2_0_half_weights_fit_fd(int fd, uint64_t offset, uint64_t
+@@ -7935,6 +7944,7 @@ static bool bonsai25_pq2_0_half_weights_fit_fd(int fd, uint64_t offset, uint64_t
      free(buf);
      return ok;
  }
@@ -56,7 +56,7 @@ index ade97e64..b0ae15bd 100644
  
  /* A group may share one transformed activation row when every weight uses
   * the same Bonsai transform width and permutation mode. Transform output is
-@@ -8640,7 +8650,7 @@ static bool bonsai25_validate_fingerprint(const ds4_model *m, ds4_variant *out,
+@@ -8639,7 +8649,7 @@ static bool bonsai25_validate_fingerprint(const ds4_model *m, ds4_variant *out,
          return false;
      }
      if (profile->required_folded_type && folded_type != profile->required_folded_type) {
