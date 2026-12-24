@@ -9,7 +9,7 @@ import ds4py
 from ds4py import EngineError, ThinkMode
 
 from ._native import CtypesDFlashNative
-from .capabilities.sampling import bonsai2_9b_sampling_profile, merge_sampling
+from .capabilities.sampling import FamilySamplingProfile, bonsai2_9b_sampling_profile, merge_sampling
 from .capabilities.think_budget import THINKING_BUDGET_CLOSE, resolve_end_think
 from .config import ModelFamily, PrefillNumerics, SatyrnConfig
 from .controller import RuntimeController
@@ -96,9 +96,7 @@ class SatyrnEngine:
                 think=think,
                 sampling=self._config.sampling,
             )
-            sampling_profile = bonsai2_9b_sampling_profile(think) if model_family is ModelFamily.BONSAI2_9B else None
-            if sampling_profile is not None and self._presence_penalty is not None:
-                sampling_profile = replace(sampling_profile, presence_penalty=self._presence_penalty)
+            sampling_profile = self._sampling_profile(think, model_family)
             self._controller = RuntimeController(
                 session,
                 native,
@@ -166,14 +164,20 @@ class SatyrnEngine:
     def decode_step(self) -> DecodeStep | None:
         return self._finished_step if self._closed or self._controller is None else self._controller.state.step
 
+    def _sampling_profile(self, think: int, family: ModelFamily | None) -> FamilySamplingProfile | None:
+        if family is not ModelFamily.BONSAI2_9B:
+            return None
+        profile = bonsai2_9b_sampling_profile(think)
+        if self._presence_penalty is not None:
+            profile = replace(profile, presence_penalty=self._presence_penalty)
+        return profile
+
     @property
     def sampling_defaults(self) -> SamplingPolicy:
         base = self._engine.sampling_defaults
-        if self._family is not ModelFamily.BONSAI2_9B:
+        profile = self._sampling_profile(self._engine.think, self._family)
+        if profile is None:
             return base
-        profile = bonsai2_9b_sampling_profile(self._engine.think)
-        if self._presence_penalty is not None:
-            profile = replace(profile, presence_penalty=self._presence_penalty)
         return merge_sampling(
             base,
             None,
