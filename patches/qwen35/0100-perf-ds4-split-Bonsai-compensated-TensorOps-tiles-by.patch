@@ -1,0 +1,100 @@
+From Mon Sep 17 00:00:00 2001
+From: pauleveritt <pauleveritt@me.com>
+Date: Sun, 20 Dec 2026 08:47:14 -0500
+Subject: [PATCH 100] perf(ds4): split Bonsai compensated TensorOps tiles
+ by token
+
+Give each of the four SIMD groups its own token-column slice and single-group matmul2d, clamped to the token count so full and bounded tiles share one kernel body. Inactive groups still stage weights and join the barriers, but skip products and stores.
+
+Upstream: not offered, fork only
+Native-change: metal/bonsai25.metal
+Retire-when: upstream supports compensated PQ2_0 TensorOps prefill
+Carried-commits: none (authored here)
+---
+ metal/bonsai25.metal | 38 +++++++++++++++++++++-----------------
+ 1 file changed, 21 insertions(+), 17 deletions(-)
+
+diff --git a/metal/bonsai25.metal b/metal/bonsai25.metal
+index e6c49e8a..cceaa3de 100644
+--- a/metal/bonsai25.metal
++++ b/metal/bonsai25.metal
+@@ -160,6 +160,10 @@ void bonsai25_dequantize_pq2_0_half(device const bonsai25_pq2_0_block128 *block,
+     for (short i = 0; i < 4; i++) reg[i] = half4(values[i]);
+ }
+ 
++// Each of the four SIMD groups owns NR1 / 4 token columns across all NR0 rows
++// and clamps them to N, so one body serves full and bounded (tail) token
++// tiles. The bounded instantiations keep their own pipeline names for launch
++// accounting. Weight staging is shared by the whole threadgroup.
+ template<short NR1, bool bounded = false>
+ kernel void kernel_bonsai25_pq2_0_mpp_split(
+         constant ds4_metal_args_mul_mm &args,
+@@ -169,24 +173,25 @@ kernel void kernel_bonsai25_pq2_0_mpp_split(
+         device float *residual [[buffer(4)]],
+         threadgroup half *stage [[threadgroup(0)]],
+         uint3 group [[threadgroup_position_in_grid]],
+-        ushort tid [[thread_index_in_threadgroup]]) {
++        ushort tid [[thread_index_in_threadgroup]],
++        ushort sg [[simdgroup_index_in_threadgroup]]) {
+     constexpr int NR0 = 64;
+     constexpr int NK = 32;
++    constexpr int tokens_per_simd = NR1 / 4;
+     const int K = args.ne00;
+     const int M = args.ne0;
+     const int N = args.ne1;
+     const int row = group.y * NR0;
+-    const int token = group.x * NR1;
+-    const int token_base = bounded ? token : 0;
+-    const int token_slice = bounded ? 0 : token;
+-    const int columns = bounded ? min(N - token, (int)NR1) : N;
++    const int token = group.x * NR1 + sg * tokens_per_simd;
++    const int token_base = min(N - 1, token);
++    const int columns = min(N - token_base, tokens_per_simd);
+ 
+     auto a0 = tensor(stage, dextents<int32_t, 2>(NK, NR0));
+     auto a1 = tensor(stage + NR0 * NK, dextents<int32_t, 2>(NK, NR0));
+     auto b = tensor(x + (ulong)token_base * K, dextents<int32_t, 2>(K, columns), array<int, 2>({1, K}));
+     auto lo = tensor(residual + (ulong)token_base * K, dextents<int32_t, 2>(K, columns), array<int, 2>({1, K}));
+-    matmul2d<matmul2d_descriptor(NR1, NR0, NK, false, true, true,
+-                 matmul2d_descriptor::mode::multiply_accumulate), execution_simdgroups<4>> mm;
++    matmul2d<matmul2d_descriptor(tokens_per_simd, NR0, NK, false, true, true,
++                 matmul2d_descriptor::mode::multiply_accumulate), execution_simdgroup> mm;
+     auto sum = mm.template get_destination_cooperative_tensor<decltype(b), decltype(a0), float>();
+ 
+     FOR_UNROLL (uint16_t i = 0; i < sum.get_capacity(); i++) {
+@@ -209,11 +214,14 @@ kernel void kernel_bonsai25_pq2_0_mpp_split(
+     threadgroup_barrier(mem_flags::mem_threadgroup);
+     uint next = 0;
+     for (int k = 0; k < K; k += NK) {
+-        auto a = (next ? a1 : a0).slice(0, 0);
+-        auto hi_tile = b.slice(k, token_slice);
+-        auto lo_tile = lo.slice(k, token_slice);
+-        mm.run(hi_tile, a, sum);
+-        mm.run(lo_tile, a, sum);
++        // Inactive SIMD groups still stage weights and join the barriers.
++        if (token < N) {
++            auto a = (next ? a1 : a0).slice(0, 0);
++            auto hi_tile = b.slice(k, 0);
++            auto lo_tile = lo.slice(k, 0);
++            mm.run(hi_tile, a, sum);
++            mm.run(lo_tile, a, sum);
++        }
+         if (k + NK < K) {
+             next ^= 1u;
+             stage_weights(k + NK, next ? stage + NR0 * NK : stage);
+@@ -221,14 +229,10 @@ kernel void kernel_bonsai25_pq2_0_mpp_split(
+         threadgroup_barrier(mem_flags::mem_threadgroup);
+     }
+ 
+-    if constexpr (bounded) {
++    if (token < N) {
+         auto dst = tensor(out + (ulong)token * M + row, dextents<int32_t, 2>(NR0, columns),
+                           array<int, 2>({1, M}));
+         sum.store(dst);
+-    } else {
+-        auto dst = tensor(out, dextents<int32_t, 2>(M, N), array<int, 2>({1, M}));
+-        auto tile = dst.slice(row, token);
+-        sum.store(tile);
+     }
+ }
+ 

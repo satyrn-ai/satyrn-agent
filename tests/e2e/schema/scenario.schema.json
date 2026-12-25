@@ -144,7 +144,8 @@
           "enum": [
             "qwen4_35b",
             "qwen35",
-            "bonsai25"
+            "bonsai25",
+            "bonsai2_9b"
           ],
           "default": "qwen35"
         },
@@ -244,7 +245,8 @@
           "enum": [
             "qwen4_35b",
             "qwen35",
-            "bonsai25"
+            "bonsai25",
+            "bonsai2_9b"
           ]
         },
         "variant": {
@@ -525,7 +527,8 @@
           "enum": [
             "qwen4_35b",
             "qwen35",
-            "bonsai25"
+            "bonsai25",
+            "bonsai2_9b"
           ]
         },
         "value": {

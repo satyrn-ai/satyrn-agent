@@ -1,0 +1,272 @@
+From Mon Sep 17 00:00:00 2001
+From: pauleveritt <pauleveritt@me.com>
+Date: Wed, 23 Dec 2026 16:53:23 -0500
+Subject: [PATCH 114] Enable the Bonsai 2 9B PQ2_0 Metal graph path
+
+Widen the family-level Bonsai packed-tensor admission and RMSNorm gates while keeping 27B-only MTP and prefill-numerics behavior exact. Cover 9B block-4096 and grouped transforms plus PQ2_0 products at K=4096 and K=12288.
+
+Upstream: not offered, fork only
+Retire-when: upstream supports the Bonsai 2 9B Metal profile
+Carried-commits: none (authored here)
+---
+ ds4.c                       |  10 ++--
+ tests/test_bonsai25_host.c  |  10 ++++
+ tests/test_bonsai25_metal.c | 115 ++++++++++++++++++++++++++++++++++--
+ tests/test_bonsai25_mtp.c   |   4 +-
+ 4 files changed, 129 insertions(+), 10 deletions(-)
+
+diff --git a/ds4.c b/ds4.c
+index e9a2ad34..f2c45f57 100644
+--- a/ds4.c
++++ b/ds4.c
+@@ -6149,7 +6149,7 @@ static void weights_validate_qwen4_layout(
+ static bool tensor_type_is_qwen35_dense(uint32_t type) {
+     return tensor_type_is_qwen4_dense(type) || type == DS4_TENSOR_Q4_K || type == DS4_TENSOR_Q6_K ||
+            ((type == DS4_TENSOR_Q2_0 || type == DS4_TENSOR_PQ2_0 || type == DS4_TENSOR_PTQ1_0) &&
+-            ds4_model_is_bonsai25());
++            ds4_model_is_bonsai());
+ }
+ 
+ /* Name a Bonsai product packing explicitly when its backend or row contract
+@@ -62659,15 +62659,15 @@ static bool qwen4_graph_expert_ok(const ds4_tensor *t) {
+ static bool qwen35_graph_dense_ok(const ds4_tensor *t) {
+     return qwen4_graph_dense_ok(t) ||
+            (t && (t->type == DS4_TENSOR_Q4_K || t->type == DS4_TENSOR_Q6_K) && (t->dim[0] % 256u) == 0) ||
+-           (t && t->type == DS4_TENSOR_Q2_0 && ds4_model_is_bonsai25() &&
++           (t && t->type == DS4_TENSOR_Q2_0 && ds4_model_is_bonsai() &&
+             (t->dim[0] % BONSAI25_Q2_0_BLOCK_ELEMS) == 0)
+ #if defined(__APPLE__)
+-           || (t && t->type == DS4_TENSOR_PQ2_0 && ds4_model_is_bonsai25() &&
++           || (t && t->type == DS4_TENSOR_PQ2_0 && ds4_model_is_bonsai() &&
+                (t->dim[0] % BONSAI25_PQ2_0_BLOCK_ELEMS) == 0)
+ #else
+            /* The ternary product packing is CUDA-only; a Metal build refuses
+             * it here with the packing/backend hint instead of a bare type. */
+-           || (t && t->type == DS4_TENSOR_PTQ1_0 && ds4_model_is_bonsai25() &&
++           || (t && t->type == DS4_TENSOR_PTQ1_0 && ds4_model_is_bonsai() &&
+                (t->dim[0] % BONSAI25_PTQ1_0_BLOCK_ELEMS) == 0)
+ #endif
+            ;
+@@ -65073,7 +65073,7 @@ static bool qwen35_graph_rms_norm_weight_rows(
+         ds4_gpu_tensor *out, const ds4_gpu_tensor *x, const ds4_model *m,
+         uint64_t weight_offset, uint32_t n, uint32_t rows, float eps) {
+ #if !defined(__APPLE__) && !defined(DS4_ROCM_BUILD) && !defined(DS4_NO_GPU)
+-    if (ds4_model_is_bonsai25()) {
++    if (ds4_model_is_bonsai()) {
+         const int launched = ds4_gpu_bonsai25_rms_norm_weight_rows_tensor(
+             out, x, m->map, m->size, weight_offset, n, rows, eps);
+         if (launched != 0) return launched > 0;
+diff --git a/tests/test_bonsai25_host.c b/tests/test_bonsai25_host.c
+index 60595f7d..ea22468a 100644
+--- a/tests/test_bonsai25_host.c
++++ b/tests/test_bonsai25_host.c
+@@ -2152,6 +2152,16 @@ static void check_bonsai9b_fingerprint(void) {
+     s.template_reasoning_effort = true;
+     check_variant(&s, DS4_VARIANT_FLASH, "reasoning_effort",
+                   "a 9B pack whose template exposes reasoning_effort is refused");
++
++    g_ds4_shape.variant = DS4_VARIANT_BONSAI2_9B;
++    expect(tensor_type_is_qwen35_dense(DS4_TENSOR_PQ2_0),
++           "a Bonsai 2 9B pack accepts PQ2_0 dense rows");
++    expect(tensor_type_is_qwen35_dense(DS4_TENSOR_Q2_0),
++           "a Bonsai 2 9B pack accepts the shared folded family row type");
++    g_ds4_shape.variant = DS4_VARIANT_QWEN35;
++    expect(!tensor_type_is_qwen35_dense(DS4_TENSOR_PQ2_0),
++           "a Qwen pack still refuses PQ2_0 dense rows");
++    g_ds4_shape.variant = DS4_VARIANT_BONSAI25;
+ }
+ 
+ /* A full PQ2_0 pack is the same Bonsai variant with the group-128 folded
+diff --git a/tests/test_bonsai25_metal.c b/tests/test_bonsai25_metal.c
+index 04de861c..a3d516d3 100644
+--- a/tests/test_bonsai25_metal.c
++++ b/tests/test_bonsai25_metal.c
+@@ -14,8 +14,8 @@
+  * double precision; removing a sign, reversing a transform, or changing the
+  * Q2_0 group geometry must make these checks fail. */
+ 
+-static void check_transform(uint32_t rows, uint32_t block, int grouped) {
+-    const uint32_t width = grouped ? 6144u : block;
++static void check_transform_shape(uint32_t rows, uint32_t block, int grouped,
++                                  uint32_t width, uint32_t hd, uint32_t nk, uint32_t rep) {
+     const uint64_t n = (uint64_t)rows * width;
+     float *x = bonsai25_metal_allocate(n * sizeof(float));
+     float *forward = bonsai25_metal_allocate(n * sizeof(float));
+@@ -34,7 +34,6 @@ static void check_transform(uint32_t rows, uint32_t block, int grouped) {
+     ds4_gpu_tensor *gi = ds4_gpu_tensor_alloc(n * sizeof(float));
+     ds4_gpu_tensor *gs = bonsai25_metal_upload(sign_floats, width);
+     bonsai25_metal_require(gf && gi, "transform output allocations");
+-    const uint32_t hd = grouped ? 128u : 0u, nk = grouped ? 16u : 0u, rep = grouped ? 3u : 0u;
+     bonsai25_metal_require(ds4_gpu_bonsai25_transform_rows_tensor(gf, gx, gs, 0, rows, width, block, hd, nk, rep, 0),
+             "forward transform dispatch");
+     bonsai25_metal_require(ds4_gpu_bonsai25_transform_rows_tensor(gi, gx, gs, 0, rows, width, block, hd, nk, rep, 1),
+@@ -55,12 +54,35 @@ static void check_transform(uint32_t rows, uint32_t block, int grouped) {
+         bonsai25_sign_ref(row, width, signs);
+         for (uint32_t b = 0; b < width / block; b++) bonsai25_fwht_ref(row + (uint64_t)b * block, block, false);
+         bonsai25_metal_check_close(forward + (uint64_t)r * width, row, width, 2e-5, "forward/sign rows");
++        /* A wrong sign table must move the result beyond the tolerance. */
++        double *wrong = bonsai25_metal_allocate((uint64_t)width * sizeof(double));
++        if (grouped) {
++            memcpy(wrong, permuted, (uint64_t)width * sizeof(double));
++        } else {
++            for (uint32_t i = 0; i < width; i++) wrong[i] = x[(uint64_t)r * width + i];
++        }
++        uint32_t flip = 0;
++        double best = 0.0;
++        for (uint32_t i = 0; i < width; i++) {
++            if (fabs(wrong[i]) > best) { best = fabs(wrong[i]); flip = i; }
++        }
++        wrong[flip] = -wrong[flip];
++        bonsai25_sign_ref(wrong, width, signs);
++        for (uint32_t b = 0; b < width / block; b++) bonsai25_fwht_ref(wrong + (uint64_t)b * block, block, false);
++        double scale = 1.0, worst = 0.0;
++        for (uint32_t i = 0; i < width; i++) {
++            worst = fmax(worst, fabs((double)forward[(uint64_t)r * width + i] - wrong[i]));
++            scale = fmax(scale, fabs(wrong[i]));
++        }
++        bonsai25_metal_require(worst > 1e-4 * scale, "a wrong-sign transform differs from the reference");
++        free(wrong);
+         if (grouped) memcpy(row, permuted, (uint64_t)width * sizeof(double));
+         else for (uint32_t i = 0; i < width; i++) row[i] = x[(uint64_t)r * width + i];
+         for (uint32_t b = 0; b < width / block; b++) bonsai25_fwht_ref(row + (uint64_t)b * block, block, true);
+         bonsai25_sign_ref(row, width, signs);
+         char inverse_label[128];
+-        snprintf(inverse_label, sizeof(inverse_label), "inverse/sign rows=%u block=%u grouped=%d", rows, block, grouped);
++        snprintf(inverse_label, sizeof(inverse_label), "inverse/sign rows=%u width=%u block=%u grouped=%d",
++                 rows, width, block, grouped);
+         bonsai25_metal_check_close(inverse + (uint64_t)r * width, row, width, 2e-5, inverse_label);
+     }
+     ds4_gpu_tensor_free(gs);
+@@ -76,6 +98,11 @@ static void check_transform(uint32_t rows, uint32_t block, int grouped) {
+     free(x);
+ }
+ 
++static void check_transform(uint32_t rows, uint32_t block, int grouped) {
++    if (grouped) check_transform_shape(rows, block, 1, 6144u, 128u, 16u, 3u);
++    else check_transform_shape(rows, block, 0, block, 0u, 0u, 0u);
++}
++
+ static void check_transforms(void) {
+     const uint32_t blocks[] = {2, 4, 8, 16, 1024};
+     const uint32_t counts[] = {1, 2, 4};
+@@ -85,6 +112,63 @@ static void check_transforms(void) {
+     check_transform(2, 1024, 1);
+ }
+ 
++static int transform_env_fast(void);
++
++static void check_bonsai9b_transforms(void) {
++    const uint32_t rows[] = {1, 2, 37};
++    const uint32_t widths[] = {4096, 12288};
++    for (size_t r = 0; r < sizeof(rows) / sizeof(rows[0]); r++) {
++        for (size_t w = 0; w < sizeof(widths) / sizeof(widths[0]); w++) {
++            check_transform_shape(rows[r], 4096u, 0, widths[w], 0u, 0u, 0u);
++        }
++    }
++    check_transform_shape(2u, 4096u, 1, 4096u, 128u, 16u, 2u);
++    check_transform_shape(37u, 4096u, 1, 4096u, 128u, 16u, 2u);
++
++    bonsai25_metal_require(ds4_gpu_bonsai25_transform_set_fast(1) == 1, "force fast transform for 9B guard");
++    const uint64_t before = ds4_gpu_bonsai25_transform_fast_launches();
++    float x[4096], signs[4096];
++    for (uint32_t i = 0; i < 4096u; i++) {
++        x[i] = bonsai25_metal_random_float();
++        signs[i] = i & 1u ? 1.0f : -1.0f;
++    }
++    ds4_gpu_tensor *gx = bonsai25_metal_upload(x, 4096u);
++    ds4_gpu_tensor *go = ds4_gpu_tensor_alloc(4096u * sizeof(float));
++    ds4_gpu_tensor *gs = bonsai25_metal_upload(signs, 4096u);
++    bonsai25_metal_require(go != NULL, "9B transform guard output");
++    bonsai25_metal_require(ds4_gpu_bonsai25_transform_rows_tensor(go, gx, gs, 0, 1u, 4096u, 4096u, 0, 0, 0, 0),
++            "9B block-4096 transform uses the generic kernel");
++    bonsai25_metal_require(ds4_gpu_bonsai25_transform_fast_launches() == before,
++            "9B block-4096 transform does not use the 1024-only fast kernel");
++    ds4_gpu_tensor_free(gs);
++    ds4_gpu_tensor_free(go);
++    ds4_gpu_tensor_free(gx);
++    bonsai25_metal_require(ds4_gpu_bonsai25_transform_set_fast(-1) == transform_env_fast(),
++            "restore transform mode after 9B guard");
++
++    /* Refusals at the 9B geometry: wrong permutation, partial block, non-power-of-two block. */
++    float small_x[4096], small_signs[4096];
++    for (uint32_t i = 0; i < 4096u; i++) {
++        small_x[i] = bonsai25_metal_random_float();
++        small_signs[i] = i & 1u ? 1.0f : -1.0f;
++    }
++    gx = bonsai25_metal_upload(small_x, 4096u);
++    go = ds4_gpu_tensor_alloc(4096u * sizeof(float));
++    gs = bonsai25_metal_upload(small_signs, 4096u);
++    bonsai25_metal_require(go != NULL, "9B refusal output");
++    bonsai25_metal_require(!ds4_gpu_bonsai25_transform_rows_tensor(go, gx, gs, 0, 1u, 4096u, 4096u, 128u, 16u, 3u, 0),
++            "9B wrong GDN permutation is refused");
++    bonsai25_metal_require(!ds4_gpu_bonsai25_transform_rows_tensor(go, gx, gs, 0, 1u, 4096u, 3000u, 0, 0, 0, 0),
++            "9B non-power-of-two block is refused");
++    bonsai25_metal_require(!ds4_gpu_bonsai25_transform_rows_tensor(go, gx, gs, 0, 1u, 6144u, 4096u, 0, 0, 0, 0),
++            "9B partial block width is refused");
++    bonsai25_metal_require(!ds4_gpu_bonsai25_transform_rows_tensor(NULL, gx, gs, 0, 1u, 4096u, 4096u, 0, 0, 0, 0),
++            "9B null output is refused");
++    ds4_gpu_tensor_free(gs);
++    ds4_gpu_tensor_free(go);
++    ds4_gpu_tensor_free(gx);
++}
++
+ static int transform_env_fast(void) {
+     const char *off = getenv("DS4_BONSAI25_XFORM_FAST_OFF");
+     return !(off && strcmp(off, "1") == 0);
+@@ -623,6 +707,27 @@ static void check_pq2_product(uint32_t tokens, uint32_t cols, int recorded) {
+     bonsai25_metal_check_pq2_product_with_entry(tokens, cols, recorded, 4u, ds4_gpu_bonsai25_pq2_0_mm_tensor, "PQ2_0 product");
+ }
+ 
++static void check_pq2_product_rows(uint32_t tokens, uint32_t cols, uint32_t rows) {
++    char label[128];
++    snprintf(label, sizeof(label), "PQ2_0 9B product tokens=%u cols=%u rows=%u", tokens, cols, rows);
++    bonsai25_metal_check_pq2_product_with_entry(tokens, cols, 0, rows, ds4_gpu_bonsai25_pq2_0_mm_tensor, label);
++}
++
++static void check_bonsai9b_products(void) {
++    const uint32_t rows[] = {1, 2, 4, 8, 33};
++    const uint32_t widths[] = {4096, 12288};
++    for (size_t r = 0; r < sizeof(rows) / sizeof(rows[0]); r++) {
++        for (size_t w = 0; w < sizeof(widths) / sizeof(widths[0]); w++) {
++            check_pq2_product_rows(2u, widths[w], rows[r]);
++        }
++    }
++    const uint32_t tokens[] = {1, 2, 4, 8, 33};
++    for (size_t t = 0; t < sizeof(tokens) / sizeof(tokens[0]); t++) {
++        check_pq2_product_rows(tokens[t], 4096u, 4u);
++        check_pq2_product_rows(tokens[t], 12288u, 4u);
++    }
++}
++
+ static void check_pq2_tiled(uint32_t tokens, uint32_t cols, uint32_t rows) {
+     bonsai25_metal_check_pq2_product_with_entry(tokens, cols, 0, rows, ds4_gpu_bonsai25_pq2_0_tiled_tensor, "PQ2_0 tiled product");
+ }
+@@ -710,10 +815,12 @@ static void check_nonfinite_oracle(void) {
+ int main(void) {
+     check_nonfinite_oracle();
+     check_transforms();
++    check_bonsai9b_transforms();
+     check_transforms_fast();
+     check_refusals();
+     check_q2_products();
+     check_pq2_products();
++    check_bonsai9b_products();
+     check_pq2_verify2_products();
+     check_tiled_products();
+     check_bonsai25_tensorops_products();
+diff --git a/tests/test_bonsai25_mtp.c b/tests/test_bonsai25_mtp.c
+index 8a3ff537..5ff4951c 100644
+--- a/tests/test_bonsai25_mtp.c
++++ b/tests/test_bonsai25_mtp.c
+@@ -184,8 +184,10 @@ static void set_shape(uint32_t nextn) {
+ 
+ static bool validate_inventory(fixture *f, const char **why) {
+     set_shape(1u);
++    const bonsai_profile *profile = bonsai_profile_for_block(1024u);
++    expect(profile != NULL, "the 27B profile is present");
+     const char *error = NULL;
+-    const bool ok = bonsai25_validate_mtp(&f->model, &error);
++    const bool ok = bonsai25_validate_mtp(&f->model, profile, &error);
+     *why = error;
+     return ok;
+ }

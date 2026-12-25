@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING, TypeIs, cast
 from .config import (
     DFlashMode,
     MTPMode,
+    PrefillNumerics,
     ReasoningEffort,
     SamplingOverrides,
     SatyrnConfig,
@@ -30,6 +31,7 @@ _CONFIG_FIELDS = {
     "builtin_mtp_draft_tokens",
     "mtp_p_min",
     "reasoning_effort",
+    "prefill_numerics",
 }
 _SAMPLING_FIELDS = {"temperature", "top_k", "top_p", "min_p"}
 _DFLASH_MODES = {"auto", "on", "off"}
@@ -38,6 +40,7 @@ _THINK_BUDGET_FIELDS = {"max_tokens", "bias", "close", "until_first_write"}
 _THINK_CLOSE_MODES = {"bias", "force"}
 _MTP_MODES = {"auto", "on", "off"}
 _REASONING_EFFORTS = {"xhigh", "medium"}
+_PREFILL_NUMERICS = {"compensated", "rounded"}
 
 
 def is_mapping(value: object) -> TypeIs[Mapping[str, object]]:
@@ -99,6 +102,8 @@ def _document(value: object) -> ConfigDocument:
     _mode_field(value, "mtp", _MTP_MODES, "mtp must be auto, on, or off")
     if value.get("reasoning_effort") is not None:
         _mode_field(value, "reasoning_effort", _REASONING_EFFORTS, "reasoning_effort must be xhigh or medium")
+    if value.get("prefill_numerics") is not None:
+        _mode_field(value, "prefill_numerics", _PREFILL_NUMERICS, "prefill_numerics must be compensated or rounded")
     if "sampling" in value:
         _sampling(value["sampling"])
     if (budget := value.get("think_budget")) is not None:
@@ -130,4 +135,5 @@ def config_from_dict(data: object) -> SatyrnConfig:
         builtin_mtp_draft_tokens=data.get("builtin_mtp_draft_tokens", 0),
         mtp_p_min=data.get("mtp_p_min"),
         reasoning_effort=(None if (effort := data.get("reasoning_effort")) is None else ReasoningEffort(effort)),
+        prefill_numerics=(None if (numerics := data.get("prefill_numerics")) is None else PrefillNumerics(numerics)),
     )

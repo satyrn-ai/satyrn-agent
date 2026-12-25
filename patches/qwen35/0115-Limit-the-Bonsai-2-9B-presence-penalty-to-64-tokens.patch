@@ -1,0 +1,137 @@
+From Mon Sep 17 00:00:00 2001
+From: pauleveritt <pauleveritt@me.com>
+Date: Wed, 23 Dec 2026 16:59:00 -0500
+Subject: [PATCH 115] Limit the Bonsai 2 9B presence penalty to 64 tokens
+
+Give the Bonsai 2 9B session a bounded presence-penalty ring while preserving the existing full-reply presence behavior for every other model. Cover the window eviction and the 27B control in the host suite.
+
+Upstream: not offered, fork only
+Retire-when: upstream supports a configurable presence-penalty window
+Carried-commits: none (authored here)
+---
+ ds4.c                      | 34 ++++++++++++++++++++++++++--
+ tests/test_bonsai25_host.c | 45 ++++++++++++++++++++++++++++++++++++++
+ 2 files changed, 77 insertions(+), 2 deletions(-)
+
+diff --git a/ds4.c b/ds4.c
+index f2c45f57..fa83f2e8 100644
+--- a/ds4.c
++++ b/ds4.c
+@@ -67234,6 +67234,12 @@ struct ds4_session {
+     float *sample_probs;
+     float presence_penalty;
+     float *presence_bias, *penalized_logits;
++    /* Bonsai 2 9B follows the model-card presence-penalty window. Other
++     * models keep the existing full-reply bias (window 0). */
++    uint32_t presence_window;
++    uint32_t presence_window_start;
++    uint32_t presence_window_len;
++    uint32_t presence_window_tokens[64];
+     float *mtp_logits;
+     int greedy_splitkv_anchor_len;
+ #ifndef DS4_NO_GPU
+@@ -81605,6 +81611,9 @@ int ds4_session_create(ds4_session **out, ds4_engine *e, int ctx_size) {
+ 
+ void ds4_session_begin_sampling(ds4_session *s, float presence_penalty) {
+     s->presence_penalty = presence_penalty;
++    s->presence_window = DS4_MODEL_VARIANT == DS4_VARIANT_BONSAI2_9B ? 64u : 0u;
++    s->presence_window_start = 0;
++    s->presence_window_len = 0;
+     if (presence_penalty == 0.0f) return;
+     const size_t bytes = DS4_N_VOCAB * sizeof(float);
+     if (!s->presence_bias) {
+@@ -81615,8 +81624,29 @@ void ds4_session_begin_sampling(ds4_session *s, float presence_penalty) {
+ }
+ 
+ void ds4_session_note_output(ds4_session *s, int token) {
+-    if (s->presence_penalty != 0.0f && (uint32_t)token < DS4_N_VOCAB)
+-        s->presence_bias[token] = s->presence_penalty;
++    if (s->presence_penalty == 0.0f || (uint32_t)token >= DS4_N_VOCAB) return;
++    if (s->presence_window != 0u) {
++        const uint32_t width = s->presence_window;
++        if (s->presence_window_len < width) {
++            const uint32_t at = (s->presence_window_start + s->presence_window_len) % width;
++            s->presence_window_tokens[at] = (uint32_t)token;
++            s->presence_window_len++;
++        } else {
++            const uint32_t old = s->presence_window_tokens[s->presence_window_start];
++            s->presence_window_start = (s->presence_window_start + 1u) % width;
++            const uint32_t at = (s->presence_window_start + width - 1u) % width;
++            s->presence_window_tokens[at] = (uint32_t)token;
++            bool retained = false;
++            for (uint32_t i = 0; i < width; i++) {
++                if (s->presence_window_tokens[(s->presence_window_start + i) % width] == old) {
++                    retained = true;
++                    break;
++                }
++            }
++            if (!retained) s->presence_bias[old] = 0.0f;
++        }
++    }
++    s->presence_bias[token] = s->presence_penalty;
+ }
+ 
+ /* Logprobs, checkpoint logits and draft rollback snapshots stay unmodified.
+diff --git a/tests/test_bonsai25_host.c b/tests/test_bonsai25_host.c
+index ea22468a..3d7d123c 100644
+--- a/tests/test_bonsai25_host.c
++++ b/tests/test_bonsai25_host.c
+@@ -2530,6 +2530,50 @@ static void check_real_bonsai9b_metadata(void) {
+     printf("bonsai25 host test: real 9B PQ2_0 metadata/fingerprint/template check passed\n");
+ }
+ 
++static void check_bonsai9b_presence_window(void) {
++    ds4_shape saved = g_ds4_shape;
++    g_ds4_shape = DS4_SHAPE_QWEN35;
++    g_ds4_shape.n_vocab = 8u;
++    ds4_session s = {0};
++    s.logits = calloc(8u, sizeof(float));
++    expect(s.logits != NULL, "presence test logits allocation");
++    s.logits[1] = 4.0f;
++    s.logits[2] = 4.0f;
++    s.logits[3] = 4.0f;
++
++    g_ds4_shape.variant = DS4_VARIANT_BONSAI2_9B;
++    ds4_session_begin_sampling(&s, 1.0f);
++    ds4_session_note_output(&s, 1);
++    for (uint32_t i = 0; i < 63u; i++) ds4_session_note_output(&s, 2);
++    const float *row = session_sampling_logits(&s, s.logits, NULL, 0);
++    expect(row[1] == 3.0f && row[2] == 3.0f, "Bonsai 2 9B penalizes the last 64 tokens");
++    ds4_session_note_output(&s, 3);
++    row = session_sampling_logits(&s, s.logits, NULL, 0);
++    expect(row[1] == 4.0f && row[2] == 3.0f && row[3] == 3.0f,
++           "Bonsai 2 9B drops a token after it leaves the 64-token window");
++    ds4_session_begin_sampling(&s, 0.0f);
++    free(s.logits);
++    free(s.penalized_logits);
++    free(s.presence_bias);
++
++    g_ds4_shape.variant = DS4_VARIANT_BONSAI25;
++    memset(&s, 0, sizeof(s));
++    s.logits = calloc(8u, sizeof(float));
++    expect(s.logits != NULL, "27B presence test logits allocation");
++    s.logits[1] = 4.0f;
++    s.logits[2] = 4.0f;
++    ds4_session_begin_sampling(&s, 1.0f);
++    ds4_session_note_output(&s, 1);
++    for (uint32_t i = 0; i < 64u; i++) ds4_session_note_output(&s, 2);
++    row = session_sampling_logits(&s, s.logits, NULL, 0);
++    expect(row[1] == 3.0f && row[2] == 3.0f, "27B retains its existing full-reply presence bias");
++    ds4_session_begin_sampling(&s, 0.0f);
++    free(s.logits);
++    free(s.penalized_logits);
++    free(s.presence_bias);
++    g_ds4_shape = saved;
++}
++
+ /* The rounded TensorOps prefill setter is a Metal kernel choice. A host
+  * build has no Metal device, so it refuses every request. */
+ static void check_mpp_rounded_setter(void) {
+@@ -2578,6 +2622,7 @@ int main(void) {
+     check_real_pq2_0_metadata();
+     check_real_ptq1_0_metadata();
+     check_real_bonsai9b_metadata();
++    check_bonsai9b_presence_window();
+     check_mpp_rounded_setter();
+     printf("all Bonsai 2.5 host tests passed\n");
+     return 0;

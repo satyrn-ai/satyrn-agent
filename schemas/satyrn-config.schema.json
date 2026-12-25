@@ -80,6 +80,21 @@
           "type": "null"
         }
       ]
+    },
+    "prefill_numerics": {
+      "description": "Bonsai 2.5 PQ2_0 TensorOps prefill numerics on Metal. Null keeps the native default (DS4_BONSAI25_MPP_ROUNDED); rounded runs one faster product on activations rounded to 10 mantissa bits.",
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "compensated",
+            "rounded"
+          ]
+        },
+        {
+          "type": "null"
+        }
+      ]
     }
   },
   "allOf": [

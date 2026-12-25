@@ -3,7 +3,7 @@
 | | |
 | --- | --- |
 | Date | 2026-11-29 |
-| Status | Proposed, awaiting approval |
+| Status | In review; Metal and CUDA consumer functional and live gates recorded, datacenter/Blackwell CUDA live gate pending matching hardware |
 | Request | Support the Bonsai demo's default Bonsai 2.5 27B configuration in Satyrn Agent on macOS Metal and NVIDIA CUDA |
 | Related evaluation | [satyrn-agent#46](https://github.com/satyrn-ai/satyrn-agent/issues/46), used as a source of hypotheses rather than requirements |
 | Reference model repository | `prism-ml/Ternary-Bonsai-2.5-27B-GGUF` |
@@ -313,6 +313,14 @@ Add a separate MTP configuration surface:
   and committed acceptance, analogous to `/dflash` without sharing its counters.
 - `/new` and `/switch` restore startup MTP settings; fork retains them, matching
   existing session-control semantics.
+
+Add `prefill_numerics = compensated|rounded`, default unset (`null`). It is
+Metal/Bonsai only, has no CLI flag, and is process-wide: a value selects
+Bonsai TensorOps prefill numerics through the native setter, while `null`
+resets any process-wide override to the `DS4_BONSAI25_MPP_ROUNDED` environment
+default (tolerating libraries without the setter or non-Metal backends). A
+non-null value on a library without the setter or an unsupported model/backend
+raises `ConfigurationError`.
 
 Add `reasoning_effort = xhigh|medium`, default unset, with project configuration,
 JSON schema, generated DTOs, and CLI `--reasoning-effort`. An explicit value maps

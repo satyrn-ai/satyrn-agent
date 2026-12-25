@@ -223,8 +223,11 @@ class RuntimeController:
         )
 
     def _configure_mtp(self, session_raw: int, policy: ResolvedMTPPolicy) -> None:
-        mode = 2 if policy.mode is MTPMode.ON else 0
-        self._native.mtp_configure(session_raw, mode, policy.draft_tokens, policy.p_min or 0.0)
+        # The native ABI documents OFF=0 and ON=2; policy resolution has already
+        # converted AUTO to one of those concrete modes.
+        mode = {MTPMode.OFF: 0, MTPMode.ON: 2}[policy.mode]
+        p_min = policy.p_min if policy.p_min is not None else 0.0
+        self._native.mtp_configure(session_raw, mode, policy.draft_tokens, p_min)
 
     def _select(
         self,
@@ -256,13 +259,17 @@ class RuntimeController:
                 verify_rows=rows,
                 recorder=state.mtp_recorder,
             )
-            return step, 0, policy
+            # Native MTP configure owns the shared verify mode.  Do not send
+            # the DFlash OFF setter afterwards and disable the graph again.
+            return step, None, policy
         policy = resolve_mtp_policy(
             replace(self._config, mtp=requested_mtp),
             backend=self._backend,
             model_family=self._family,
             has_builtin_mtp=False,
         )
+        if self._family is ModelFamily.BONSAI2_9B:
+            return self._select_bonsai2_9b(requested, policy)
         if self._family is ModelFamily.QWEN4_35B:
             engine = self._session.engine
             # Mirror ds4-py's default embedded-MTP gate at Satyrn's policy boundary.
@@ -280,6 +287,13 @@ class RuntimeController:
             recorder=state.recorder,
         )
         return step, verify, policy
+
+    def _select_bonsai2_9b(
+        self, requested: DFlashMode, policy: ResolvedMTPPolicy
+    ) -> tuple[DecodeStep, int | None, ResolvedMTPPolicy]:
+        if requested is DFlashMode.ON:
+            raise DFlashUnavailable("Bonsai 2 9B does not support DFlash")
+        return PlainStep(), _verify_off(self._native), policy
 
     def _change(
         self,
@@ -332,6 +346,9 @@ class RuntimeController:
         cleanup_error: BaseException | None = None
         try:
             self._install_plain(state)
+            # Record the intended rollback before attempting it. A native
+            # restore failure is reported below and can leave native state divergent.
+            state.mtp_policy = previous_policy
             self._restore_mtp(previous_policy)
         except BaseException as cleanup:  # noqa: BLE001 - Preserve the native failure and best-effort cleanup failure.
             cleanup_error = cleanup
@@ -388,6 +405,8 @@ class RuntimeController:
         return self._mtp_visible(self.state)
 
     def _mtp_visible(self, state: RuntimeState) -> bool:
+        if self._family is ModelFamily.BONSAI2_9B:
+            return False
         return (
             self._family is ModelFamily.BONSAI25
             or state.mtp_requested is not MTPMode.AUTO

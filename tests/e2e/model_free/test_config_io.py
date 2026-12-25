@@ -14,6 +14,7 @@ from satyrn_agent.config import (
     DFlashMode,
     ModelFamily,
     MTPMode,
+    PrefillNumerics,
     ReasoningEffort,
     SamplingOverrides,
     SatyrnConfig,
@@ -235,6 +236,7 @@ def test_model_family_maps_known_native_variants_only() -> None:
     assert ModelFamily.from_variant(7) is ModelFamily.QWEN4_35B
     assert ModelFamily.from_variant(8) is ModelFamily.QWEN35
     assert ModelFamily.from_variant(9) is ModelFamily.BONSAI25
+    assert ModelFamily.from_variant(10) is ModelFamily.BONSAI2_9B
     with pytest.raises(ConfigurationError, match="unknown native model variant 99"):
         ModelFamily.from_variant(99)
 
@@ -381,3 +383,67 @@ def test_qwen4_mtp_policy_is_explicitly_off_or_rejected() -> None:
 def test_both_explicit_draft_systems_are_invalid_at_construction() -> None:
     with pytest.raises(ConfigurationError, match="both be on"):
         SatyrnConfig(dflash=DFlashMode.ON, drafter_path=Path("drafter.gguf"), mtp=MTPMode.ON)
+
+
+@pytest.mark.parametrize("mode", [MTPMode.AUTO, MTPMode.OFF])
+def test_bonsai2_9b_mtp_never_engages(mode: MTPMode) -> None:
+    assert _policy(SatyrnConfig(mtp=mode), family=ModelFamily.BONSAI2_9B) == ResolvedMTPPolicy(MTPMode.OFF, 0, None)
+
+
+@pytest.mark.parametrize("has_head", [True, False])
+def test_bonsai2_9b_rejects_explicit_mtp_on(has_head: bool) -> None:
+    with pytest.raises(ConfigurationError, match="Bonsai 2 9B does not support built-in MTP"):
+        _policy(SatyrnConfig(mtp=MTPMode.ON), family=ModelFamily.BONSAI2_9B, has_head=has_head)
+
+
+@pytest.mark.parametrize("has_head", [True, False])
+def test_bonsai2_9b_rejects_dflash_on(has_head: bool) -> None:
+    config = SatyrnConfig(dflash=DFlashMode.ON, drafter_path=Path("drafter.gguf"))
+
+    with pytest.raises(ConfigurationError, match="Bonsai 2 9B does not support DFlash"):
+        _policy(config, family=ModelFamily.BONSAI2_9B, has_head=has_head)
+
+
+@pytest.mark.parametrize("has_head", [True, False])
+def test_bonsai2_9b_rejects_a_sidecar_path(has_head: bool) -> None:
+    config = SatyrnConfig(drafter_path=Path("drafter.gguf"))
+
+    with pytest.raises(ConfigurationError, match="Bonsai 2 9B does not support a DFlash drafter path"):
+        _policy(config, family=ModelFamily.BONSAI2_9B, has_head=has_head)
+
+
+# --- Bonsai prefill numerics --------------------------------------------------
+
+
+def test_prefill_numerics_defaults_to_the_native_default() -> None:
+    assert SatyrnConfig().prefill_numerics is None
+    assert config_from_dict({}).prefill_numerics is None
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [("rounded", PrefillNumerics.ROUNDED), ("compensated", PrefillNumerics.COMPENSATED), (None, None)],
+)
+def test_external_prefill_numerics_round_trips_through_the_schema(
+    value: str | None,
+    expected: PrefillNumerics | None,
+) -> None:
+    document = {"prefill_numerics": value}
+    Draft202012Validator(json.loads(CONFIG_SCHEMA_PATH.read_text())).validate(document)
+
+    assert config_from_dict(document).prefill_numerics is expected
+
+
+@pytest.mark.parametrize(
+    ("value", "error"),
+    [(True, TypeError), (1, TypeError), ("fast", ConfigurationError), ("ROUNDED", ConfigurationError)],
+)
+def test_external_config_rejects_invalid_prefill_numerics(value: object, error: type[Exception]) -> None:
+    with pytest.raises(error, match="prefill_numerics"):
+        config_from_dict({"prefill_numerics": value})
+
+
+@pytest.mark.parametrize("value", ["rounded", 1, True])
+def test_domain_config_rejects_raw_prefill_numerics(value: object) -> None:
+    with pytest.raises((TypeError, ValueError), match="prefill_numerics"):
+        SatyrnConfig(prefill_numerics=cast("PrefillNumerics", value))

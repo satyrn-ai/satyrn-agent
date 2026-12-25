@@ -1,0 +1,243 @@
+From Mon Sep 17 00:00:00 2001
+From: pauleveritt <pauleveritt@me.com>
+Date: Sun, 20 Dec 2026 08:46:53 -0500
+Subject: [PATCH 98] fix(ds4): drain Metal autoreleases for C callers
+
+Drain local autorelease pools in the tensor accessors and batch command entry points so plain C callers and worker threads do not accumulate session buffers until thread exit. Add a model-backed session leak regression test.
+
+Upstream: not offered, fork only
+Native-change: Makefile, ds4_metal.m, tests/test_metal_session_leak.c
+Retire-when: upstream drains autoreleased Metal objects for C callers
+Carried-commits: none (authored here)
+---
+ Makefile                        |  13 +++-
+ ds4_metal.m                     |  34 +++++++++++
+ tests/test_metal_session_leak.c | 104 ++++++++++++++++++++++++++++++++
+ 3 files changed, 149 insertions(+), 2 deletions(-)
+ create mode 100644 tests/test_metal_session_leak.c
+
+diff --git a/Makefile b/Makefile
+index 1ce4bfcc..91ad8ff4 100644
+--- a/Makefile
++++ b/Makefile
+@@ -73,7 +73,7 @@ endif
+ 
+ ifeq ($(UNAME_S),Darwin)
+ .PHONY: metal-decode-schedule-bench metal-prefill-variant-bench session-concurrency-bench check-mxfp4-half-lut
+-.PHONY: test-metal-moe-prefill test-metal-dense-mpp test-v41-indexer-score
++.PHONY: test-metal-moe-prefill test-metal-dense-mpp test-v41-indexer-score test-metal-session-leak
+ 
+ all: ds4 ds4-server ds4-bench ds4-eval ds4-agent
+ 
+@@ -161,6 +161,15 @@ tests/test_metal_tp_cancel: tests/test_metal_tp_cancel.c ds4.h ds4_tp.h $(CORE_O
+ test-metal-session-batch: tests/test_metal_session_batch
+ 	DS4_TEST_MODEL="$(DS4_TEST_MODEL)" ./tests/test_metal_session_batch
+ 
++tests/test_metal_session_leak.o: tests/test_metal_session_leak.c ds4.h
++	$(CC) $(CFLAGS) -I. -c -o $@ tests/test_metal_session_leak.c
++
++tests/test_metal_session_leak: tests/test_metal_session_leak.o $(CORE_OBJS)
++	$(CC) $(CFLAGS) -o $@ $^ $(METAL_LDLIBS)
++
++test-metal-session-leak: tests/test_metal_session_leak
++	DS4_TEST_MODEL="$(DS4_TEST_MODEL)" ./tests/test_metal_session_leak
++
+ speed-bench/metal_decode_schedule_bench.o: speed-bench/metal_decode_schedule_bench.c ds4.h
+ 	$(CC) $(CFLAGS) -I. -c -o $@ $<
+ 
+@@ -1890,7 +1899,7 @@ clean:
+ 	rm -f tests/test_tp_rdma tests/test_tp_link tests/test_tp_tcp tests/test_cuda_tp_link
+ 	rm -f tests/test_metal_tp_spec
+ 	rm -f tests/test_metal_tp_cancel
+-	rm -f ds4 ds4-server ds4-bench ds4-eval ds4-agent ds4_cpu ds4_native ds4_server_test ds4_test ds4_agent_test gguf-tools/quality-testing/score_official gguf-tools/quality-testing/score_official.o speed-bench/metal_decode_schedule_bench speed-bench/metal_prefill_variant_bench speed-bench/*.o tests/test_q4k_dot tests/test_mxfp4_dot tests/test_mxfp4_metal tests/test_mxfp4_rocm tests/test_mxfp4_cuda tests/test_metal_session_batch tests/test_metal_moe_prefill tests/test_qwen4_moe_mm_specialize tests/test_qwen4_conv_parallel tests/test_q8_prefill_variants tests/test_metal_dense_mpp tests/test_glm53_kda tests/test_glm53_kda_rocm tests/test_glm53_vision_engine tests/test_glm53_vision_prompt tests/test_deepseek4_vision_image tests/test_prompt_prefix tests/test_gpu_xdev tests/test_gpu_model_cache tests/test_gpu_lookup_cache_strict tests/test_engine_mgpu_refusal tests/test_engine_mgpu_runtime tests/test_engine_correctness tests/test_sampling tests/test_cuda_session_batch tests/test_cuda_mixed_batch tests/*.o *.o tests/cuda_long_context_smoke tests/cuda_long_context_smoke.o
++	rm -f ds4 ds4-server ds4-bench ds4-eval ds4-agent ds4_cpu ds4_native ds4_server_test ds4_test ds4_agent_test gguf-tools/quality-testing/score_official gguf-tools/quality-testing/score_official.o speed-bench/metal_decode_schedule_bench speed-bench/metal_prefill_variant_bench speed-bench/*.o tests/test_q4k_dot tests/test_mxfp4_dot tests/test_mxfp4_metal tests/test_mxfp4_rocm tests/test_mxfp4_cuda tests/test_metal_session_batch tests/test_metal_session_leak tests/test_metal_moe_prefill tests/test_qwen4_moe_mm_specialize tests/test_qwen4_conv_parallel tests/test_q8_prefill_variants tests/test_metal_dense_mpp tests/test_glm53_kda tests/test_glm53_kda_rocm tests/test_glm53_vision_engine tests/test_glm53_vision_prompt tests/test_deepseek4_vision_image tests/test_prompt_prefix tests/test_gpu_xdev tests/test_gpu_model_cache tests/test_gpu_lookup_cache_strict tests/test_engine_mgpu_refusal tests/test_engine_mgpu_runtime tests/test_engine_correctness tests/test_sampling tests/test_cuda_session_batch tests/test_cuda_mixed_batch tests/*.o *.o tests/cuda_long_context_smoke tests/cuda_long_context_smoke.o
+ 	rm -f tests/test_image_decode
+ 	rm -f ds4-kernel-qwen-production tests/test_qwen4_kernels tests/test_qwen4_cuda tests/test_qwen4_cuda_production tests/test_qwen4_rocm tests/test_qwen4_vision tests/test_qwen4_prefill tests/test_qwen4_ple_contract tests/test_qwen4_variant_contract tests/test_qwen35_verify_live tests/test_dflash_open tests/test_dflash_live
+ 	rm -f speed-bench/session_concurrency_bench
+diff --git a/ds4_metal.m b/ds4_metal.m
+index 624db571..e38b24e3 100644
+--- a/ds4_metal.m
++++ b/ds4_metal.m
+@@ -9573,6 +9573,8 @@ uint64_t ds4_gpu_tensor_bytes(const ds4_gpu_tensor *tensor) {
+     return obj.bytes;
+ }
+ 
++/* -[MTLBuffer contents] retains and autoreleases the buffer; a C caller may
++ * have no pool. The tensor keeps the strong reference, so drain locally. */
+ void *ds4_gpu_tensor_contents(ds4_gpu_tensor *tensor) {
+     if (!tensor) return NULL;
+     DS4MetalTensor *obj = ds4_gpu_tensor_obj(tensor);
+@@ -9748,7 +9750,15 @@ int ds4_gpu_pack_slot_rows_f32_tensor(
+     return 1;
+ }
+ 
++static int ds4_gpu_begin_commands_impl(void);
++
+ int ds4_gpu_begin_commands(void) {
++    @autoreleasepool {
++        return ds4_gpu_begin_commands_impl();
++    }
++}
++
++static int ds4_gpu_begin_commands_impl(void) {
+     if (!g_initialized && !ds4_gpu_init()) return 0;
+     /* A failed concurrent FFN must never affect the next command batch. */
+     ds4_gpu_parallel_ffn_reset_state(YES);
+@@ -9775,7 +9785,15 @@ int ds4_gpu_flush_encoder(void) {
+     return 1;
+ }
+ 
++static int ds4_gpu_flush_commands_impl(void);
++
+ int ds4_gpu_flush_commands(void) {
++    @autoreleasepool {
++        return ds4_gpu_flush_commands_impl();
++    }
++}
++
++static int ds4_gpu_flush_commands_impl(void) {
+     if (!g_initialized && !ds4_gpu_init()) return 0;
+     ds4_gpu_parallel_ffn_reset_state(YES);
+     if (!g_batch_cb) return 0;
+@@ -11925,7 +11943,15 @@ static int ds4_gpu_signal_batch_and_wait_event(const char *label) {
+     }
+ }
+ 
++static int ds4_gpu_end_commands_impl(void);
++
+ int ds4_gpu_end_commands(void) {
++    @autoreleasepool {
++        return ds4_gpu_end_commands_impl();
++    }
++}
++
++static int ds4_gpu_end_commands_impl(void) {
+     if (!g_batch_cb) {
+         ds4_gpu_parallel_ffn_reset_state(YES);
+         return 0;
+@@ -11984,7 +12010,15 @@ static int ds4_gpu_flash_attn_stage_profile_boundary(
+     return *cbp != nil && owned == 0;
+ }
+ 
++static int ds4_gpu_synchronize_impl(void);
++
+ int ds4_gpu_synchronize(void) {
++    @autoreleasepool {
++        return ds4_gpu_synchronize_impl();
++    }
++}
++
++static int ds4_gpu_synchronize_impl(void) {
+     if (!g_initialized && !ds4_gpu_init()) return 0;
+     if (g_batch_cb) return ds4_gpu_end_commands();
+     ds4_gpu_parallel_ffn_reset_state(YES);
+diff --git a/tests/test_metal_session_leak.c b/tests/test_metal_session_leak.c
+new file mode 100644
+index 00000000..6dccfb33
+--- /dev/null
++++ b/tests/test_metal_session_leak.c
+@@ -0,0 +1,104 @@
++/* Model-backed regression check: repeated Metal session create/sync/eval/free
++ * from plain C threads with no caller autorelease pool must keep memory flat.
++ *
++ * Run with:
++ *   DS4_TEST_MODEL=/path/to/model.gguf make test-metal-session-leak
++ */
++
++#include "ds4.h"
++
++#include <mach/mach.h>
++#include <pthread.h>
++#include <stdio.h>
++#include <stdlib.h>
++
++#define TEST_CTX 4096
++#define PROMPT_TOKENS 64
++#define EVAL_TOKENS 2
++#define MEASURED_CYCLES 3
++#define MAX_GROWTH_MIB 128.0
++
++static ds4_engine *engine;
++static ds4_tokens prompt;
++
++static double footprint_mib(void) {
++    task_vm_info_data_t info;
++    mach_msg_type_number_t count = TASK_VM_INFO_COUNT;
++    if (task_info(mach_task_self(), TASK_VM_INFO, (task_info_t)&info, &count) != KERN_SUCCESS) return -1.0;
++    return (double)info.phys_footprint / (1024.0 * 1024.0);
++}
++
++static int cycle(void) {
++    char err[256] = "";
++    ds4_session *session = NULL;
++    if (ds4_session_create(&session, engine, TEST_CTX) != 0) {
++        fprintf(stderr, "session create failed\n");
++        return 0;
++    }
++    int ok = ds4_session_sync(session, &prompt, err, sizeof(err)) == 0;
++    if (!ok) fprintf(stderr, "session sync failed: %s\n", err);
++    for (int i = 0; ok && i < EVAL_TOKENS; i++) {
++        ok = ds4_session_eval(session, ds4_session_argmax(session), err, sizeof(err)) == 0;
++        if (!ok) fprintf(stderr, "session eval failed: %s\n", err);
++    }
++    if (ok && ds4_engine_has_builtin_mtp(engine)) {
++        const int anchor = ds4_session_argmax(session);
++        int draft[1];
++        int k = -1;
++        ok = ds4_session_builtin_mtp_configure(session, DS4_BUILTIN_MTP_AUTO, 1, 0.6f, err, sizeof(err)) == 0 &&
++             (k = ds4_session_builtin_mtp_draft(session, anchor, 1, draft, err, sizeof(err))) >= 0 &&
++             ds4_session_builtin_mtp_verify(session, anchor, draft, k, err, sizeof(err)) == 0 &&
++             ds4_session_builtin_mtp_verify_select(session, 0) == 0 &&
++             ds4_session_builtin_mtp_verify_commit(session, 1, err, sizeof(err)) == 0;
++        if (!ok) fprintf(stderr, "built-in MTP round failed: %s\n", err);
++    }
++    ds4_session_free(session);
++    return ok;
++}
++
++static int measure(const char *where) {
++    if (!cycle()) return 0;
++    const double base = footprint_mib();
++    double last = base;
++    for (int i = 0; i < MEASURED_CYCLES; i++) {
++        if (!cycle()) return 0;
++        last = footprint_mib();
++        printf("%s cycle %d: footprint %.1f MiB (growth %.1f MiB)\n", where, i + 1, last, last - base);
++        fflush(stdout);
++    }
++    if (base < 0.0 || last - base > MAX_GROWTH_MIB) {
++        fprintf(stderr, "FAIL: %s footprint grew %.1f MiB over %d session cycles (limit %.0f MiB)\n",
++                where, last - base, MEASURED_CYCLES, MAX_GROWTH_MIB);
++        return 0;
++    }
++    return 1;
++}
++
++static void *worker(void *arg) {
++    *(int *)arg = measure("worker thread");
++    return NULL;
++}
++
++int main(void) {
++    const char *model = getenv("DS4_TEST_MODEL");
++    if (!model || !model[0]) {
++        fprintf(stderr, "DS4_TEST_MODEL is required\n");
++        return 2;
++    }
++    ds4_engine_options options = {.model_path = model, .backend = DS4_BACKEND_METAL, .context_size = TEST_CTX};
++    if (ds4_engine_open(&engine, &options) != 0) {
++        fprintf(stderr, "engine open failed\n");
++        return 1;
++    }
++    for (int i = 0; i < PROMPT_TOKENS; i++) ds4_tokens_push(&prompt, 1000 + i);
++    int ok = measure("main thread");
++    if (ok) {
++        int worker_ok = 0;
++        pthread_t thread;
++        ok = pthread_create(&thread, NULL, worker, &worker_ok) == 0 && pthread_join(thread, NULL) == 0 && worker_ok;
++    }
++    ds4_tokens_free(&prompt);
++    ds4_engine_close(engine);
++    printf("Metal session leak check: %s\n", ok ? "pass" : "FAIL");
++    return ok ? 0 : 1;
++}

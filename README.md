@@ -377,6 +377,62 @@ export SATYRN_TEST_DRAFTER="$HOME/models/dflash-Qwen3.8-27B-Q4_0.gguf"
 See [tests/e2e/README.md](tests/e2e/README.md) for the other required inputs and
 the test command.
 
+## Bonsai 2.5 artifacts
+
+Use revision `28a7093cc25bc151cc2b284c5570f12ce343fdcf` of
+`prism-ml/Ternary-Bonsai-2.5-27B-GGUF`. Download only the artifact for the
+selected backend (Q2_0 is the graph-correctness scaffold, not a product
+fallback):
+
+| Backend / use | File | SHA-256 |
+| --- | --- | --- |
+| correctness scaffold | `Ternary-Bonsai-2.5-27B-Q2_0-mtp.gguf` | `b0f83de8481c3200c529aef5fb495dbfedf2a4a3f017f7a3ea0a69c67be1d306` |
+| Metal product | `Ternary-Bonsai-2.5-27B-PQ2_0-mtp.gguf` | `ededc9fc0a8a6a8dd30914d107b2d2ce7674d789f1d05a1a481f240609aa6c23` |
+| CUDA product | `Ternary-Bonsai-2.5-27B-PTQ1_0-mtp.gguf` | `e0fc5f3d47b9c926d52677d303b19df356a2376614b3e1cb9973865fc04ca431` |
+
+```bash
+export BONSAI_REVISION=28a7093cc25bc151cc2b284c5570f12ce343fdcf
+export BONSAI_FILE=Ternary-Bonsai-2.5-27B-PQ2_0-mtp.gguf
+curl --fail --location --continue-at - \
+  "https://huggingface.co/prism-ml/Ternary-Bonsai-2.5-27B-GGUF/resolve/$BONSAI_REVISION/$BONSAI_FILE" \
+  --output "$HOME/models/$BONSAI_FILE"
+echo 'ededc9fc0a8a6a8dd30914d107b2d2ce7674d789f1d05a1a481f240609aa6c23  '"$HOME/models/$BONSAI_FILE" | shasum -a 256 -c -
+```
+
+Bonsai support is text-only: vision, mmproj, image and PDF inputs are excluded.
+The loader preserves the metadata context limit of 262144, but there is no
+live 262K-context performance or capacity guarantee. Use the recorded practical
+context for the host and check available memory before a live run.
+
+## Bonsai 2.5 on Metal
+
+The Metal demo configuration runs the pinned PQ2_0 MTP artifact
+`Ternary-Bonsai-2.5-27B-PQ2_0-mtp.gguf` at model revision
+`28a7093cc25bc151cc2b284c5570f12ce343fdcf`
+(SHA-256 `ededc9fc0a8a6a8dd30914d107b2d2ce7674d789f1d05a1a481f240609aa6c23`).
+Built-in MTP AUTO resolves one draft token and `p_min=0.6`. The native and
+Satyrn gates cover ordinary MTP-off decoding, deterministic MTP-on decoding,
+two-row verification and the live session controls.
+
+Build the patched library and run the live fixture from the native source
+directory, because Metal loads its shader sources at runtime:
+
+```bash
+export REPO="$PWD"
+devenv shell -- uv run --frozen ds4py build --src "$REPO/.ds4/tree" \
+  --backend metal --out "$REPO/.ds4/live-metal"
+export BONSAI25_BACKEND=metal
+export BONSAI25_MODEL=/path/to/Ternary-Bonsai-2.5-27B-PQ2_0-mtp.gguf
+export BONSAI25_CONTEXT=8192
+export SATYRN_TEST_LIB="$REPO/.ds4/live-metal/libds4.dylib"
+cd "$REPO/.ds4/tree"
+uv run --frozen --project "$REPO" pytest \
+  "$REPO/tests/e2e/live/test_bonsai25_mtp.py" -q
+```
+
+Use the pinned Qwen target and drafter for the separate Qwen Metal regression.
+That regression is not implied by Bonsai acceptance; see the validation report
+for its current hardware assignment.
 ### Experimental Pax frontend
 
 The stock prompt-toolkit interface remains the default. Opt in to Pax explicitly
@@ -435,9 +491,95 @@ tools/ds4-cuda.sh uv run --frozen pytest tests/e2e/live/test_bonsai25_mtp.py -q
 The live Bonsai file uses its own fixture and `BONSAI25_*` variables; it never
 falls back to the Qwen `SATYRN_TEST_MODEL` / `SATYRN_TEST_DRAFTER` inputs. See
 [tests/e2e/README.md](tests/e2e/README.md) for the native harness, sanitizer
-profile and supported-state controls. The patches are adopted for the recorded
-CUDA gates, including the pinned Qwen serial regression on the RTX 3090. Metal
-and Qwen DFlash acceptance remain outside this adoption.
+profile and supported-state controls. The recorded CUDA and Metal functional
+acceptance gates pass, and so does the pinned Qwen Metal live regression on the
+Mac Studio. The full-support claim still waits on the datacenter/Blackwell CUDA
+AUTO live gate, which needs matching hardware.
+
+## Bonsai 2 9B on Metal and CUDA
+
+The Bonsai 2 9B target uses two pinned artifacts from
+`prism-ml/Ternary-Bonsai-2-9B-gguf` at revision
+`82265ccc78ddaac4700286a35e9badcc32376dd9`: `Ternary-Bonsai-2-9B-PQ2_0.gguf`
+on Metal (2,416,851,840 bytes, SHA-256
+`7a89ab48f5038c704480f60781f9b8d4035351f5f6beb7d11fad80001fde23f9`) and
+`Ternary-Bonsai-2-9B-PTQ1_0.gguf` on CUDA (1,997,486,976 bytes, SHA-256
+`3561df7ac7d26a71ffa991ac2db740b10841c3a350aa2676ccd3ff5d428b4e8b`). It is a
+distinct `qwen35` profile with a block-4096 Hadamard transform and widths
+4096/12288, supported on Metal (PQ2_0) and CUDA (PTQ1_0). It uses
+serial decoding with no MTP or DFlash, no vision, no `reasoning_effort`, and
+no Q2_0 runtime fallback; Metal accepts only PQ2_0 and CUDA only PTQ1_0. The
+accepted 20,480-context memory target is 3.1 GB, with up to 3.5 GB allowed
+and recorded explicitly.
+
+Download and hash-check the artifact:
+
+```bash
+export BONSAI2_9B_PQ2_0="$HOME/models/Ternary-Bonsai-2-9B-PQ2_0.gguf"
+uvx --from huggingface-hub hf download \
+  prism-ml/Ternary-Bonsai-2-9B-gguf Ternary-Bonsai-2-9B-PQ2_0.gguf \
+  --revision 82265ccc78ddaac4700286a35e9badcc32376dd9 \
+  --local-dir "$(dirname "$BONSAI2_9B_PQ2_0")"
+printf '%s  %s\n' \
+  '7a89ab48f5038c704480f60781f9b8d4035351f5f6beb7d11fad80001fde23f9' "$BONSAI2_9B_PQ2_0" \
+  | shasum -a 256 -c -
+```
+
+Build the reconstructed Metal library with `ds4-sync --model qwen35` and:
+
+```bash
+devenv shell -- uv run --frozen ds4py build --src "$PWD/.ds4/tree" \
+  --backend metal --out "$PWD/.ds4/ds4py/lib"
+```
+
+Then start Pax with the 9B model:
+
+```bash
+DS4PY_HOME="$PWD/.ds4/ds4py" uv run --frozen satyrn-agent \
+  --ui pax --model "$BONSAI2_9B_PQ2_0" \
+  --lib "$PWD/.ds4/ds4py/lib/libds4.dylib" \
+  --metal --ctx 20480 --seed 1 --read-only
+```
+
+For CUDA, the pinned artifact is `Ternary-Bonsai-2-9B-PTQ1_0.gguf`
+(1,997,486,976 bytes, SHA-256
+`3561df7ac7d26a71ffa991ac2db740b10841c3a350aa2676ccd3ff5d428b4e8b`) from
+the same repository and revision. Download and hash-check it:
+
+```bash
+export BONSAI2_9B_PTQ1_0="$HOME/models/Ternary-Bonsai-2-9B-PTQ1_0.gguf"
+uvx --from huggingface-hub hf download \
+  prism-ml/Ternary-Bonsai-2-9B-gguf Ternary-Bonsai-2-9B-PTQ1_0.gguf \
+  --revision 82265ccc78ddaac4700286a35e9badcc32376dd9 \
+  --local-dir "$(dirname "$BONSAI2_9B_PTQ1_0")"
+printf '%s  %s\n' \
+  '3561df7ac7d26a71ffa991ac2db740b10841c3a350aa2676ccd3ff5d428b4e8b' "$BONSAI2_9B_PTQ1_0" \
+  | shasum -a 256 -c -
+```
+
+Build the CUDA library with
+`tools/ds4-cuda.sh uv run --frozen ds4-check --model qwen35 --build --backend cuda`
+and run the live fixture with `BONSAI2_9B_BACKEND=cuda` and
+`BONSAI2_9B_MODEL="$BONSAI2_9B_PTQ1_0"`.
+
+The live fixture is environment-gated and uses `BONSAI2_9B_BACKEND=metal|cuda`,
+`BONSAI2_9B_MODEL`, `SATYRN_TEST_LIB`, and optional
+`BONSAI2_9B_CONTEXT` (default 20480). See
+[tests/e2e/README.md](tests/e2e/README.md) for the acceptance command.
+
+Recorded live evidence on macOS 27.3 / Apple M5 Max: the reconstructed Metal
+build and the 7-test live fixture pass at context 20480 with the pinned
+PrismML `prism-b12389-d9963a7` reference tokens (zero token mismatches). The
+unified-memory budget at `ctx=20480` is 3.08 GiB planned (KV 0.63 GiB +
+buffers 0.21 GiB + model 2.24 GiB), within the 3.1 GiB target; the clean
+file-backed model mapping is separate from process RSS/footprint. Full
+Python/Satyrn probe peak is 430 MB max RSS / 1255 MB footprint. On RunPod
+RTX 4090 with CUDA 12.8.1, the PTQ1_0 live fixture also passes 7 tests in
+50.68s with zero reference token mismatches; planned CUDA memory at
+`ctx=20480` is 2.69 GiB and the RTX 4090 spot benchmark measured 3863 tok/s
+prefill and 199 tok/s generation. The exact reference captures, memory
+accounting, CUDA evidence, gate results, and limitations are in
+[docs/reports/bonsai-2-9b-validation.md](docs/reports/bonsai-2-9b-validation.md).
 
 ## Layout
 

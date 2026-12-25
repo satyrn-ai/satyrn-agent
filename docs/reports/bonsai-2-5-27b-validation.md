@@ -1,9 +1,9 @@
 # Bonsai 2.5 27B reference validation
 
-Status: **DONE_WITH_CONCERNS.** The captureable Oracle matrix is recorded with
-recomputable selected values, but the required MTP-off/on matrix and Metal
-product reference are incomplete. `reference_acceptance.complete` is `false`
-and the blocked gates below are binding.
+Status: **DONE_WITH_CONCERNS.** The captureable Oracle matrix, required Metal
+MTP-off/on matrix and Metal product reference are recorded with recomputable
+selected values. `reference_acceptance.complete` is `false` because the
+remaining CUDA, raw-logit and pinned-toolchain gates below are still blocked.
 
 The machine-readable contract is `tests/e2e/bonsai25/reference.json`
 (`format_version` 2). Every number and command in this report is taken from that
@@ -71,6 +71,10 @@ without an MTP block, on a mutated sign table, and on altered required-tensor
 shape/dtype. The Qwen corpus regression remains unchanged.
 
 ## 4. Required run matrix
+
+*Historical initial capture; superseded by §19.* The current matrix has 7
+captured cells, 0 partial, 1 blocked and 4 not-applicable. The Metal and Q2_0
+MTP-off cells are now captured with five runs each.
 
 The contract enumerates all 12 runtime × model × MTP cells. Missing cells are
 blocked, never silently omitted; `reference_acceptance.matrix_complete` is
@@ -152,9 +156,10 @@ Packing, Q2_0 baseline vs candidate:
 | multi-turn | PQ2_0 | 0.025973 | 0.013728 | text equal |
 | multi-turn | PTQ1_0 | 0.079780 | 0.039584 | ids equal |
 
-PQ2_0 text is byte-identical to Q2_0 on all five prompts, but token ids are
-absent, so `packing_comparison.equivalent` is `false` and the packing token
-tolerance remains blocked.
+*Historical initial comparison, superseded by §19.* PQ2_0 text was
+byte-identical to Q2_0 on all five prompts before token ids were available.
+Separate Metal captures now establish token-id equality and
+`packing_comparison.equivalent: true`.
 
 Runtime, PrismML Q2_0 vs stock Q2_0:
 
@@ -177,11 +182,15 @@ headroom:
 * `stock_vs_prism_q2_0`: max abs 0.097 (observed 0.064398), max relative 0.053
   (observed 0.035035), max token mismatches 1 (observed 1).
 * `q2_0_vs_default_packing`: max abs 0.120 (observed 0.079780), max relative
-  0.066 (observed 0.043648), `max_token_mismatches: null` with
-  `blocked_reason` "PQ2_0 token ids are unavailable and the PQ2_0 capture is
-  CUDA-only auxiliary evidence, not Metal; token tolerance cannot be frozen".
+  0.066 (observed 0.043648), `max_token_mismatches: 0` with
+  `blocked_reason: null`. The initial null value was replaced only after the
+  Metal captures established zero mismatches; numeric bounds were not relaxed
+  (§19).
 
 ## 9. Build identity
+
+*The initial `prism_metal` unexecuted identity below is superseded by §19; the
+actual Apple M6 build is executed.*
 
 Two distinct CUDA identities are recorded:
 
@@ -203,7 +212,7 @@ mistaken for the source of the numbers.
 
 CUDA: RTX 3060 12 288 MiB, compute capability 8.6, GPU 0; RTX 3090 also
 present. NixOS 26.05, Linux 6.18.57, driver 595.71.05, CUDA 12.9.86, cuBLAS
-12.9.3.13. Metal: unavailable (no Apple Silicon host).
+12.9.3.13. The initial Metal-unavailable statement is superseded by §19.
 
 ## 11. Exact commands
 
@@ -247,21 +256,19 @@ and therefore could not touch the real driver.
 
 ## 12. Acceptance state
 
-`reference_acceptance.complete: false`, `matrix_complete: false`,
-`model_hashes_match: true`. Blocked gates:
+*The initial gate list is superseded by §19.* `reference_acceptance.complete`
+and `matrix_complete` remain false; `model_hashes_match` is true. The current
+blocked gates are only:
 
-1. `metal-live-reference` — no Apple Silicon/Metal host; Metal is build
-   identity only.
-2. `raw-selected-logits-unavailable` — only selected-token log-probabilities
+1. `raw-selected-logits-unavailable` — only selected-token log-probabilities
    are exposed.
-3. `pq2-mtp-off-token-ids` — the PQ2_0 MTP-off capture returned no token ids.
-4. `pq2-mtp-on-run` — only server-log counters survive.
-5. `stock-q2_0-mtp-off-run`, `prism-q2_0-mtp-off-run`,
-   `prism-ptq1_0-mtp-off-run` — no MTP-off captures.
-6. `prism-cccl-v3.4.3-testing-build` — pinned testing build not executed.
-7. `consumer-cuda-profile` — RTX 4090 preset env and `--spec-draft-n-max 3`
-   not exercised.
-8. `packing-token-equivalence` — PQ2_0 token ids and Metal evidence unavailable.
+2. `prism-ptq1_0-mtp-off-run` — no PrismML PTQ1_0 MTP-off capture.
+3. `prism-cccl-v3.4.3-testing-build` — pinned testing build not executed.
+4. `consumer-cuda-profile` — the reference runtime's RTX 4090 preset env and
+   `--spec-draft-n-max 3` were not exercised. This is a reference-only gate,
+   not the passing native consumer `3/0` adoption run.
+
+The six Metal/token gates closed by the new evidence are listed in §19.
 
 ## 13. Verification
 
@@ -295,6 +302,9 @@ was run. The official `prism-b12220` release binary produced every PrismML
 oracle before that wedge and its identity is recorded separately.
 
 ## 15. Remaining live evidence
+
+*Historical capture status; the Metal items are superseded by §19–§24. The
+other blocked gates remain.*
 
 Metal live capture, PQ2_0 MTP-off token ids, PQ2_0 MTP-on payload, three
 MTP-off runtime captures, execution of the pinned CCCL v3.4.3 testing build,
@@ -429,6 +439,9 @@ and live token/logit parity remain Tasks 3 and later.
 
 ## 17. Task 6 CUDA partial: PTQ1_0 weight products
 
+*Historical CUDA-partial status; the Metal ordinary-decoding gate is
+superseded by §22–§24.*
+
 Status: **DONE for the CUDA partial only.** Full Task 6 remains pending its
 Metal ordinary-decoding gate. This stage implements PTQ1_0 loading, host
 reference decoding and CUDA weight products; it makes no Metal, MTP, adoption,
@@ -559,6 +572,9 @@ Metal kernel, Metal target, Metal live result, MTP execution, weight adoption,
 resident execution or performance result is implemented or claimed here.
 
 ## 18. Task 7 shared native contract and Task 8 CUDA MTP
+
+*Historical pre-Metal status; Task 7's Metal implementation and gates are
+completed in §20–§24.*
 
 Status: **partial slice complete; Task 7 not complete.**
 
@@ -919,7 +935,8 @@ guard and patch 0063 both returned `Ready: yes`.
 Task 7 Metal (implementation, defaults, live gates), Satyrn/Metal adoption and
 full Task 12 remain pending. CUDA Task 11 is adopted for the scoped gates above;
 the retained HIGH-thinking serial tool diagnostic and residency limitations are
-recorded rather than hidden. Task 7 is not marked complete.
+recorded rather than hidden. Task 7 was not marked complete at this historical
+checkpoint.
 
 ## Issue 56 PTQ1_0 CUDA performance
 
@@ -3549,6 +3566,501 @@ Two lessons worth keeping:
   than every remaining single optimization. Absolute comparisons across time are
   not evidence here.
 
+## 19. Stage 0 Metal closure on Apple M6
+
+Status: **Metal reference cells captured; unrelated CUDA/raw-logit gates remain
+blocked.** This section supersedes the earlier Metal-unavailable statements. No
+recorded CUDA observation or auxiliary CUDA PQ2_0 comparison was changed.
+
+The reference runtime is PrismML `41c86f7d6d0ab27c5d0529958d7ee7aa3091309f`,
+built on a Mac mini with Apple M6, 16 GB unified memory and macOS 27.2.1
+(26B131), using Apple clang 21.0.0 (`clang-2100.4.1.1`), macOS SDK 27.2 and
+CMake 4.5.0. The build flags are `-DCMAKE_BUILD_TYPE=Release`,
+`-DGGML_METAL=ON`, `-DGGML_METAL_EMBED_LIBRARY=ON`, `-DGGML_NATIVE=OFF` and
+`-DLLAMA_BUILD_TESTS=OFF`. Capture environments set `GGML_METAL_PQ2_COEF=1`,
+`LLAMA_MTP_PREFILL_LEAN=1` and `GGML_METAL_SSM_CONV_ROWS=1`. Stock llama.cpp
+`a9d27ac693ff0a1d3cba449c912c2b891904a4c7` was also built for Metal. Both builds
+and all raw payloads live under `~/work/bonsai25-metal-evidence`.
+
+All captures used `ctx=8192`, temperature 0, seed 1, 24 generated tokens,
+`n_probs=5`, `cache_prompt=false` and `return_tokens=true`. MTP-on used
+`--spec-type draft-mtp --spec-draft-n-max 1 --spec-draft-p-min 0.6`; MTP-off
+used `--spec-type none`. The exact server commands and request payloads are in
+`tests/e2e/bonsai25/reference.json`; raw response files and server logs are in
+the evidence directory's `captures/` subdirectory.
+
+### Metal PQ2_0 reference
+
+| Prompt | MTP | Prefill tok/s | Decode tok/s | Offered | Accepted | Final RSS MiB |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| ordinary | off | 82.58 | 15.52 | 0 | 0 | 7778.9 |
+| xhigh | off | 157.03 | 15.72 | 0 | 0 | 7788.0 |
+| medium | off | 95.27 | 15.76 | 0 | 0 | 8095.0 |
+| native-tool | off | 203.29 | 15.67 | 0 | 0 | 8403.4 |
+| multi-turn | off | 164.45 | 15.75 | 0 | 0 | 8572.3 |
+| ordinary | on | 96.01 | 23.07 | 13 | 10 | 8474.9 |
+| xhigh | on | 161.27 | 24.72 | 11 | 10 | 8481.5 |
+| medium | on | 94.92 | 25.00 | 12 | 10 | 8787.6 |
+| native-tool | on | 206.60 | 24.82 | 10 | 10 | 9121.9 |
+| multi-turn | on | 163.73 | 27.01 | 11 | 11 | 8646.0 |
+
+Every off and on run returned 24 token ids. On/off token ids are identical for
+each prompt, and every on run has nonzero offered and accepted drafts. The five
+new PQ2_0 Metal-off comparisons have zero mismatches against the recorded
+PrismML Q2_0 baseline. Their worst absolute selected-log-probability delta is
+0.042553 and worst first-token relative delta is 0.018795, below the existing
+0.120/0.066 bounds. `q2_0_vs_default_packing.max_token_mismatches` is therefore
+frozen at 0; the numeric bounds were not relaxed.
+
+PrismML Q2_0 Metal-off and stock Q2_0 Metal-off also passed all five captures.
+Their respective peak RSS values were 6984.9 MiB and 9161.6 MiB. Their token ids
+matched the recorded PrismML Q2_0 baseline at every position. The worst
+absolute deltas were 0.042680 and 0.042949 respectively, within the existing
+stock/PrismML tolerance. These are new reference observations, not native ds4
+results. Speeds are informative only on this shared host.
+
+The run matrix now has 7 captured cells, 0 partial, 1 blocked and 4
+not-applicable. Closed gates are `metal-live-reference`,
+`pq2-mtp-off-token-ids`, `pq2-mtp-on-run`, `stock-q2_0-mtp-off-run`,
+`prism-q2_0-mtp-off-run` and `packing-token-equivalence`. Still blocked:
+`raw-selected-logits-unavailable`, `prism-ptq1_0-mtp-off-run`,
+`prism-cccl-v3.4.3-testing-build` and `consumer-cuda-profile`.
+`reference_acceptance.complete` remains false.
+
+The contract now carries both the unchanged auxiliary CUDA PQ2_0 comparisons
+and separate Metal comparisons. Positive validation requires an executed Metal
+identity, complete Metal runs, matching Metal candidate values and token ids.
+TDD evidence: after adding the captures and new expectations, the old contract
+produced `50 failed, 6 passed`; after the validator changes and correction of
+two test-matrix counts, `pytest tests/e2e/model_free/test_bonsai25_corpus.py -q`
+passed all 56 tests.
+
+## 20. Task 3 Q2_0 graph on Metal
+
+*Sections 20–24 preserve the original validation tree's patch numbers and
+30-patch series size. The current 112-patch series exports this Metal work as
+`0075`-`0078`, with follow-ups in `0079`-`0090`. Packing diagnostic strings
+quoted in earlier sections predate `0083`'s rewording.*
+
+Status: **pass on the focused and reconstructed SDK 15 builds.** Native commit
+`9dffe16edadf8897caeed77ebabc49014e1eebfe` exports patch 0027
+`Add the Bonsai 2.5 Q2_0 Metal graph`; the reconstructed head is
+`2dc5ececa5ec0e3edadad729562df005b580cf6f`.
+
+The Metal transform supports the normalized forward/inverse Hadamard and sign
+order, the GDN value-head permutation and in-place embedding inversion. The
+group-64 Q2_0 product covers one-, two-, four-, eight- and nine-token tests.
+Shape, permutation, sign-table, activation/output buffer, overflow and mapped
+weight range checks run before dispatch. The shared MTP staging symbol remains
+an explicit refusal and Metal MTP capability remains off; adding that stub also
+fixes the inherited SDK 15 link failure
+`Undefined symbols: _ds4_gpu_bonsai25_mtp_stage_tensor`.
+
+Focused and reconstructed commands:
+
+```bash
+make -C .ds4/tree test-bonsai25-metal test-bonsai25-host
+make -C .ds4/tree test-qwen35-graph test-qwen35-oracle
+make -C .ds4/tree tests/test_bonsai25_live
+uv run --frozen bash tools/ds4-check.sh --model qwen35 --build --backend metal
+make -C .ds4/check/qwen35 test-bonsai25-metal test-bonsai25-host
+make -C .ds4/check/qwen35 test-qwen35-graph test-qwen35-oracle
+```
+
+All passed. The oracle reports zero butterfly/matrix difference on the tiny
+Bonsai graph and nonzero wrong-sign/wrong-direction fault deltas. Qwen graph,
+batch, verify and oracle regressions pass. The Metal device log reports
+`tensor_matmul=off` on SDK 15.
+
+The live command ran from the native tree so its relative `metal/*.metal`
+sources resolve; two initial invocations from the repository root failed before
+model load with `Metal source metal/flash_attn.metal not found`. The corrected
+focused and reconstructed runs both passed all five prompts at temperature 0
+with the pinned Q2_0 hash, zero token mismatches and worst absolute/relative
+selected-log-probability deltas 0.043371/0.018675 against bounds
+0.097/0.053. MTP was off and no draft/verify calls occurred.
+
+The existing live harness uses `ctx=4096` (smaller than the requested initial
+8192); this inherited code/plan difference was not treated as a gate change.
+The reconstructed run took 567.12 s. `/usr/bin/time -l` reported maximum host
+RSS 1326923776 bytes and peak memory footprint 1832896504 bytes; ds4 reported
+7.36 GiB resident model + 0.25 GiB KV + 1.09 GiB buffers = 8.70 GiB planned.
+Decode was about 4.07 tokens/s. Prefill by prompt was 0.106, 0.113, 0.110,
+0.129 and 0.107 tokens/s respectively. These are informative unoptimized
+numbers on the shared host, not a performance gate.
+
+TDD evidence is in the external evidence log set: the new target first failed
+at link because the Metal transform/Q2_0 symbols were absent. Shader compile
+failures and the intermediate grouped-inverse test error are preserved in
+`task3-metal-green-*.log`; the latter was a test bug that applied one 6144-wide
+inverse instead of six 1024-wide blocks and was fixed before the passing run.
+
+## 21. Task 5 PQ2_0 Metal products and ordinary decoding
+
+Status: **pass with MTP off on focused and reconstructed SDK 15 builds.** Native
+commit `7bc2577c48de090d3259d6ab46f1a093edc774a8` exports patch 0028
+`Add Bonsai 2.5 PQ2_0 Metal weight products`; reconstructed head
+`41d349546b10c9248eef7088e18fb4b954ce1e92`.
+
+The existing independent host oracle already covers recorded PrismML packed
+bytes and dequantized weights, zero/sign levels, K=5120/17408, row widths
+1/2/4/8/31/32/33, malformed geometry, short buffers, overflowing sizes and
+wrong-group/wrong-sign fault injections. The Metal suite now runs the same
+width matrix and a recorded PQ2_0 row against that oracle. The shared Metal
+two-bit kernel takes explicit group geometry (64/18 for Q2_0, 128/34 for PQ2_0),
+so a wrong group cannot silently reuse Q2_0 decoding. All host, Metal, Qwen
+graph and oracle targets pass. Real Q2_0/PQ2_0/PTQ1_0 metadata checks also pass,
+including fingerprint, template and unclamped `context_length=262144`.
+
+The first PQ2_0 live attempt failed before generation with
+`qwen4 reference: unsupported tensor type`; adding the group-128 latent-row
+decoder fixed that specific RED case. The exact pinned PQ2_0 artifact then
+passed 5/5 prompts with MTP off on both native and reconstructed trees. Both
+runs have zero token mismatches and worst absolute/relative deltas
+0.003115/0.004094 against 0.120/0.066. No Q2_0 fallback or draft/verify call
+occurred. The reconstructed run used `ctx=4096`, took 606.77 s, and reported
+maximum host RSS 1329184768 bytes, peak memory footprint 1837451232 bytes and
+6.97 GiB resident model + 0.25 GiB KV + 1.09 GiB buffers = 8.31 GiB planned.
+Decode was about 2.36 tokens/s; prefill ranged from 0.101 to 0.125 tokens/s.
+These are informative unoptimized shared-host results.
+
+The reference harness was updated for the Stage 0 closure: both product
+packings require the frozen numeric zero token-mismatch field, and malformed,
+null, negative, fractional, non-finite or relaxed values fail before engine
+open. Its synthetic self-test passes. This also let the RF5 run reach native
+dispatch validation instead of stopping at the obsolete unfrozen-token guard.
+The pinned PTQ1_0 artifact exits 2 on Metal with
+`unsupported embedding or output head type 143 (the Bonsai 2.5 PTQ1_0 CUDA
+packing has no dispatch in this build)` on both trees. No Q2_0/PQ2_0 fallback
+or session was created.
+
+## 22. Task 7 built-in MTP on Metal
+
+Status: **pass on focused and reconstructed SDK 15 builds.** Native commit
+`13586189c62cb02dadb582cc746ca819cba587fc` exports patch 0029
+`Add Bonsai 2.5 built-in MTP on Metal`; reconstructed head
+`1247f6d529744915db19557892a982d5e667c5b1`.
+
+Metal now exposes the existing built-in NextN/MTP ABI and implements the
+enorm/hnorm staging kernel. The PQ2_0 products serve draft and target graphs.
+Shared lifecycle fixes open a command batch before catch-up/handoff copies and
+synchronize after argmax instead of double-ending a completed Metal batch.
+`builtin_mtp_forward_rows` also propagates its accumulated `ok` result instead
+of hiding a failed stage behind a successful command wait.
+
+The real-model Metal device suite passes AUTO defaults `1/0.6`; verify rows
+2/3/4/8; full, partial and zero acceptance; mismatch replacement; serial-path
+detection; off/on token equality; short continuation sync; off→on after a prompt
+and after plain generation; RF3 snapshot round-trip; and eight open-verify
+atomic refusals with unchanged continued generation. Its off/on case reports
+18 offered, 8 accepted, 10 discarded, 24 verified rows, `max_rows=4` and
+`serial_calls=0`. The full reconstructed device run took 323.16 s and recorded
+a 20661533744-byte peak memory footprint; the native log records ctx=4096 and
+8.31 GiB planned model/KV/buffer memory.
+
+All host, transform/product, qwen35 verify, DFlash and qwen35 oracle targets
+pass on both trees. The live harness now uses the resolved cap rather than
+hard-coding three drafts, reports all counters and requires nonzero offered and
+accepted drafts plus multi-row dispatch with no serial fallback.
+
+Focused and reconstructed PQ2_0 AUTO runs both pass 5/5 prompts with token ids
+identical to the MTP-off reference. Aggregate counters are 179 offered, 154
+accepted, 25 discarded tails, 206 committed/verify blocks, 385 verified rows,
+`max_rows=2`, `serial_calls=0`. Worst absolute/relative deltas remain
+0.003115/0.004094. The reconstructed run took 601.12 s at ctx=4096, with maximum
+host RSS 1391755264 bytes and peak memory footprint 2053851200 bytes. Decode
+ranged from about 3.0 to 3.4 tokens/s and prefill from 0.103 to 0.116 tokens/s;
+informative only on the shared host.
+
+The intermediate RED sequence is preserved in `task7-*.log`: the positive host
+capability assertion failed before implementation; the staging oracle failed
+before the Metal kernel; real-model runs then exposed the copy-batch and
+argmax-synchronization lifecycle defects described above. The final runs
+contain no diagnostic trace instrumentation.
+
+## 23. Task 10 Metal adoption and SDK 26
+
+Status: **Metal functional adoption and the pinned Qwen Metal live regression
+both pass on the Mac Studio.**
+
+The Satyrn live matrix ran against the exact PQ2_0 artifact at `ctx=8192` with
+the `metal-demo-default` `1/0.6` policy. All six tests passed in 3457.64 s:
+ordinary text, xhigh and medium reasoning effort, native tool call, multi-turn,
+sampling overrides plus forced think-budget closing, and the combined
+`/mtp`/`/new`/`/switch`/fork/state round-trip test. The last includes a real
+save/switch continuation equality check, DFlash refusal without state mutation,
+off/on reactivation and increasing native offered/accepted counters. Maximum
+host RSS was 2111537152 bytes; ds4 recorded 6.97 GiB resident model + 0.50 GiB
+KV + 1.09 GiB buffers = 8.56 GiB planned.
+
+Two harness defects were found and fixed with regression evidence. First, the
+controller called DFlash `set_verify_mode(0)` after enabling native MTP. A
+model-free test failed with `native.verify_modes == [0]` before the controller
+stopped issuing that call on MTP ON, and Satyrn ordinary live then passed.
+Second, the live fixture now accepts an explicit positive `BONSAI25_CONTEXT`,
+recorded in native identity output. The initial all-file run failed all six
+models tests: the first five showed
+`ds4_session_builtin_mtp_verify: Bonsai 2.5 built-in MTP target verification
+failed`, and the lifecycle case was poisoned by the same defect. The complete
+output is preserved in `task10-satyrn-live-2.log`; the passing output is
+`task10-satyrn-live-fixed.log`.
+
+For SDK 26, an uncommitted local override changed only `apple-sdk_15` to
+`apple-sdk_26` during the build and was reverted afterward. The build, Bonsai
+host/Metal/MTP host targets, full Metal MTP device suite and one AUTO ordinary
+live parity run all pass. Runtime logs report `Metal 4 tensor API enabled`,
+`tensor_matmul=on`; the source selects `MTLLanguageVersion4_0` on that SDK.
+The device suite passed all acceptance/RF3/refusal checks in 325.75 s. The
+ordinary live run passed with 13 offered, 10 accepted, 3 discarded, 14 verify
+calls over 27 rows, `max_rows=2`, zero token mismatches and deltas
+0.001530/0.000457. It took 86.90 s and recorded maximum RSS 1346535424 bytes.
+SDK 15 remains the primary gate with Metal language 3.2 and
+`tensor_matmul=off`.
+
+The exact deferred Qwen command on the Mac Studio was:
+
+```bash
+export SATYRN_TEST_MODEL="$HOME/models/Qwen3.8-27B-Q4_K_M.gguf"
+export SATYRN_TEST_DRAFTER="$HOME/models/dflash-Qwen3.8-27B-Q4_0.gguf"
+export SATYRN_TEST_LIB="$PWD/.ds4/live-metal/libds4.dylib"
+export SATYRN_TEST_DS4_SRC="$PWD/.ds4/tree"
+devenv shell -- uv run --frozen pytest tests/e2e/live -q
+```
+
+Run from the repository root with the native library rebuilt on that host on an
+Apple M4 Max with 36 GiB. The pinned hashes matched the recorded targets. The
+first run reported 20 passed, 6 skipped and 2 failed; both failures predate the
+Metal commits.
+
+One test asserted eight Satyrn bindings while the branch has nineteen, and
+`41227e6` corrected the count. The other failed with
+`error: model response ended with max_tokens` on the first prompt after
+`/switch`. Instrumenting that round showed the 256-token stream is a byte-exact
+prefix of the 326-token stream the same prompt produces with a larger cap: the
+restored state is sound and the model spends about 330 reasoning tokens before
+it answers. `b86a4de` keeps the prompt unchanged and raises only that round's
+cap to 512, so hitting the cap still fails the round. A reworded, shorter
+prompt also passed, but it changed what the round asked and was rejected.
+
+The suite then reported 22 passed and 6 skipped in 274.25 s, where the skips
+are the Bonsai matrix that requires `BONSAI25_*`. The `harness_tui` round was
+also repeated three times at the raised cap before the full run.
+
+## 24. Task 12 Metal requirement audit
+
+The final Metal audit maps the review-focus requirements to executable
+evidence, rather than inferring support from a successful model open:
+
+| Requirement | Metal evidence |
+| --- | --- |
+| RF1 malformed tensors / layouts | Host fingerprint, NextN inventory, type/shape/stride/overflow and allocation tests; Metal transform/PQ2_0 short-buffer, bad-group, short-map and overflow refusals before dispatch |
+| RF2 batch boundaries | Transform rows 1/2/4; PQ2_0 widths 1/2/4/8/31/32/33 at K=128/5120/17408; real MTP verify rows 2/3/4/8; AUTO live two-row proof |
+| RF3 state integrity | Native snapshot round-trip and eight atomic open-verify refusals with continued-generation equality; Satyrn save/switch/fork/off-on matrix |
+| RF4 decode policy | Host OFF/AUTO/ON, plain-head, invalid cap and p-min cases; live `/mtp`, off/on reactivation and atomic Bonsai+DFlash refusal |
+| RF5 wrong artifact/backend | Full SHA-256 checks on every live input; PTQ1_0 on Metal exits 2 with the explicit CUDA-packing error; no Q2_0 fallback |
+
+The pinned Qwen live regression now passes on the Mac Studio. CUDA-only
+reference gates, raw selected logits and the pinned CCCL testing-build
+execution remain separately blocked as section 19 records, and the mandatory
+datacenter/Blackwell CUDA AUTO live gate is still pending matching hardware, so
+the design stays `In review` rather than `Implemented`.
+
+Final commands and their output are listed with the review evidence. The native
+series reconstructs at 30 patches after the folded review fixes. After those
+patches the same gates were re-executed: the device suite took 323.31 s, the
+AUTO live run 600.05 s, and the Satyrn matrix 3459.75 s, with identical
+counters. The external `REPORT.md` records these values.
+
+The local `0030`/`0031` fix-up pair was folded before publication. Patch `0030`
+now contains both the contract correction and the cache-position fix, with no
+broken intermediate patch in the branch history. The fold preserved the native
+and outer trees byte-for-byte before updating the patch counts.
+
+Documentation-only changes use the complete static gate and direct `git diff
+--check`; no tests were added to assert prose.
+
+## 25. Review authority and remaining owner decision
+
+Whole-branch review found that inherited commit `f5916bd` removed the mandatory
+datacenter/Blackwell live run for unmodified CUDA AUTO `3/0.1` from the design
+and Task 11 plan, leaving the native consumer `3/0` run plus a configuration
+test. That is a gate change, and no owner approval is recorded. The Metal work
+does not hide or endorse that change: the CUDA adoption claim remains scoped to
+the recorded gates, and the owner must decide whether to accept the inherited
+design revision or require the live datacenter/Blackwell run before merge. No
+CUDA value or gate was changed by the Metal commits.
+
+The owner has now rejected the gate deletion. The unmodified datacenter/
+Blackwell `3/0.1` native and Satyrn live runs are restored as mandatory and are
+**pending** on matching hardware. The existing consumer/Ampere `3/0` evidence
+remains valid; no full-support claim is made before both profiles pass.
+
+The same review verified that the current report no longer treats the
+reference-only `consumer-cuda-profile` blocker as a contradiction with native
+CUDA consumer acceptance. The Qwen Metal regression has passed on the Mac
+Studio; the restored datacenter/Blackwell CUDA gate remains pending as described
+above.
+
+## 26. Bonsai Metal prefill tiling
+
+*Sections 26–27 preserve the original PR52 patch numbers and export counts.
+The current 112-patch series maps `0031`-`0033` to `0087`-`0089`, with shared
+validation in `0090`; the original `0034` fp16 experiment was removed during
+review rather than relaxing the recorded tolerance. The older 31 and 33 patch
+counts below refer to the pre-merge tree. The shipped Q2_0 and PQ2_0 paths keep
+their existing `2e-4` and `3e-4` synthetic oracles respectively. The opt-in
+rounded TensorOps mode from patch `0101` is off by default. In that mode only,
+the sparse cancellation case is checked against `5e-4`, a `2^-11` worst case;
+its acceptance is pending human review (see `tests/e2e/README.md`). Throughput and
+live parity were recorded on the
+pre-merge 34-patch tree.*
+
+Status: **passing, measured on the M6; Studio comparison blocked on the model.**
+
+The dense Q2_0/PQ2_0 Metal path reached only a batched GEMV: four output rows
+and eight token columns per threadgroup, eight scalar FP32 accumulators, no
+simdgroup matrix operation. The dense-mm branch in `qwen4_gemv_rows` admits
+F32, F16 and BF16 for larger batches, and the Q8 branch admits Q8_0, so Q2_0/PQ2_0 fell through the
+terminal type switch. The host already batched prefill into one
+`qwen4_graph_forward_tokens` call per 2048-token chunk; the kernel, not the
+host, was the per-token bottleneck.
+
+Patch 0031 adds Q2_0 group-64 and PQ2_0 group-128 block dequantizers and
+instantiates the generic `kernel_mul_mm` template for both, with all-float
+operands so no fp16 rounding is introduced where the scalar kernel had none.
+Prefill batches larger than eight tokens route to the tiled kernels; decode
+and two/three-row verification keep the existing kernel. The tiled entries
+refuse `n_tokens <= 8`, which is what makes the routing seam testable from the
+GPU-only test surface. No CUDA source and no recorded reference value changed.
+
+### Measured throughput
+
+Identical script, fresh process, `ctx=8192`, 122-token prompt, eight output
+tokens, PQ2_0 artifact on the M6 Mac mini with 16 GiB:
+
+| Run | Load (s) | TTFT (s) | Round (s) | Prefill tok/s | Decode tok/s |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Before | 0.413 | 113.908 | 116.141 | 1.071 | 3.584 |
+| After | 2.371 | 2.632 | 4.871 | 46.360 | 3.572 |
+
+Prefill improved by about 43x. Decode is unchanged by design: `n_tok <= 8`
+still uses the scalar kernel. An isolated 512-token by 5120-by-5120 product on
+the same host measured 0.008 s tiled against 0.356 s for the previous batched
+GEMV after warmup.
+
+The end-to-end agent command (`satyrn-agent --non-interactive --prompt ...`)
+now finishes in 40.99 s instead of exceeding fifteen minutes, because the
+harness's several-thousand-token system prompt is the dominant cost. It still
+ends with `model response ended with max_tokens` at the requested 64 output
+tokens, which is the expected terminal reason for that cap, not a failure.
+
+### Gates after the change
+
+- `tests/test_bonsai25_metal`: pass, including the new tiled oracle cases at
+  T = 9/31/32/33, K = 1024/5120/17408 for Q2_0 and K = 128/5120/17408 for
+  PQ2_0, plus refusal cases for null buffers, zero shapes, short buffers,
+  overflowing offset/shape, wrong block widths, and `T <= 8` for both entries.
+- `tests/test_bonsai25_mtp_metal`: all checks pass, including the RF3 snapshot
+  round-trip, the eight open-verify refusals, and off/on reactivation.
+- Pinned live harness at `ctx=4096`: 5/5 prompts pass, zero token mismatches,
+  worst deltas 0.003116 absolute and 0.004030 relative, inside the recorded
+  0.12/0.066 tolerance. Prefill per prompt is now 0.87/1.24/0.83/4.01/1.23 s.
+- Satyrn Bonsai live acceptance at `ctx=8192`: 6 passed in 173.26 s.
+- `tools/ds4-export.sh` regenerated the series as 31 patches and
+  `tools/ds4-sync.sh --model qwen35` reconstructed an identical tree.
+
+These are informational throughput numbers on a shared host, not a performance
+gate. The Mac Studio comparison is blocked because the Bonsai artifact is not
+present there yet.
+
+## 27. Bonsai Metal decode coefficients
+
+Status: **passing on the M6; decode improved but still behind llama.cpp.**
+
+The scalar Bonsai decode kernel multiplied each decoded weight into eight
+independent accumulators, re-reading activations per row and per token. Patch
+0033 replaces that with the base-4 coefficient collapse used by the pinned
+PrismML llama.cpp PQ2_0 decode: each 16-activation group becomes one group sum
+plus sixteen coefficients once, and each weight row is then a sign-weighted sum
+of those coefficients. The arithmetic identity is unchanged and activations
+stay fp32; no fp16 rounding is introduced.
+
+`DS4_BONSAI25_COEFF_OFF=1` restores the scalar kernel for A/B comparison.
+Prefill routing from patch 0031 is untouched.
+
+Patch `0102` adds a single-token PQ2_0 kernel with four weight rows per SIMD
+group, on by default; `DS4_BONSAI25_PQ2_SINGLE_OFF=1` restores the coefficient
+kernel. On the M5 Max, MTP-off decode rose from 11.6 to about 41.6 tok/s. The
+live corpus keeps the same tokens and 53 of 59 drafts. Its worst absolute
+log-prob delta is 0.003175, against 0.003176 before, because log-probs differ
+from the coefficient kernel by about 1e-6 to 1e-5. See `tests/e2e/README.md`.
+Patch `0103` moves 1024-wide transforms to a register kernel that gives the
+same bits; `DS4_BONSAI25_XFORM_FAST_OFF=1` restores the generic kernel. It made
+compensated prefill 3.0% to 4.3% faster and left live output unchanged.
+Patch `0104` makes the four-row-per-SIMD-group two-token verify kernel the
+built-in MTP default; `DS4_BONSAI25_VERIFY2_ROWS=0` restores the generic
+coefficient kernel and `=2` selects two rows per SIMD group. The verify
+kernels are not bit-identical to the generic kernel. On the M5 Max live corpus
+the default keeps the same tokens and 53 of 59 drafts, with worst absolute and
+relative log-probability deltas 0.003114 and 0.004030; the opt-out reproduces
+that output. Paired decode in one process on the M5 Max, 160 generated tokens
+from a 512-token prompt, three interleaved repetitions with identical tokens:
+MTP auto median 46.60 tok/s (43.81-50.52), MTP off 42.04 tok/s
+(41.17-47.40), and MTP auto with `VERIFY2_ROWS=0` 17.41 tok/s (17.13-19.24).
+Patch `0105` splits an unaligned TensorOps prefill product above 128 tokens
+(with `DS4_BONSAI25_MPP_TAILS=1`) into an aligned head on 128-token tiles and a
+remainder on 32-token tiles, or on the decode coefficient kernels for
+remainders of eight rows or fewer; `DS4_BONSAI25_MPP_TAIL_SPLIT_OFF=1` keeps
+the single bounded tile. With every TensorOps route and tails enabled, the
+live corpus splits 400 products per run and its output is field for field
+identical with and without the split, MTP off and auto: worst deltas
+0.003175/0.003992 compensated and 0.002830/0.003889 rounded, zero token
+mismatches, 53 of 59 drafts. Paired prefill on the M5 Max, four interleaved
+repetitions: 129 tokens 526.3 -> 377.5 ms compensated (+28.3%) and
+320.1 -> 249.0 ms rounded (+22.2%); 257 tokens 672.3 -> 590.1 ms (+12.2%) and
+408.8 -> 373.1 ms (+8.7%); 513 tokens 1248.6 -> 1136.8 ms (+9.0%) and
+740.4 -> 702.0 ms (+5.2%) (on/off medians). The Metal oracle passes the
+default, `VERIFY2_ROWS=0` and `=2`; and compensated and rounded TensorOps with
+the split on and off, checking reference values, store guards and launch
+counters for every remainder branch. For remainders above eight rows the
+oracle checks split and unsplit outputs byte for byte (patch `0106`). Patch
+`0107` removes the dead bounded TensorOps kernel specialization and the
+duplicate pipeline names, and reduces the launch statistics to
+`[rounded][n128]`. Patch `0108` clears inherited Metal switches in the route
+scripts, replaces the undefined decode harness in the verify2 route script with
+the pinned live harness, and adds Makefile targets for the six route scripts;
+all six passed on the M5 Max with the pinned PQ2_0 model. Patches `0110` and
+`0111` cache the route environment switches, drop the unreachable verify-row
+clause from the full-attention gates, report load-time binary16 refusals with
+the tensor name, and table the route suffixes.
+
+### Measured decode throughput
+
+Same M6 Mac mini, 16 GiB, `ctx=8192`, 128 generated tokens, fresh processes:
+
+| Variant | Run 1 | Run 2 | Mean |
+| --- | ---: | ---: | ---: |
+| Coefficient (new default) | 5.8526 | 5.8244 | 5.839 tok/s |
+| Scalar (`DS4_BONSAI25_COEFF_OFF=1`) | 2.7018 | 2.7030 | 2.702 tok/s |
+| llama.cpp PQ2_0, same host and artifact | — | — | 16.38 tok/s |
+
+The coefficient kernel is about 2.16x the scalar kernel on this host. It does
+not reach llama.cpp's 16.38 tok/s, so no claim of parity or superiority is
+made. A prefill/decode timing run with `max_tokens=8` still shows the tiled
+prefill at about 46.3 tok/s.
+
+### Gates after the change
+
+- `tests/test_bonsai25_metal`: pass, including the pre-existing fault-injection
+  cases and the tiled prefill oracle.
+- `tests/test_bonsai25_mtp_metal`: all checks pass.
+- Pinned live harness: 5/5 prompts pass, zero token mismatches, worst deltas
+  0.003122 absolute and 0.004025 relative.
+- Satyrn Bonsai live acceptance at `ctx=8192`: 6 passed in 117.54 s.
+- `ds4-export.sh` regenerated 33 patches and `ds4-sync.sh` reconstructed an
+  identical tree.
+
+These remain informational throughput numbers, not a performance gate.
 ## RTX 4090 RunPod CUDA fixes and llama.cpp comparison (2026-12-20)
 
 Status: **fixes verified on the RunPod RTX 4090; MTP-on decode is at parity with

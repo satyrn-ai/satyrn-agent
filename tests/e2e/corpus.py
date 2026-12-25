@@ -117,6 +117,10 @@ def string_list(value: object) -> TypeIs[list[str]]:
     return isinstance(value, list) and all(isinstance(item, str) for item in value)
 
 
+def int_list(value: object) -> TypeIs[list[int]]:
+    return isinstance(value, list) and all(type(item) is int for item in value)
+
+
 def _branch_list(value: object) -> TypeIs[list[Branch]]:
     return string_list(value) and all(branch in _BRANCHES for branch in value)
 

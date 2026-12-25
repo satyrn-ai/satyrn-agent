@@ -10,10 +10,24 @@ from ds4py.engine.decode import SpeculativeStep as Ds4SpeculativeStep
 
 import satyrn_agent
 from satyrn_agent._native import CtypesDFlashNative
-from satyrn_agent.config import DFlashMode, MTPMode, ReasoningEffort, SamplingOverrides, SatyrnConfig
+from satyrn_agent.config import (
+    DFlashMode,
+    ModelFamily,
+    MTPMode,
+    PrefillNumerics,
+    ReasoningEffort,
+    SamplingOverrides,
+    SatyrnConfig,
+    ThinkBudgetConfig,
+)
 from satyrn_agent.dflash import DFlashMetrics, DFlashStep, Recorder
-from satyrn_agent.errors import ConfigurationError, DFlashError, DFlashUnavailable
-from satyrn_agent.mtp import MTPMetrics, MTPStep
+from satyrn_agent.errors import (
+    ConfigurationError,
+    DFlashError,
+    DFlashUnavailable,
+    MTPError,
+)
+from satyrn_agent.mtp import MTPMetrics, MTPStep, resolve_think_mode
 from tests.abnormal._decode_helpers import FakeMTPNative, make_decode
 from tests.e2e.model_free._harness import native_for_dflash
 from tests.e2e.model_free._native import ScenarioFakeNative
@@ -230,6 +244,185 @@ def bonsai_native(*, has_head: bool = True, effort: bool = True, backend: str = 
     )
 
 
+def bonsai9b_native(*, effort: bool = False, backend: str = "metal") -> ScenarioFakeNative:
+    return ScenarioFakeNative(
+        {
+            "script": [10],
+            "calls": [],
+            "model_family": "bonsai2_9b",
+            "has_builtin_mtp": True,
+            "mtp_verify_rows": 2,
+            "has_reasoning_effort": effort,
+        },
+        backend,
+    )
+
+
+def test_bonsai2_9b_selects_plain_step_without_mtp_bindings() -> None:
+    native = bonsai9b_native()
+    native.absent.update(_MTP_BINDINGS - {"ds4_engine_model_variant", "ds4_engine_has_reasoning_effort"})
+    wrapper = satyrn_agent.open("scenario.gguf", config=SatyrnConfig(), native=native)
+
+    wrapper.session()
+
+    assert isinstance(wrapper.decode_step, PlainStep)
+    assert not {"has_builtin_mtp", "mtp_verify_rows", "configure_mtp"}.intersection(
+        call["op"] for call in native.call_log
+    )
+    assert wrapper.controller.mtp_visible is False
+
+
+@pytest.mark.parametrize("mode", [MTPMode.AUTO, MTPMode.OFF])
+def test_bonsai2_9b_auto_and_off_stay_plain_and_hide_mtp_status(mode: MTPMode) -> None:
+    native = bonsai9b_native()
+    wrapper = satyrn_agent.open("scenario.gguf", config=SatyrnConfig(mtp=mode), native=native)
+
+    wrapper.session()
+
+    assert isinstance(wrapper.decode_step, PlainStep)
+    assert wrapper.controller.mtp_visible is False
+
+
+def test_bonsai2_9b_explicit_mtp_on_fails_before_generation() -> None:
+    native = bonsai9b_native()
+
+    with pytest.raises(ConfigurationError, match="Bonsai 2 9B does not support built-in MTP"):
+        satyrn_agent.open("scenario.gguf", config=SatyrnConfig(mtp=MTPMode.ON), native=native).session()
+
+
+def test_bonsai2_9b_runtime_mtp_on_is_rejected_without_mutating_state() -> None:
+    native = bonsai9b_native()
+    wrapper = satyrn_agent.open("scenario.gguf", config=SatyrnConfig(), native=native)
+    wrapper.session()
+    previous = wrapper.decode_step
+
+    with pytest.raises(ConfigurationError, match="Bonsai 2 9B does not support built-in MTP"):
+        wrapper.controller.set_mtp("on")
+
+    assert wrapper.decode_step is previous
+    assert isinstance(wrapper.decode_step, PlainStep)
+
+
+def test_bonsai2_9b_dflash_configuration_and_runtime_are_rejected() -> None:
+    native = bonsai9b_native()
+
+    with pytest.raises(ConfigurationError, match="Bonsai 2 9B does not support DFlash"):
+        satyrn_agent.open(
+            "scenario.gguf",
+            config=SatyrnConfig(dflash=DFlashMode.ON, drafter_path=Path("drafter.gguf")),
+            native=native,
+        ).session()
+
+    with pytest.raises(ConfigurationError, match="Bonsai 2 9B does not support a DFlash drafter path"):
+        satyrn_agent.open(
+            "scenario.gguf",
+            config=SatyrnConfig(drafter_path=Path("drafter.gguf")),
+            native=native,
+        ).session()
+
+    native = bonsai9b_native()
+    wrapper = satyrn_agent.open("scenario.gguf", config=SatyrnConfig(), native=native)
+    wrapper.session()
+    previous = wrapper.decode_step
+    with pytest.raises(DFlashUnavailable, match="Bonsai 2 9B does not support DFlash"):
+        wrapper.controller.set_dflash("on")
+    assert wrapper.decode_step is previous
+
+
+def test_bonsai2_9b_thinking_sampling_defaults() -> None:
+    native = bonsai9b_native()
+    wrapper = satyrn_agent.open("scenario.gguf", config=SatyrnConfig(), native=native, think=ThinkMode.HIGH)
+
+    session = wrapper.session()
+
+    policy = session.engine.sampling_defaults
+    assert policy.temperature == pytest.approx(1.0)
+    assert policy.top_k == 20
+    assert policy.top_p == pytest.approx(0.95)
+    assert policy.min_p == pytest.approx(0.0)
+    assert policy.presence_penalty == pytest.approx(1.0)
+
+
+def test_bonsai2_9b_wrapper_sampling_defaults_follow_public_think_change() -> None:
+    native = bonsai9b_native()
+    wrapper = satyrn_agent.open("scenario.gguf", config=SatyrnConfig(), native=native, think=ThinkMode.HIGH)
+
+    session = wrapper.session()
+    session.set_think(ThinkMode.NONE)
+
+    policy = wrapper.sampling_defaults
+    assert policy.temperature == pytest.approx(0.7)
+    assert policy.top_k == 20
+    assert policy.top_p == pytest.approx(0.8)
+    assert policy.min_p == pytest.approx(0.0)
+    assert policy.presence_penalty == pytest.approx(1.5)
+
+    session.set_think(ThinkMode.HIGH)
+    policy = wrapper.sampling_defaults
+    assert policy.temperature == pytest.approx(1.0)
+    assert policy.top_k == 20
+    assert policy.top_p == pytest.approx(0.95)
+    assert policy.min_p == pytest.approx(0.0)
+    assert policy.presence_penalty == pytest.approx(1.0)
+
+
+def test_bonsai2_9b_non_thinking_sampling_defaults_without_explicit_profile() -> None:
+    native = bonsai9b_native()
+    wrapper = satyrn_agent.open("scenario.gguf", config=SatyrnConfig(), native=native, think=ThinkMode.NONE)
+
+    session = wrapper.session()
+
+    policy = session.engine.sampling_defaults
+    assert policy.temperature == pytest.approx(0.7)
+    assert policy.top_k == 20
+    assert policy.top_p == pytest.approx(0.8)
+    assert policy.min_p == pytest.approx(0.0)
+    assert policy.presence_penalty == pytest.approx(1.5)
+
+
+def test_bonsai2_9b_explicit_sampling_overrides_preserve_zero_and_presence_default() -> None:
+    native = bonsai9b_native()
+    config = SatyrnConfig(
+        sampling=SamplingOverrides(temperature=0.0, top_k=0, top_p=0.0, min_p=0.0),
+    )
+    wrapper = satyrn_agent.open("scenario.gguf", config=config, native=native, think=ThinkMode.NONE)
+
+    session = wrapper.session()
+
+    policy = session.engine.sampling_defaults
+    assert (policy.temperature, policy.top_k, policy.top_p, policy.min_p) == (0.0, 0, 0.0, 0.0)
+    assert policy.presence_penalty == pytest.approx(1.5)
+
+
+def test_bonsai2_9b_think_budget_keeps_sampling_profile() -> None:
+    native = bonsai9b_native()
+    config = SatyrnConfig(think_budget=ThinkBudgetConfig(max_tokens=32, bias=2.0))
+    wrapper = satyrn_agent.open("scenario.gguf", config=config, native=native, think=ThinkMode.HIGH)
+
+    session = wrapper.session()
+
+    policy = session.engine.sampling_defaults
+    assert policy.temperature == pytest.approx(1.0)
+    assert policy.presence_penalty == pytest.approx(1.0)
+
+
+def test_bonsai2_9b_reasoning_effort_is_rejected_but_unset_works() -> None:
+    native = bonsai9b_native()
+
+    with pytest.raises(ConfigurationError, match="does not support reasoning effort"):
+        satyrn_agent.open(
+            "scenario.gguf",
+            config=SatyrnConfig(reasoning_effort=ReasoningEffort.XHIGH),
+            native=native,
+        ).session()
+
+    native = bonsai9b_native()
+    wrapper = satyrn_agent.open("scenario.gguf", config=SatyrnConfig(), native=native, think=ThinkMode.HIGH)
+    session = wrapper.session()
+    assert session.engine.think == ThinkMode.HIGH
+    assert wrapper.controller.mtp_visible is False
+
+
 def test_bonsai_mtp_auto_installs_an_mtp_step_and_configures_native() -> None:
     native = bonsai_native()
     wrapper = satyrn_agent.open("scenario.gguf", config=SatyrnConfig(), native=native)
@@ -238,6 +431,7 @@ def test_bonsai_mtp_auto_installs_an_mtp_step_and_configures_native() -> None:
 
     assert isinstance(wrapper.decode_step, MTPStep)
     assert {"op": "configure_mtp", "mode": 2, "draft_tokens": 1, "p_min": 0.6} in native.call_log
+    assert native.verify_modes == []
     assert {"op": "model_family", "family": "bonsai25"} in native.call_log
     assert {"op": "has_builtin_mtp", "value": 1} in native.call_log
 
@@ -260,6 +454,29 @@ def test_bonsai_mtp_auto_without_a_head_stays_plain() -> None:
 
     assert isinstance(wrapper.decode_step, PlainStep)
     assert {"op": "configure_mtp", "mode": 0, "draft_tokens": 0, "p_min": 0.0} in native.call_log
+
+
+def test_stock_qwen4_variant_stays_on_plain_decode_without_mtp() -> None:
+    native = ScenarioFakeNative({"script": [10], "calls": []})
+    native.bindings["ds4_engine_model_variant"] = lambda _engine: 8
+
+    with satyrn_agent.open("scenario.gguf", native=native) as wrapper:
+        wrapper.session()
+
+        assert isinstance(wrapper.decode_step, PlainStep)
+        assert not {"has_builtin_mtp", "mtp_verify_rows", "configure_mtp"}.intersection(
+            call["op"] for call in native.call_log
+        )
+
+
+def test_bonsai_variant_uses_builtin_mtp_on_metal() -> None:
+    native = ScenarioFakeNative({"script": [10], "calls": [], "has_builtin_mtp": True})
+    native.bindings["ds4_engine_model_variant"] = lambda _engine: 9
+
+    with satyrn_agent.open("scenario.gguf", native=native, backend="metal") as wrapper:
+        wrapper.session()
+
+        assert isinstance(wrapper.decode_step, MTPStep)
 
 
 def test_older_qwen_library_keeps_auto_dflash_and_ignores_absent_mtp_bindings() -> None:
@@ -470,6 +687,16 @@ def test_device_compute_capability_is_none_before_the_session_exists() -> None:
     wrapper = satyrn_agent.open("scenario.gguf", config=SatyrnConfig(), native=native)
 
     assert wrapper.device_compute_capability is None
+    assert wrapper.mtp_native_metrics is None
+
+
+def test_metric_boundaries_fail_closed_when_their_invariants_are_broken() -> None:
+    native = bonsai_native()
+    wrapper = satyrn_agent.open("scenario.gguf", config=SatyrnConfig(), native=native)
+    wrapper.session()
+    wrapper._session = None
+    with pytest.raises(EngineError, match="initialized session"):
+        _ = wrapper.mtp_native_metrics
 
 
 def test_bonsai_explicit_mtp_on_with_partial_bindings_is_rejected() -> None:
@@ -507,6 +734,34 @@ def test_bonsai_reasoning_effort_maps_to_think_mode(effort: ReasoningEffort, exp
     session = wrapper.session()
 
     assert session.engine.think == expected
+
+
+@pytest.mark.parametrize(
+    ("effort", "think"),
+    [(ReasoningEffort.XHIGH, ThinkMode.MAX), (ReasoningEffort.MEDIUM, ThinkMode.MEDIUM)],
+)
+def test_matching_reasoning_effort_and_think_mode_are_not_a_conflict(
+    effort: ReasoningEffort,
+    think: ThinkMode,
+) -> None:
+    native = bonsai_native()
+    wrapper = satyrn_agent.open(
+        "scenario.gguf",
+        config=SatyrnConfig(reasoning_effort=effort),
+        native=native,
+        think=think,
+    )
+
+    assert (
+        resolve_think_mode(
+            wrapper._config,
+            think=think,
+            supports_effort=True,
+            model_family=ModelFamily.BONSAI25,
+        )
+        == think
+    )
+    wrapper.session()
 
 
 def test_explicit_reasoning_effort_requires_the_capability_binding() -> None:
@@ -550,7 +805,7 @@ def test_explicit_reasoning_effort_rejects_conflicting_think_mode() -> None:
     with pytest.raises(ConfigurationError, match="conflicts"):
         satyrn_agent.open(
             "scenario.gguf",
-            config=SatyrnConfig(reasoning_effort=ReasoningEffort.XHIGH),
+            config=SatyrnConfig(reasoning_effort=ReasoningEffort.MEDIUM),
             native=native,
             think=ThinkMode.MAX,
         ).session()
@@ -658,6 +913,14 @@ def test_builtin_mtp_requires_two_verify_rows() -> None:
         satyrn_agent.open("scenario.gguf", config=SatyrnConfig(), native=native).session()
 
 
+def test_native_mtp_configuration_failure_uses_mtp_error() -> None:
+    native = bonsai_native()
+    native.responses["configure_mtp"] = [{"op": "configure_mtp", "error": "configure failed"}]
+
+    with pytest.raises(MTPError, match="configure failed"):
+        satyrn_agent.open("scenario.gguf", config=SatyrnConfig(), native=native).session()
+
+
 def test_negative_native_verify_rows_is_an_mtp_error() -> None:
     native = bonsai_native()
     native.responses["mtp_verify_rows"] = [{"op": "mtp_verify_rows", "value": -1}]
@@ -757,3 +1020,85 @@ def test_qwen_explicit_effort_requires_the_capability_binding() -> None:
             config=SatyrnConfig(reasoning_effort=ReasoningEffort.XHIGH),
             native=native,
         ).session()
+
+
+@pytest.mark.parametrize(("numerics", "mode"), [(PrefillNumerics.ROUNDED, 1), (PrefillNumerics.COMPENSATED, 0)])
+def test_prefill_numerics_is_applied_before_the_session_is_returned(numerics: PrefillNumerics, mode: int) -> None:
+    native = bonsai_native()
+    wrapper = satyrn_agent.open("scenario.gguf", config=SatyrnConfig(prefill_numerics=numerics), native=native)
+    assert native.mpp_rounded_calls == []
+
+    wrapper.session()
+
+    assert native.mpp_rounded_calls == [mode]
+    wrapper.close()
+
+
+def test_unset_prefill_numerics_restores_the_native_default() -> None:
+    native = bonsai_native()
+    wrapper = satyrn_agent.open("scenario.gguf", config=SatyrnConfig(), native=native)
+
+    wrapper.session()
+
+    assert native.mpp_rounded_calls == [-1]
+    wrapper.close()
+
+
+def test_unset_prefill_numerics_tolerates_the_missing_setter() -> None:
+    native = bonsai_native()
+    native.absent.add("ds4_engine_set_bonsai25_mpp_rounded")
+    wrapper = satyrn_agent.open("scenario.gguf", config=SatyrnConfig(), native=native)
+
+    wrapper.session()
+
+    assert native.mpp_rounded_calls == []
+    wrapper.close()
+
+
+def test_unset_prefill_numerics_ignores_an_unsupported_backend() -> None:
+    native = bonsai_native(backend="cuda")
+    native.mpp_rounded_refused = True
+    wrapper = satyrn_agent.open("scenario.gguf", config=SatyrnConfig(), native=native)
+
+    wrapper.session()
+
+    assert native.mpp_rounded_calls == [-1]
+    wrapper.close()
+
+
+def test_unset_prefill_numerics_after_rounded_restores_the_default() -> None:
+    native = bonsai_native()
+    first = satyrn_agent.open(
+        "scenario.gguf", config=SatyrnConfig(prefill_numerics=PrefillNumerics.ROUNDED), native=native
+    )
+    first.session()
+    second = satyrn_agent.open("scenario.gguf", config=SatyrnConfig(), native=native)
+    second.session()
+
+    assert native.mpp_rounded_calls == [1, -1]
+    assert native.mpp_rounded_override is None
+    first.close()
+    second.close()
+
+
+def test_prefill_numerics_requires_the_native_setter() -> None:
+    native = bonsai_native()
+    native.absent.add("ds4_engine_set_bonsai25_mpp_rounded")
+    wrapper = satyrn_agent.open(
+        "scenario.gguf", config=SatyrnConfig(prefill_numerics=PrefillNumerics.ROUNDED), native=native
+    )
+
+    with pytest.raises(ConfigurationError, match="prefill_numerics requires ds4_engine_set_bonsai25_mpp_rounded"):
+        wrapper.session()
+
+
+def test_prefill_numerics_fails_when_the_engine_refuses_it() -> None:
+    native = bonsai_native(backend="cuda")
+    native.mpp_rounded_refused = True
+    wrapper = satyrn_agent.open(
+        "scenario.gguf", config=SatyrnConfig(prefill_numerics=PrefillNumerics.ROUNDED), native=native
+    )
+
+    with pytest.raises(ConfigurationError, match=r"Bonsai 2\.5 on Metal"):
+        wrapper.session()
+    assert native.mpp_rounded_calls == [1]

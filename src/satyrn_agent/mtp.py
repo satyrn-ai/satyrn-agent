@@ -8,14 +8,13 @@ NextN head through the new session operations.
 
 from __future__ import annotations
 
-import threading
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, override
 
 from ds4py import ThinkMode
 
 from .config import DFlashMode, ModelFamily, MTPMode, ReasoningEffort, SatyrnConfig
-from .dflash import SpeculativeStep
+from .dflash import CounterRecorder, SpeculativeStep
 from .errors import ConfigurationError
 
 _BACKEND_DEFAULTS: dict[str, tuple[int, float]] = {"metal": (1, 0.6), "cuda": (3, 0.1)}
@@ -53,50 +52,43 @@ class MTPMetrics:
         return self.drafts_accepted / self.drafts_offered
 
 
-class MTPRecorder:
-    """Thread-safe cumulative MTP counters independent of the DFlash recorder."""
+class MTPRecorder(CounterRecorder[MTPMetrics]):
+    """MTP counters share only the recorder mechanism, never DFlash state."""
 
     def __init__(self) -> None:
-        self._lock = threading.Lock()
-        self._snapshot = MTPMetrics()
+        super().__init__(MTPMetrics())
 
-    def snapshot(self) -> MTPMetrics:
-        with self._lock:
-            return self._snapshot
-
-    def committed(self, offered: int, accepted: int, *, replacement: bool, discarded: int) -> None:
-        with self._lock:
-            current = self._snapshot
-            self._snapshot = MTPMetrics(
-                committed_blocks=current.committed_blocks + 1,
-                drafts_offered=current.drafts_offered + offered,
-                drafts_accepted=current.drafts_accepted + accepted,
-                discarded_tails=current.discarded_tails + discarded,
-            )
+    @override
+    def _next(self, offered: int, accepted: int, *, replacement: bool, discarded: int) -> MTPMetrics:
+        current = self._snapshot
+        return MTPMetrics(
+            committed_blocks=current.committed_blocks + 1,
+            drafts_offered=current.drafts_offered + offered,
+            drafts_accepted=current.drafts_accepted + accepted,
+            discarded_tails=current.discarded_tails + discarded,
+        )
 
 
-def resolve_mtp_policy(
+def _resolve_bonsai2_9b_policy(config: SatyrnConfig) -> ResolvedMTPPolicy:
+    if config.dflash is DFlashMode.ON:
+        raise ConfigurationError("Bonsai 2 9B does not support DFlash")
+    if config.drafter_path is not None:
+        raise ConfigurationError("Bonsai 2 9B does not support a DFlash drafter path")
+    if config.mtp is MTPMode.ON:
+        raise ConfigurationError("Bonsai 2 9B does not support built-in MTP")
+    return ResolvedMTPPolicy(MTPMode.OFF, 0, None)
+
+
+def _resolve_bonsai25_policy(
     config: SatyrnConfig,
     *,
     backend: str,
-    model_family: ModelFamily,
     has_builtin_mtp: bool,
 ) -> ResolvedMTPPolicy:
-    """Resolve explicit and backend defaults after the native model is known.
-
-    Bonsai never accepts the Qwen DFlash sidecar, and Qwen never enables the
-    Bonsai built-in head. AUTO only disables drafting for a plain checkpoint or
-    an unavailable backend; an explicit ON fails clearly instead.
-    """
-    if model_family is ModelFamily.BONSAI25:
-        if config.dflash is DFlashMode.ON:
-            raise ConfigurationError("Bonsai does not support DFlash")
-        if config.drafter_path is not None:
-            raise ConfigurationError("Bonsai does not support a DFlash drafter path")
-    else:
-        if config.mtp is MTPMode.ON:
-            raise ConfigurationError("built-in MTP is not supported for Qwen")
-        return ResolvedMTPPolicy(MTPMode.OFF, 0, None)
+    if config.dflash is DFlashMode.ON:
+        raise ConfigurationError("Bonsai does not support DFlash")
+    if config.drafter_path is not None:
+        raise ConfigurationError("Bonsai does not support a DFlash drafter path")
     if config.mtp is MTPMode.OFF:
         return ResolvedMTPPolicy(MTPMode.OFF, 0, None)
     if not has_builtin_mtp:
@@ -116,6 +108,28 @@ def resolve_mtp_policy(
     return ResolvedMTPPolicy(MTPMode.ON, draft_tokens, p_min)
 
 
+def resolve_mtp_policy(
+    config: SatyrnConfig,
+    *,
+    backend: str,
+    model_family: ModelFamily,
+    has_builtin_mtp: bool,
+) -> ResolvedMTPPolicy:
+    """Resolve explicit and backend defaults after the native model is known.
+
+    Bonsai never accepts the Qwen DFlash sidecar, and Qwen never enables the
+    Bonsai built-in head. AUTO only disables drafting for a plain checkpoint or
+    an unavailable backend; an explicit ON fails clearly instead.
+    """
+    if model_family is ModelFamily.BONSAI2_9B:
+        return _resolve_bonsai2_9b_policy(config)
+    if model_family is ModelFamily.BONSAI25:
+        return _resolve_bonsai25_policy(config, backend=backend, has_builtin_mtp=has_builtin_mtp)
+    if config.mtp is MTPMode.ON:
+        raise ConfigurationError("built-in MTP is not supported for Qwen")
+    return ResolvedMTPPolicy(MTPMode.OFF, 0, None)
+
+
 def resolve_think_mode(
     config: SatyrnConfig,
     *,
@@ -133,7 +147,10 @@ def resolve_think_mode(
         return int(think)
     if think == ThinkMode.NONE:
         raise ConfigurationError("reasoning effort requires thinking")
-    if think != ThinkMode.HIGH:
+    compatible = (
+        (ThinkMode.HIGH, ThinkMode.MAX) if effort is ReasoningEffort.XHIGH else (ThinkMode.HIGH, ThinkMode.MEDIUM)
+    )
+    if think not in compatible:
         raise ConfigurationError(f"reasoning effort conflicts with think mode {think}")
     if supports_effort is None:
         raise ConfigurationError("reasoning effort bindings are missing: ds4_engine_has_reasoning_effort")
@@ -141,7 +158,11 @@ def resolve_think_mode(
         raise ConfigurationError("the loaded model does not support reasoning effort")
     if model_family is ModelFamily.QWEN4_35B and effort is ReasoningEffort.XHIGH:
         return int(ThinkMode.MAX)
-    return int(ThinkMode.HIGH if effort is ReasoningEffort.XHIGH else ThinkMode.MEDIUM)
+    # HIGH is the default argument: MEDIUM effort still selects MEDIUM. An
+    # explicit matching MAX/MEDIUM remains intact for native normalization.
+    if effort is ReasoningEffort.MEDIUM and think == ThinkMode.HIGH:
+        return int(ThinkMode.MEDIUM)
+    return int(think)
 
 
 def validate_bonsai_sampling(
