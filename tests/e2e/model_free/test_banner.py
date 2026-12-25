@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import asyncio
 import importlib
 import re
 import runpy
@@ -324,7 +325,7 @@ def test_noninteractive_cli_still_requires_a_prompt(capsys: pytest.CaptureFixtur
         main(["--non-interactive"], extension=SatyrnAgentExtension())
 
     assert error.value.code == 2
-    assert "--non-interactive requires --prompt or --prompt-file" in capsys.readouterr().err
+    assert "--non-interactive requires --prompt, --prompt-file, or --prompt-sequence-file" in capsys.readouterr().err
 
 
 def test_pax_cli_preserves_missing_pax_error(
@@ -338,3 +339,63 @@ def test_pax_cli_preserves_missing_pax_error(
 
     assert cli.main(["--ui", "pax"], extension=cli.SatyrnAgentExtension()) == 1
     assert capsys.readouterr().err == ("satyrn-agent: pydantic-ai-pax not found; install ds4py with the agent extra\n")
+
+
+def test_prompt_sequence_file_routes_to_sequence_runner(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    from satyrn_agent import cli
+    from satyrn_agent.cli import main
+
+    sequence_file = tmp_path / "prompts.json"
+    sequence_file.write_text('["first", "second"]\n')
+    calls: list[Path] = []
+
+    def fake_sequence(
+        args: argparse.Namespace,
+        *,
+        extension: object,
+        project_dir: Path,
+    ) -> int:
+        calls.append(args.prompt_sequence_file)
+        return 7
+
+    monkeypatch.setattr(cli, "_run_stock_sequence", fake_sequence)
+
+    assert main(["--non-interactive", "--prompt-sequence-file", str(sequence_file)]) == 7
+    assert calls == [sequence_file]
+
+
+def test_read_prompt_sequence_validates_shape(tmp_path: Path) -> None:
+    from ds4py.errors import Ds4pyError
+
+    from satyrn_agent import cli
+
+    path = tmp_path / "prompts.json"
+    path.write_text('["first", "second"]\n')
+    assert cli._read_prompt_sequence(path) == ("first", "second")
+
+    for content in ("[]", "{}", '["ok", ""]', '["ok", 3]', "not json"):
+        path.write_text(content)
+        with pytest.raises(Ds4pyError):
+            cli._read_prompt_sequence(path)
+
+
+def test_prompt_sequence_runs_prompts_in_order_and_stops_on_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from satyrn_agent import cli
+
+    seen: list[str] = []
+
+    async def fake_run(runtime: object, prompt: str, *, program: str) -> int:
+        assert program == "satyrn-agent"
+        seen.append(prompt)
+        return 1 if prompt == "second" else 0
+
+    monkeypatch.setattr("ds4py.noninteractive.run_noninteractive", fake_run)
+
+    code = asyncio.run(cli._run_prompt_sequence(object(), ("first", "second", "third"), program="satyrn-agent"))
+    assert code == 1
+    assert seen == ["first", "second"]
