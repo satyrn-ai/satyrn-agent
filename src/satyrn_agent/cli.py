@@ -118,25 +118,34 @@ def _run_pax(
     *,
     extension: SatyrnAgentExtension | None,
     argv: Sequence[str],
+    acp: bool = False,
 ) -> int:
     """Launch PAX through Satyrn's branded entrypoint with ds4-py's validation."""
     if find_spec("pydantic_ai_pax") is None:
         raise Ds4pyError("pydantic-ai-pax not found; install ds4py with the agent extra")
     from .pax_launcher import run_pax  # noqa: PLC0415 - Keep PAX imports out of stock CLI startup.
 
+    if acp:
+        return run_pax(args, extension=extension, argv=argv, acp=True)
     return run_pax(args, extension=extension, argv=argv)
 
 
 def main(argv: list[str] | None = None, *, extension: SatyrnAgentExtension | None = None) -> int:
     """Run ds4-py's canonical agent driver with one Satyrn extension."""
     active = SatyrnAgentExtension() if extension is None else extension
-    arguments = sys.argv[1:] if argv is None else argv
+    arguments = list(sys.argv[1:] if argv is None else argv)
+    acp = bool(arguments) and arguments[0] == "acp"
+    if acp:
+        arguments = arguments[1:]
     arg_parser = agent_cli.parser(active)
     args = arg_parser.parse_args(arguments)
     if args.non_interactive and args.prompt is None and args.prompt_file is None:
         arg_parser.error("--non-interactive requires --prompt or --prompt-file")
     project_dir = Path.cwd()
     try:
+        if acp:
+            args.ui = "pax"
+            return _run_pax(args, extension=active, argv=arguments, acp=True)
         if args.ui == "pax":
             return _run_pax(args, extension=active, argv=arguments)
         extension_config = active.resolve_extension_config(args, project_dir)

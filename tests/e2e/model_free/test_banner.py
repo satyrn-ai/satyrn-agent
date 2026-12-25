@@ -167,6 +167,69 @@ def test_pax_launcher_substitutes_only_entrypoint_and_restores_subprocess(
     assert upstream_pax_launcher.subprocess is original
 
 
+def test_pax_launcher_appends_acp_only_when_requested(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """ACP mode adds the Pax subcommand to the child command."""
+    from satyrn_agent import pax_launcher
+    from satyrn_agent.cli import SatyrnAgentExtension
+
+    calls: list[list[str]] = []
+    process = object()
+    environment = {"DS4_PAX_HOME": "/tmp/pax-home"}
+
+    def fake_popen(command: list[str], *, env: dict[str, str]) -> object:
+        calls.append(command)
+        return process
+
+    original = SimpleNamespace(Popen=fake_popen, TimeoutExpired=subprocess.TimeoutExpired)
+    monkeypatch.setattr(upstream_pax_launcher, "subprocess", original)
+    extension = SatyrnAgentExtension()
+
+    def fake_run_pax(
+        received_args: argparse.Namespace,
+        *,
+        extension: AgentExtension | None = None,
+        argv: Sequence[str] = (),
+    ) -> int:
+        upstream_pax_launcher.subprocess.Popen(["python", "-m", "ds4py.pax_entrypoint", "--minimal"], env=environment)
+        return 0
+
+    monkeypatch.setattr(upstream_pax_launcher, "run_pax", fake_run_pax)
+
+    assert pax_launcher.run_pax(argparse.Namespace(), extension=extension, argv=(), acp=True) == 0
+    assert calls == [["python", "-m", "satyrn_agent.pax_entrypoint", "acp"]]
+
+
+def test_acp_cli_routes_through_pax_launcher(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The acp subcommand strips its own token and launches Pax in ACP mode."""
+    from satyrn_agent import pax_launcher
+    from satyrn_agent.cli import SatyrnAgentExtension, main
+
+    calls: list[tuple[argparse.Namespace, tuple[str, ...], bool]] = []
+
+    def fake_run_pax(
+        args: argparse.Namespace,
+        *,
+        extension: AgentExtension | None = None,
+        argv: Sequence[str] = (),
+        acp: bool = False,
+    ) -> int:
+        calls.append((args, tuple(argv), acp))
+        return 0
+
+    monkeypatch.setattr(pax_launcher, "run_pax", fake_run_pax)
+    extension = SatyrnAgentExtension()
+
+    assert main(["acp", "--model", "bonsai.gguf", "--ctx", "20480"], extension=extension) == 0
+    args, argv, acp = calls[0]
+    assert acp is True
+    assert args.ui == "pax"
+    assert args.model == "bonsai.gguf"
+    assert args.ctx == 20480
+    assert argv == ("--model", "bonsai.gguf", "--ctx", "20480")
+
+
 def test_pax_launcher_restores_subprocess_after_failure(monkeypatch: pytest.MonkeyPatch) -> None:
     """A failed child launch must not affect later users of ds4-py's launcher."""
     from satyrn_agent import pax_launcher

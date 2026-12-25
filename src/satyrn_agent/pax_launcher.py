@@ -20,12 +20,16 @@ def run_pax(
     *,
     extension: AgentExtension | None = None,
     argv: Sequence[str] = (),
+    acp: bool = False,
 ) -> int:
     """Delegate every launch policy to ds4-py, changing only the module it runs."""
     original = upstream.subprocess
 
     def popen(command: list[str], *, env: dict[str, str]) -> subprocess.Popen[bytes]:
         command[2] = "satyrn_agent.pax_entrypoint"
+        if acp:
+            command.remove("--minimal")
+            command.append("acp")
         return original.Popen(command, env=env)
 
     # PAX has no entrypoint hook. Scope the substitution to ds4-py's module instead of
