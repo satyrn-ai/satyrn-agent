@@ -11,9 +11,11 @@ from ds4py import agent_cli
 from ds4py.agent_composition import ConfiguredSession, PaxContributions
 from ds4py.errors import Ds4pyError
 
+from . import __version__
 from .engine import SatyrnEngine
 from .engine import open as open_satyrn
 from .errors import SatyrnError
+from .eval_events import emit_offload_evidence_on_run_start
 from .settings import configure_parser, resolve_config, resolve_settings
 
 if TYPE_CHECKING:
@@ -51,11 +53,20 @@ class SatyrnAgentExtension:
     program = "satyrn-agent"
 
     def __init__(self, *, open_engine: OpenEngine | None = None) -> None:
+        from .eval_events import install_eval_events  # noqa: PLC0415 - Keep startup imports light.
+
+        install_eval_events()
         self._open_engine = open_satyrn if open_engine is None else open_engine
         self._wrapper: SatyrnEngine | None = None
 
     def configure_parser(self, parser: argparse.ArgumentParser) -> None:
         configure_parser(parser)
+        parser.add_argument(
+            "--version",
+            action="version",
+            version=__version__,
+            help="Print the satyrn-agent version and exit.",
+        )
 
     def resolve_extension_config(self, args: argparse.Namespace, project_dir: Path) -> object:
         return resolve_settings(args, project_dir)
@@ -83,6 +94,7 @@ class SatyrnAgentExtension:
         try:
             wrapper.configure_sampling(options)
             session = wrapper.session()
+            emit_offload_evidence_on_run_start(session, backend=wrapper.backend, model=wrapper.model_name)
         except BaseException:
             wrapper.close()
             raise

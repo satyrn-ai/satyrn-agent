@@ -147,6 +147,14 @@ class SatyrnEngine:
         return ModelFamily.from_variant(variant)
 
     @property
+    def backend(self) -> str:
+        return self._engine.native.backend
+
+    @property
+    def model_name(self) -> str:
+        return self._engine.config.model.name
+
+    @property
     def controller(self) -> RuntimeController:
         if self._controller is None:
             raise EngineError("session is not configured")
