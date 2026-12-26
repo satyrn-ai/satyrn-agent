@@ -988,3 +988,14 @@ def test_non_finite_cli_mtp_p_min_is_unsourced(tmp_path: Path, value: str) -> No
 def test_invalid_mtp_cli_choices_are_argparse_errors(tmp_path: Path, argv: list[str]) -> None:
     with pytest.raises(SystemExit):
         resolved(tmp_path, argv)
+
+
+def test_cli_version_prints_the_package_version(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    with pytest.raises(SystemExit) as caught:
+        main(["--version"])
+    assert caught.value.code == 0
+    captured = capsys.readouterr()
+    assert captured.out == "0.1.0\n"
+    assert captured.err == ""

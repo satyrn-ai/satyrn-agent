@@ -11,6 +11,7 @@ from ds4py import agent_cli
 from ds4py.agent_composition import ConfiguredSession, PaxContributions
 from ds4py.errors import Ds4pyError
 
+from . import __version__
 from .engine import SatyrnEngine
 from .engine import open as open_satyrn
 from .errors import SatyrnError
@@ -56,6 +57,12 @@ class SatyrnAgentExtension:
 
     def configure_parser(self, parser: argparse.ArgumentParser) -> None:
         configure_parser(parser)
+        parser.add_argument(
+            "--version",
+            action="version",
+            version=__version__,
+            help="Print the satyrn-agent version and exit.",
+        )
 
     def resolve_extension_config(self, args: argparse.Namespace, project_dir: Path) -> object:
         return resolve_settings(args, project_dir)
