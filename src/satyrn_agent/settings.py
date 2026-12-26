@@ -53,7 +53,11 @@ def configure_parser(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--builtin-mtp-draft-tokens", type=_non_negative_int)
     parser.add_argument("--mtp-p-min", type=float)
     parser.add_argument("--reasoning-effort", choices=("xhigh", "medium"))
-    parser.add_argument("--prompt-sequence-file", type=Path)
+    parser.add_argument(
+        "--prompt-sequence-file",
+        type=Path,
+        help="Run an ordered JSON prompt list in one session; requires --non-interactive.",
+    )
 
 
 def _project_values(project_dir: Path) -> tuple[dict[str, object], Path]:

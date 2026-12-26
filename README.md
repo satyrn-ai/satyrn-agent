@@ -390,6 +390,13 @@ uv run --frozen satyrn-agent \
   --metal --read-only
 ```
 
+For an ordered prompt sequence in one session, replace the prompt with
+`--prompt-sequence-file PATH`. The file is a JSON list of non-empty strings. The
+prompts run in order in one runtime, and the first non-zero exit code ends the
+run. The option requires `--non-interactive`; it cannot be combined with
+`--prompt`, `--prompt-file`, `--prefix-file`, or `--trace`, and `--ui pax`
+refuses it.
+
 ds4-py writes the event log of a session as JSON Lines at
 `$DS4PY_HOME/sessions/<session-id>/events.jsonl`. When `DS4PY_HOME` is empty or
 unset, ds4-py uses `~/.ds4py/sessions/<session-id>/events.jsonl`. Each line
