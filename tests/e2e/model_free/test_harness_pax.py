@@ -254,6 +254,7 @@ def test_pax_terminal_close_stops_the_whole_process_group(tmp_path: Path) -> Non
         terminal.close()
         assert _await_process_gone(follower_pid), "a process in the pax group survived close()"
     finally:
+        terminal.close()
         os.close(terminal.master)
         if follower_pid:
             with contextlib.suppress(ProcessLookupError):
