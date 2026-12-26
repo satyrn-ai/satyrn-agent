@@ -336,3 +336,110 @@ def test_prompt_sequence_runs_prompts_in_order_and_stops_on_error(
     code = asyncio.run(cli._run_prompt_sequence(object(), ("first", "second", "third"), program="satyrn-agent"))
     assert code == 1
     assert seen == ["first", "second"]
+
+
+def test_prompt_sequence_runs_every_prompt_when_each_succeeds(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from satyrn_agent import cli
+
+    seen: list[str] = []
+
+    async def fake_run(runtime: object, prompt: str, *, program: str) -> int:
+        assert program == "satyrn-agent"
+        seen.append(prompt)
+        return 0
+
+    monkeypatch.setattr("ds4py.noninteractive.run_noninteractive", fake_run)
+
+    code = asyncio.run(cli._run_prompt_sequence(object(), ("first", "second"), program="satyrn-agent"))
+    assert code == 0
+    assert seen == ["first", "second"]
+
+
+def _sequence_args(path: Path, **changes: object) -> argparse.Namespace:
+    values: dict[str, object] = {
+        "non_interactive": True,
+        "ui": "stock",
+        "prompt": None,
+        "prompt_file": None,
+        "prompt_sequence_file": path,
+        "read_only": False,
+    }
+    values.update(changes)
+    return argparse.Namespace(**values)
+
+
+@pytest.mark.parametrize(
+    ("changes", "message"),
+    [
+        ({"non_interactive": False}, "requires --non-interactive"),
+        ({"ui": "pax"}, "not supported with --ui pax"),
+        ({"prompt": "hello"}, "cannot be combined"),
+        ({"prompt_file": Path("prompt.md")}, "cannot be combined"),
+    ],
+)
+def test_stock_sequence_rejects_an_unsupported_option(
+    tmp_path: Path,
+    changes: dict[str, object],
+    message: str,
+) -> None:
+    from ds4py.errors import Ds4pyError
+
+    from satyrn_agent import cli
+
+    extension = cli.SatyrnAgentExtension()
+    args = _sequence_args(tmp_path / "prompts.json", **changes)
+
+    with pytest.raises(Ds4pyError, match=re.escape(message)):
+        cli._run_stock_sequence(args, extension=extension, project_dir=tmp_path)
+
+
+def test_stock_sequence_runs_the_sequence_in_one_runtime(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    from collections.abc import Generator
+    from contextlib import contextmanager
+
+    from satyrn_agent import cli
+
+    sequence_file = tmp_path / "prompts.json"
+    sequence_file.write_text('["first", "second"]\n')
+    runtime = object()
+    opened: list[tuple[object, ...]] = []
+    seen: list[str] = []
+
+    @contextmanager
+    def fake_open_runtime(
+        args: argparse.Namespace,
+        project_dir: Path,
+        *,
+        read_only: bool,
+        extension: object,
+        extension_config: object,
+    ) -> Generator[object]:
+        opened.append((args, project_dir, read_only, extension, extension_config))
+        yield runtime
+
+    async def fake_run(active_runtime: object, prompt: str, *, program: str) -> int:
+        assert active_runtime is runtime
+        assert program == "satyrn-agent"
+        seen.append(prompt)
+        return 0
+
+    monkeypatch.setattr(cli.agent_cli, "open_runtime", fake_open_runtime)
+    monkeypatch.setattr("ds4py.noninteractive.run_noninteractive", fake_run)
+    monkeypatch.setattr(
+        cli.SatyrnAgentExtension,
+        "resolve_extension_config",
+        lambda self, args, project_dir: "settings",
+    )
+    extension = cli.SatyrnAgentExtension()
+    args = _sequence_args(sequence_file)
+
+    code = cli._run_stock_sequence(args, extension=extension, project_dir=tmp_path)
+
+    assert code == 0
+    assert seen == ["first", "second"]
+    assert opened == [(args, tmp_path, False, extension, "settings")]
