@@ -141,13 +141,13 @@ def _run_pax(
     return run_pax(args, extension=extension, argv=argv)
 
 
-async def _run_prompt_sequence(runtime: object, prompts: Sequence[str], *, program: str) -> int:
+async def _run_prompt_sequence(runtime: AgentRuntime, prompts: Sequence[str], *, program: str) -> int:
     """Run one prompt sequence in one runtime session."""
     from ds4py.noninteractive import run_noninteractive  # noqa: PLC0415 - Shared ds4-py helper.
 
     code = 0
     for prompt in prompts:
-        code = await run_noninteractive(runtime, prompt, program=program)  # ty: ignore[invalid-argument-type] - runtime is the ds4py runtime protocol.
+        code = await run_noninteractive(runtime, prompt, program=program)
         if code != 0:
             break
     return code

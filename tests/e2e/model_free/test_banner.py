@@ -350,6 +350,10 @@ def test_read_prompt_sequence_validates_shape(tmp_path: Path) -> None:
 def test_prompt_sequence_runs_prompts_in_order_and_stops_on_error(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    from typing import cast
+
+    from ds4py.runtime import AgentRuntime
+
     from satyrn_agent import cli
 
     seen: list[str] = []
@@ -361,7 +365,8 @@ def test_prompt_sequence_runs_prompts_in_order_and_stops_on_error(
 
     monkeypatch.setattr("ds4py.noninteractive.run_noninteractive", fake_run)
 
-    code = asyncio.run(cli._run_prompt_sequence(object(), ("first", "second", "third"), program="satyrn-agent"))
+    runtime = cast("AgentRuntime", object())
+    code = asyncio.run(cli._run_prompt_sequence(runtime, ("first", "second", "third"), program="satyrn-agent"))
     assert code == 1
     assert seen == ["first", "second"]
 
@@ -369,6 +374,10 @@ def test_prompt_sequence_runs_prompts_in_order_and_stops_on_error(
 def test_prompt_sequence_runs_every_prompt_when_each_succeeds(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    from typing import cast
+
+    from ds4py.runtime import AgentRuntime
+
     from satyrn_agent import cli
 
     seen: list[str] = []
@@ -380,7 +389,8 @@ def test_prompt_sequence_runs_every_prompt_when_each_succeeds(
 
     monkeypatch.setattr("ds4py.noninteractive.run_noninteractive", fake_run)
 
-    code = asyncio.run(cli._run_prompt_sequence(object(), ("first", "second"), program="satyrn-agent"))
+    runtime = cast("AgentRuntime", object())
+    code = asyncio.run(cli._run_prompt_sequence(runtime, ("first", "second"), program="satyrn-agent"))
     assert code == 0
     assert seen == ["first", "second"]
 
