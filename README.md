@@ -377,6 +377,57 @@ export SATYRN_TEST_DRAFTER="$HOME/models/dflash-Qwen3.8-27B-Q4_0.gguf"
 See [tests/e2e/README.md](tests/e2e/README.md) for the other required inputs and
 the test command.
 
+### Headless runs and eval metadata
+
+The Satyrn Evals harness runs `satyrn-agent` without a terminal. From the
+project directory, start one headless run with this command:
+
+```bash
+uv run --frozen satyrn-agent \
+  --non-interactive --prompt "Explain this repository" \
+  --model "$TARGET_MODEL" \
+  --lib "$DS4PY_HOME/lib/libds4.dylib" \
+  --metal --read-only
+```
+
+ds4-py writes the event log of a session as JSON Lines at
+`$DS4PY_HOME/sessions/<session-id>/events.jsonl`. When `DS4PY_HOME` is empty or
+unset, ds4-py uses `~/.ds4py/sessions/<session-id>/events.jsonl`. Each line
+holds one event with the keys `ts`, `kind`, `session_id`, `run_id`, and
+`payload`. A tool event line also has a `conversation_id` key.
+
+`satyrn-agent` adds two event kinds to this log:
+
+- `model_usage`: one line after each model request. The payload has `step_index`
+  and `usage`. The `usage` object has the keys `input`, `output`, and
+  `totalTokens`.
+- `offload_evidence`: one line when the first run starts on an accelerator
+  backend. The payload has `backend`, `gpu`, `model`, and `offload_state`.
+  `model` is the file name of the model file. For the `metal` backend, `gpu` is
+  `Apple Metal GPU`. For the `cuda` backend, `gpu` is the model name in
+  `/proc/driver/nvidia/gpus/*/information`, or `NVIDIA CUDA GPU` if the driver
+  gives no name. `offload_state` is always `full`. The value of `offload_state`
+  comes from the backend name. It is not a measurement of the memory that the
+  device holds.
+
+ds4-py adds these event kinds to the same log:
+
+- `run_start` and `run_end` for each turn, and `model_step` for each model step.
+- `FunctionToolCallEvent` and `FunctionToolResultEvent` for each tool call and
+  its result. For a tool call that failed, `payload.part.outcome` is `retried` or
+  `failed`, and `payload.part.content` holds the error text.
+- `before_compact`, `compacted`, and `compaction_finished` for compaction.
+
+A sandboxed process cannot read the native library from the host. Give the
+library path to the process in one of two ways:
+
+- Add `--lib PATH` to the `satyrn-agent` command. The option applies to that run.
+- Set `DS4_LIB` to the path in the environment of the process. ds4-py reads
+  `DS4_LIB` when the command has no `--lib` option.
+
+When you give neither one, ds4-py opens `$DS4PY_HOME/lib/libds4.dylib` on macOS
+and `$DS4PY_HOME/lib/libds4.so` on Linux.
+
 ### Experimental Pax frontend
 
 The stock prompt-toolkit interface remains the default. Opt in to Pax explicitly
