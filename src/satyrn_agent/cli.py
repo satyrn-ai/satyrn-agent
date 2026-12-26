@@ -168,6 +168,12 @@ def _read_prompt_sequence(path: Path) -> tuple[str, ...]:
     return tuple(prompts)
 
 
+def _reject_pax_sequence(args: argparse.Namespace) -> None:
+    """Refuse a prompt sequence on the PAX route, which has no sequence support."""
+    if args.prompt_sequence_file is not None:
+        raise Ds4pyError("--prompt-sequence-file is not supported with --ui pax")
+
+
 def _run_stock_sequence(
     args: argparse.Namespace,
     *,
@@ -176,8 +182,6 @@ def _run_stock_sequence(
 ) -> int:
     if not args.non_interactive:
         raise Ds4pyError("--prompt-sequence-file requires --non-interactive")
-    if args.ui == "pax":
-        raise Ds4pyError("--prompt-sequence-file is not supported with --ui pax")
     if args.prompt is not None or args.prompt_file is not None:
         raise Ds4pyError("--prompt-sequence-file cannot be combined with --prompt or --prompt-file")
     extension_config = extension.resolve_extension_config(args, project_dir)
@@ -203,6 +207,7 @@ def main(argv: list[str] | None = None, *, extension: SatyrnAgentExtension | Non
     project_dir = Path.cwd()
     try:
         if args.ui == "pax":
+            _reject_pax_sequence(args)
             return _run_pax(args, extension=active, argv=arguments)
         if args.prompt_sequence_file is not None:
             return _run_stock_sequence(args, extension=active, project_dir=project_dir)

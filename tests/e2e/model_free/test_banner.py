@@ -278,6 +278,34 @@ def test_pax_cli_preserves_missing_pax_error(
     assert capsys.readouterr().err == ("satyrn-agent: pydantic-ai-pax not found; install ds4py with the agent extra\n")
 
 
+def test_pax_cli_rejects_a_prompt_sequence(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    tmp_path: Path,
+) -> None:
+    """The PAX route must reject a prompt sequence instead of silently dropping it."""
+    from satyrn_agent import cli
+
+    sequence_file = tmp_path / "prompts.json"
+    sequence_file.write_text('["first"]\n')
+    reached: list[int] = []
+
+    def fake_pax(*args: object, **kwargs: object) -> int:
+        reached.append(1)
+        return 99
+
+    monkeypatch.setattr(cli, "_run_pax", fake_pax)
+
+    code = cli.main(
+        ["--ui", "pax", "--non-interactive", "--prompt-sequence-file", str(sequence_file)],
+        extension=cli.SatyrnAgentExtension(),
+    )
+
+    assert code == 1
+    assert reached == []
+    assert capsys.readouterr().err == ("satyrn-agent: --prompt-sequence-file is not supported with --ui pax\n")
+
+
 def test_prompt_sequence_file_routes_to_sequence_runner(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
@@ -374,7 +402,6 @@ def _sequence_args(path: Path, **changes: object) -> argparse.Namespace:
     ("changes", "message"),
     [
         ({"non_interactive": False}, "requires --non-interactive"),
-        ({"ui": "pax"}, "not supported with --ui pax"),
         ({"prompt": "hello"}, "cannot be combined"),
         ({"prompt_file": Path("prompt.md")}, "cannot be combined"),
     ],
