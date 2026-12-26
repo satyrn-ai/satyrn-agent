@@ -184,6 +184,8 @@ def _run_stock_sequence(
         raise Ds4pyError("--prompt-sequence-file requires --non-interactive")
     if args.prompt is not None or args.prompt_file is not None:
         raise Ds4pyError("--prompt-sequence-file cannot be combined with --prompt or --prompt-file")
+    if args.prefix_file is not None or args.trace is not None:
+        raise Ds4pyError("--prompt-sequence-file cannot be combined with --prefix-file or --trace")
     extension_config = extension.resolve_extension_config(args, project_dir)
     prompts = _read_prompt_sequence(args.prompt_sequence_file)
     with agent_cli.open_runtime(

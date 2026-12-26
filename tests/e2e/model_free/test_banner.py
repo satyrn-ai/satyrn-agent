@@ -392,6 +392,8 @@ def _sequence_args(path: Path, **changes: object) -> argparse.Namespace:
         "prompt": None,
         "prompt_file": None,
         "prompt_sequence_file": path,
+        "prefix_file": None,
+        "trace": None,
         "read_only": False,
     }
     values.update(changes)
@@ -404,6 +406,8 @@ def _sequence_args(path: Path, **changes: object) -> argparse.Namespace:
         ({"non_interactive": False}, "requires --non-interactive"),
         ({"prompt": "hello"}, "cannot be combined"),
         ({"prompt_file": Path("prompt.md")}, "cannot be combined"),
+        ({"prefix_file": Path("prefix.md")}, "cannot be combined"),
+        ({"trace": Path("trace.jsonl")}, "cannot be combined"),
     ],
 )
 def test_stock_sequence_rejects_an_unsupported_option(
