@@ -17,6 +17,7 @@ from . import __version__
 from .engine import SatyrnEngine
 from .engine import open as open_satyrn
 from .errors import SatyrnError
+from .eval_events import emit_offload_evidence
 from .settings import configure_parser, resolve_config, resolve_settings
 
 if TYPE_CHECKING:
@@ -95,6 +96,7 @@ class SatyrnAgentExtension:
         try:
             wrapper.configure_sampling(options)
             session = wrapper.session()
+            emit_offload_evidence(session, backend=wrapper.backend, model=wrapper.model_name)
         except BaseException:
             wrapper.close()
             raise
