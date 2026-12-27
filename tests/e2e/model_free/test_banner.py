@@ -341,10 +341,17 @@ def test_read_prompt_sequence_validates_shape(tmp_path: Path) -> None:
     path.write_text('["first", "second"]\n')
     assert cli._read_prompt_sequence(path) == ("first", "second")
 
-    for content in ("[]", "{}", '["ok", ""]', '["ok", 3]', "not json"):
+    for content, message in (
+        ("[]", "must be a non-empty JSON list of non-empty strings"),
+        ("{}", "must be a non-empty JSON list of non-empty strings"),
+        ('["ok", ""]', "item 2 must be a non-empty string"),
+        ('["ok", 3]', "item 2 must be a non-empty string"),
+        ("not json", "Cannot read prompt sequence"),
+    ):
         path.write_text(content)
-        with pytest.raises(Ds4pyError):
+        with pytest.raises(Ds4pyError, match=re.escape(f"{path}")) as error:
             cli._read_prompt_sequence(path)
+        assert message in str(error.value)
 
 
 def test_prompt_sequence_runs_prompts_in_order_and_stops_on_error(

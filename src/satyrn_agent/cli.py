@@ -160,11 +160,11 @@ def _read_prompt_sequence(path: Path) -> tuple[str, ...]:
     except (OSError, UnicodeError, json.JSONDecodeError) as error:
         raise Ds4pyError(f"Cannot read prompt sequence {path}: {error}") from error
     if not isinstance(raw, list) or not raw:
-        raise Ds4pyError("Prompt sequence must be a non-empty JSON list of non-empty strings")
+        raise Ds4pyError(f"Prompt sequence {path} must be a non-empty JSON list of non-empty strings")
     prompts: list[str] = []
-    for item in raw:
+    for index, item in enumerate(raw, start=1):
         if not isinstance(item, str) or not item.strip():
-            raise Ds4pyError("Prompt sequence must be a non-empty JSON list of non-empty strings")
+            raise Ds4pyError(f"Prompt sequence {path} item {index} must be a non-empty string")
         prompts.append(item)
     return tuple(prompts)
 
