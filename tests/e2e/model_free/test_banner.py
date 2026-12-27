@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import argparse
-import asyncio
 import importlib
 import re
 import runpy
@@ -307,30 +306,60 @@ def test_pax_cli_rejects_a_prompt_sequence(
     assert "--prompt-sequence-file is not supported with --ui pax" in capsys.readouterr().err
 
 
-def test_prompt_sequence_file_routes_to_sequence_runner(
+def test_prompt_sequence_main_runs_each_prompt_on_one_runtime(
     monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
     tmp_path: Path,
 ) -> None:
+    """The stock route opens one read-only runtime and stops at the first failing prompt."""
+    from collections.abc import Generator
+    from contextlib import contextmanager
+
     from satyrn_agent import cli
-    from satyrn_agent.cli import main
 
     sequence_file = tmp_path / "prompts.json"
-    sequence_file.write_text('["first", "second"]\n')
-    calls: list[Path] = []
+    sequence_file.write_text('["first", "second", "third"]\n')
+    runtime = object()
+    opened: list[tuple[object, ...]] = []
+    calls: list[tuple[object, str, str]] = []
+    codes = {"first": 0, "second": 130, "third": 0}
 
-    def fake_sequence(
+    @contextmanager
+    def fake_open_runtime(
         args: argparse.Namespace,
-        *,
-        extension: object,
         project_dir: Path,
-    ) -> int:
-        calls.append(args.prompt_sequence_file)
-        return 7
+        *,
+        read_only: bool,
+        extension: object,
+        extension_config: object,
+    ) -> Generator[object]:
+        opened.append((args, project_dir, read_only, extension, extension_config))
+        yield runtime
 
-    monkeypatch.setattr(cli, "_run_stock_sequence", fake_sequence)
+    async def fake_run(active_runtime: object, prompt: str, *, program: str) -> int:
+        calls.append((active_runtime, prompt, program))
+        return codes[prompt]
 
-    assert main(["--non-interactive", "--prompt-sequence-file", str(sequence_file)]) == 7
-    assert calls == [sequence_file]
+    monkeypatch.setattr(cli.agent_cli, "open_runtime", fake_open_runtime)
+    monkeypatch.setattr("ds4py.noninteractive.run_noninteractive", fake_run)
+    monkeypatch.setattr(
+        cli.SatyrnAgentExtension,
+        "resolve_extension_config",
+        lambda self, args, project_dir: "settings",
+    )
+    extension = cli.SatyrnAgentExtension()
+
+    code = cli.main(
+        ["--non-interactive", "--read-only", "--prompt-sequence-file", str(sequence_file)],
+        extension=extension,
+    )
+
+    assert code == 130
+    assert len(opened) == 1
+    _, project_dir, read_only, opened_extension, extension_config = opened[0]
+    assert (project_dir, read_only, opened_extension, extension_config) == (Path.cwd(), True, extension, "settings")
+    assert calls == [(runtime, "first", "satyrn-agent"), (runtime, "second", "satyrn-agent")]
+    assert capsys.readouterr().err == "satyrn-agent: prompt 2 of 3 failed\n"
 
 
 def test_read_prompt_sequence_validates_shape(tmp_path: Path) -> None:
@@ -353,32 +382,6 @@ def test_read_prompt_sequence_validates_shape(tmp_path: Path) -> None:
         with pytest.raises(Ds4pyError, match=re.escape(f"{path}")) as error:
             cli._read_prompt_sequence(path)
         assert message in str(error.value)
-
-
-def test_prompt_sequence_runs_prompts_in_order_and_stops_on_error(
-    monkeypatch: pytest.MonkeyPatch,
-    capsys: pytest.CaptureFixture[str],
-) -> None:
-    from typing import cast
-
-    from ds4py.runtime import AgentRuntime
-
-    from satyrn_agent import cli
-
-    seen: list[str] = []
-
-    async def fake_run(runtime: object, prompt: str, *, program: str) -> int:
-        assert program == "satyrn-agent"
-        seen.append(prompt)
-        return 1 if prompt == "second" else 0
-
-    monkeypatch.setattr("ds4py.noninteractive.run_noninteractive", fake_run)
-
-    runtime = cast("AgentRuntime", object())
-    code = asyncio.run(cli._run_prompt_sequence(runtime, ("first", "second", "third"), program="satyrn-agent"))
-    assert code == 1
-    assert seen == ["first", "second"]
-    assert capsys.readouterr().err == "satyrn-agent: prompt 2 of 3 failed\n"
 
 
 def test_read_prompt_sequence_rejects_a_nul_before_any_runtime_opens(
@@ -416,10 +419,6 @@ def test_read_prompt_sequence_rejects_a_nul_before_any_runtime_opens(
     )
 
 
-def _sequence_args(path: Path) -> argparse.Namespace:
-    return argparse.Namespace(prompt_sequence_file=path, read_only=False)
-
-
 @pytest.mark.parametrize(
     ("extra", "message"),
     [
@@ -450,53 +449,3 @@ def test_prompt_sequence_rejects_an_unsupported_option(
 
     assert error.value.code == 2
     assert message in capsys.readouterr().err
-
-
-def test_stock_sequence_runs_the_sequence_in_one_runtime(
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
-) -> None:
-    from collections.abc import Generator
-    from contextlib import contextmanager
-
-    from satyrn_agent import cli
-
-    sequence_file = tmp_path / "prompts.json"
-    sequence_file.write_text('["first", "second"]\n')
-    runtime = object()
-    opened: list[tuple[object, ...]] = []
-    seen: list[str] = []
-
-    @contextmanager
-    def fake_open_runtime(
-        args: argparse.Namespace,
-        project_dir: Path,
-        *,
-        read_only: bool,
-        extension: object,
-        extension_config: object,
-    ) -> Generator[object]:
-        opened.append((args, project_dir, read_only, extension, extension_config))
-        yield runtime
-
-    async def fake_run(active_runtime: object, prompt: str, *, program: str) -> int:
-        assert active_runtime is runtime
-        assert program == "satyrn-agent"
-        seen.append(prompt)
-        return 0
-
-    monkeypatch.setattr(cli.agent_cli, "open_runtime", fake_open_runtime)
-    monkeypatch.setattr("ds4py.noninteractive.run_noninteractive", fake_run)
-    monkeypatch.setattr(
-        cli.SatyrnAgentExtension,
-        "resolve_extension_config",
-        lambda self, args, project_dir: "settings",
-    )
-    extension = cli.SatyrnAgentExtension()
-    args = _sequence_args(sequence_file)
-
-    code = cli._run_stock_sequence(args, extension=extension, project_dir=tmp_path)
-
-    assert code == 0
-    assert seen == ["first", "second"]
-    assert opened == [(args, tmp_path, False, extension, "settings")]
