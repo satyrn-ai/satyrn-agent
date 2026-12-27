@@ -396,6 +396,23 @@ unset, ds4-py uses `~/.ds4py/sessions/<session-id>/events.jsonl`. Each line
 holds one event with the keys `ts`, `kind`, `session_id`, `run_id`, and
 `payload`. A tool event line also has a `conversation_id` key.
 
+### Minimum remediation arm
+
+The plain agent arm is the default and has no deterministic guardrails. For an
+eval comparison, add `--remediations minimum`. This separate arm adds three
+prompt instructions from the Mellum Worker baseline (spec-driven Python
+developer role, read the project layout from the spec, and verify every
+requirement and test before completion). It also adds a tool guardrail:
+
+- Block a shell command that starts a live server in the foreground or the
+  background, and block a loopback `curl`, `wget`, `http`, or `xh` probe. The
+  refusal points at `starlette.testclient.TestClient` for in-process checks.
+- Bound each `run_command` and `bash` call to a 60-second timeout. A missing
+  timeout is set to 60 seconds; a larger timeout is clamped to 60 seconds.
+
+The arm uses the same engine, model, workspace, and project notes as the plain
+arm. It is selected only with the explicit CLI flag.
+
 `satyrn-agent` adds two event kinds to this log:
 
 - `model_usage`: one line after each model request. The payload has `step_index`

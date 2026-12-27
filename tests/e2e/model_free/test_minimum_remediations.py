@@ -1,0 +1,242 @@
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any
+
+import pytest
+from pydantic_ai_harness.guardrails import GuardrailResult, ToolCallInfo, ToolGuardrail
+
+from satyrn_agent.capabilities.minimum_remediations import (
+    MINIMUM_PROMPT,
+    SHELL_TIMEOUT_SECONDS,
+    guard_minimum_remediations,
+    is_local_http_probe,
+    is_server_start,
+    minimum_remediation_capabilities,
+)
+from satyrn_agent.cli import SatyrnAgentExtension
+from tests.e2e.model_free._harness import native_for, open_harness
+
+
+def _call(tool: str, args: dict[str, object]) -> ToolCallInfo:
+    return ToolCallInfo(name=tool, args=args, tool_call_id="call-1")
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "uvicorn app:app --reload",
+        "uv run python app.py",
+        "python -m http.server",
+        "uv run python -m uvicorn app:app",
+        "uv run uvicorn app:app",
+        "nohup uvicorn app:app >/tmp/s.log 2>&1 &",
+        "uvicorn app:app &",
+        ".venv/bin/python app.py &",
+        "nohup uv run python app.py & echo $!",
+        "uv run --frozen python app.py",
+        "fastapi dev app.py",
+        "flask run",
+        "npm start",
+    ],
+)
+def test_server_start_detection_matches_mellum_cases(command: str) -> None:
+    assert is_server_start(command)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        'uv run python -c "import uvicorn"',
+        "pip show uvicorn",
+        "grep uvicorn app.py",
+        "uv run python -m pytest tests",
+        "cat app.py",
+        "",
+    ],
+)
+def test_server_start_detection_ignores_naming_and_tests(command: str) -> None:
+    assert not is_server_start(command)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "curl http://localhost:8000/complaints",
+        "curl -s 127.0.0.1:8001/health",
+        "curl http://0.0.0.0:8000/",
+        "wget -qO- http://localhost:5000",
+        "http GET localhost:8000/board",
+        "curl -X POST http://[::1]:8000/complaints",
+        "nohup curl localhost:8000 &",
+    ],
+)
+def test_loopback_probe_detection_matches_mellum_cases(command: str) -> None:
+    assert is_local_http_probe(command)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "curl https://pypi.org/simple/starlette/",
+        "echo 'curl http://localhost:8000'",
+        "grep localhost app.py",
+        "cat notes_about_localhost.txt",
+        "",
+    ],
+)
+def test_loopback_probe_detection_ignores_reads_and_remote_fetches(command: str) -> None:
+    assert not is_local_http_probe(command)
+
+
+def test_guard_blocks_server_start_with_in_process_advice() -> None:
+    verdict = guard_minimum_remediations(_call("run_command", {"command": "nohup uvicorn app:app &"}))
+
+    assert isinstance(verdict, GuardrailResult)
+    assert verdict.action == "block"
+    assert verdict.message is not None
+    assert "TestClient" in verdict.message
+    assert "live server" in verdict.message
+
+
+def test_guard_blocks_loopback_probe_and_start_command() -> None:
+    probe = guard_minimum_remediations(_call("bash", {"command": "curl -s 127.0.0.1:8001/complaints"}))
+    background = guard_minimum_remediations(_call("start_command", {"command": "uv run uvicorn app:app"}))
+
+    assert probe.action == "block"
+    assert probe.message is not None and "curl a local server" in probe.message
+    assert background.action == "block"
+
+
+@pytest.mark.parametrize(
+    ("tool", "command"),
+    [
+        ("run_command", "uv run python -m pytest -q"),
+        ("bash", "grep uvicorn app.py"),
+        ("run_command", "curl https://pypi.org/simple/"),
+    ],
+)
+def test_guard_allows_tests_reads_and_remote_fetches(tool: str, command: str) -> None:
+    verdict = guard_minimum_remediations(_call(tool, {"command": command, "timeout": 10}))
+
+    assert verdict.action == "allow"
+
+
+def test_guard_ignores_non_shell_tools() -> None:
+    verdict = guard_minimum_remediations(_call("read_file", {"path": "app.py"}))
+
+    assert verdict.action == "allow"
+
+
+def test_guard_sets_and_clamps_the_shell_timeout() -> None:
+    missing = guard_minimum_remediations(_call("run_command", {"command": "pytest"}))
+    small = guard_minimum_remediations(_call("run_command", {"command": "pytest", "timeout": 10}))
+    large = guard_minimum_remediations(_call("bash", {"command": "pytest", "timeout": 600}))
+
+    assert missing.action == "replace"
+    assert missing.replacement == {"command": "pytest", "timeout": SHELL_TIMEOUT_SECONDS}
+    assert small.action == "allow"
+    assert large.action == "replace"
+    assert large.replacement == {"command": "pytest", "timeout": SHELL_TIMEOUT_SECONDS}
+
+
+def test_minimum_remediation_capabilities_include_prompt_and_guard() -> None:
+    capabilities = minimum_remediation_capabilities()
+
+    assert any(isinstance(item, ToolGuardrail) for item in capabilities)
+    assert "spec driven paradigm" in MINIMUM_PROMPT
+    assert any(type(item).__name__ == "ModelInstructions" for item in capabilities)
+
+
+def test_cli_arm_is_off_by_default_and_installs_capabilities_when_selected(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    with open_harness(tmp_path, native_for("answer"), ["--dflash", "off", "--nothink"], monkeypatch) as plain:
+        plain_components = plain.runtime.components.components
+        assert not any(isinstance(item, ToolGuardrail) for item in plain_components)
+
+    with open_harness(
+        tmp_path,
+        native_for("answer"),
+        ["--dflash", "off", "--nothink", "--remediations", "minimum"],
+        monkeypatch,
+    ) as arm:
+        components = arm.runtime.components.components
+        assert any(isinstance(item, ToolGuardrail) for item in components)
+        assert any(type(item).__name__ == "ModelInstructions" for item in components)
+        assert any(isinstance(item, ToolGuardrail) for item in arm.runtime.components.hosted_components)
+
+
+def test_remediation_option_rejects_unknown_arm(tmp_path: Path) -> None:
+    from ds4py import agent_cli
+
+    extension = SatyrnAgentExtension()
+    with pytest.raises(SystemExit):
+        agent_cli.parser(extension).parse_args(["--remediations", "unknown"])
+
+
+def test_prompt_sequence_runs_in_one_minimum_arm_session(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import json
+
+    import satyrn_agent
+    from satyrn_agent.cli import main
+    from tests.e2e.model_free._harness import native_for_rounds
+
+    native = native_for_rounds("first answer", "second answer")
+    opened: list[object] = []
+
+    def open_engine(model: str | Path = "ds4flash.gguf", **kwargs: Any) -> satyrn_agent.SatyrnEngine:
+        opened.append(model)
+        return satyrn_agent.open(model, native=native, **kwargs)
+
+    extension = SatyrnAgentExtension(open_engine=open_engine)
+    monkeypatch.setenv("DS4PY_HOME", str(tmp_path / "home"))
+    monkeypatch.chdir(tmp_path)
+    prompts = tmp_path / "prompts.json"
+    prompts.write_text(json.dumps(["one", "two"]), encoding="utf-8")
+
+    assert (
+        main(
+            [
+                "--non-interactive",
+                "--prompt-sequence-file",
+                str(prompts),
+                "--dflash",
+                "off",
+                "--nothink",
+                "--remediations",
+                "minimum",
+            ],
+            extension=extension,
+        )
+        == 0
+    )
+    assert len(opened) == 1
+
+
+def test_prompt_sequence_cli_rejects_invalid_combinations(tmp_path: Path) -> None:
+    from ds4py import agent_cli
+
+    from satyrn_agent.cli import SatyrnAgentExtension, _run_stock_sequence
+
+    extension = SatyrnAgentExtension()
+    prompts = tmp_path / "prompts.json"
+    prompts.write_text("[]", encoding="utf-8")
+    parse = agent_cli.parser(extension).parse_args
+
+    interactive = parse(["--prompt-sequence-file", str(prompts)])
+    import_error = pytest.raises(Exception, match="requires --non-interactive")
+    with import_error:
+        _run_stock_sequence(interactive, extension=extension, project_dir=tmp_path)
+
+    pax = parse(["--non-interactive", "--ui", "pax", "--prompt-sequence-file", str(prompts)])
+    with pytest.raises(Exception, match="not supported with --ui pax"):
+        _run_stock_sequence(pax, extension=extension, project_dir=tmp_path)
+
+    combined = parse(["--non-interactive", "--prompt-sequence-file", str(prompts), "--prompt", "hi"])
+    with pytest.raises(Exception, match="cannot be combined"):
+        _run_stock_sequence(combined, extension=extension, project_dir=tmp_path)

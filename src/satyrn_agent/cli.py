@@ -58,11 +58,20 @@ class SatyrnAgentExtension:
         from .eval_events import install_eval_events  # noqa: PLC0415 - Keep startup imports light.
 
         install_eval_events()
+        from .capabilities.minimum_remediations import install_minimum_remediations_hook  # noqa: PLC0415
+
+        install_minimum_remediations_hook()
         self._open_engine = open_satyrn if open_engine is None else open_engine
         self._wrapper: SatyrnEngine | None = None
 
     def configure_parser(self, parser: argparse.ArgumentParser) -> None:
         configure_parser(parser)
+        parser.add_argument(
+            "--remediations",
+            choices=("none", "minimum"),
+            default="none",
+            help="Select the deterministic remediation arm.",
+        )
         parser.add_argument(
             "--version",
             action="version",
@@ -71,6 +80,9 @@ class SatyrnAgentExtension:
         )
 
     def resolve_extension_config(self, args: argparse.Namespace, project_dir: Path) -> object:
+        from .capabilities.minimum_remediations import set_minimum_remediation_arm  # noqa: PLC0415
+
+        set_minimum_remediation_arm(enabled=args.remediations == "minimum")
         return resolve_settings(args, project_dir)
 
     def open_session(
