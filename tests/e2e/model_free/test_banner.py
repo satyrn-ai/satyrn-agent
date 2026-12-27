@@ -376,6 +376,7 @@ def test_read_prompt_sequence_validates_shape(tmp_path: Path) -> None:
         ("{}", "must be a non-empty JSON list of non-empty strings"),
         ('["ok", ""]', "item 2 must be a non-empty string"),
         ('["ok", 3]', "item 2 must be a non-empty string"),
+        (f'["ok", {"1" * 4301}]', "item 2 must be a non-empty string"),
         ("not json", "Cannot read prompt sequence"),
     ):
         path.write_text(content)

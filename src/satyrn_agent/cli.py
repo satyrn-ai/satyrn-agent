@@ -154,9 +154,14 @@ async def _run_prompt_sequence(runtime: AgentRuntime, prompts: Sequence[str], *,
     return code
 
 
+def _number_not_a_prompt(_digits: str) -> None:
+    """Keep JSON numbers out of decimal conversion so the item check reports them."""
+    return
+
+
 def _read_prompt_sequence(path: Path) -> tuple[str, ...]:
     try:
-        raw = json.loads(path.read_text(encoding="utf-8"))
+        raw = json.loads(path.read_text(encoding="utf-8"), parse_int=_number_not_a_prompt)
     except (OSError, UnicodeError, json.JSONDecodeError) as error:
         raise Ds4pyError(f"Cannot read prompt sequence {path}: {error}") from error
     if not isinstance(raw, list) or not raw:
