@@ -19,11 +19,13 @@ from pydantic_ai_harness.guardrails import GuardrailResult, ToolCallInfo, ToolGu
 from satyrn_agent.errors import ConfigurationError
 
 if TYPE_CHECKING:
+    from ds4py import Session
     from ds4py.agent import AgentComponents
     from ds4py.agent_composition import ToolProfile
     from ds4py.capabilities.context import ContextComposition
     from ds4py.model import DS4Model
     from pydantic_ai_harness.ask_user import Answerer as QuestionAnswerer
+    from pydantic_ai_harness.guardrails import ToolGuardrailFunc
 
 MINIMUM_PROMPT = (
     "You are an experienced, meticulous python developer working in a spec driven paradigm.\n\n"
@@ -119,15 +121,45 @@ def guard_minimum_remediations(call: ToolCallInfo) -> GuardrailResult:
         return GuardrailResult.block(_PROBE_REFUSAL)
     if call.name in _SHELL_TOOLS:
         timeout = _number(call.args.get("timeout"))
-        if timeout is None or timeout > SHELL_TIMEOUT_SECONDS:
+        if timeout is not None and timeout > SHELL_TIMEOUT_SECONDS:
             return GuardrailResult.replace({**call.args, "timeout": SHELL_TIMEOUT_SECONDS})
     return GuardrailResult.allow()
 
 
-def minimum_remediation_capabilities() -> tuple[AbstractCapability[object], ...]:
+def _event_guard(session: Session | None) -> ToolGuardrailFunc[object]:
+    """Return a guard that emits one intervention event when it acts."""
+    if session is None:
+        return guard_minimum_remediations
+
+    def guarded(call: ToolCallInfo) -> GuardrailResult:
+        verdict = guard_minimum_remediations(call)
+        if verdict.action == "block":
+            session.emit(
+                "guardrail_block",
+                guardrail="minimum_remediations_guard",
+                tool=call.name,
+                reason=verdict.message or "",
+            )
+        elif verdict.action == "replace":
+            replacement = verdict.replacement if isinstance(verdict.replacement, dict) else {}
+            fields = sorted(str(key) for key in replacement if replacement.get(key) != call.args.get(key))
+            session.emit(
+                "guardrail_replace",
+                guardrail="minimum_remediations_guard",
+                tool=call.name,
+                fields=fields,
+            )
+        return verdict
+
+    return guarded
+
+
+def minimum_remediation_capabilities(
+    session: Session | None = None,
+) -> tuple[AbstractCapability[object], ...]:
     """Return the prompt and tool guardrail capabilities for the minimum arm."""
     instructions = ModelInstructions(instructions={"*": MINIMUM_PROMPT}, id="minimum_remediations")
-    guard = ToolGuardrail(guard=guard_minimum_remediations, id="minimum_remediations_guard")
+    guard = ToolGuardrail(guard=_event_guard(session), id="minimum_remediations_guard")
     return (instructions, guard)
 
 
@@ -248,7 +280,7 @@ def install_runtime_inputs_hook() -> None:
                 all_components.extend(extra_extension)
                 hosted_components.extend(extra_extension)
         if inputs.minimum_remediations:
-            extra = minimum_remediation_capabilities()
+            extra = minimum_remediation_capabilities(model.session)
             all_components.extend(extra)
             hosted_components.extend(extra)
         components.components = all_components

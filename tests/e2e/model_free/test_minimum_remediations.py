@@ -1,7 +1,11 @@
 from __future__ import annotations
 
+from collections.abc import Callable
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any, cast
+
+if TYPE_CHECKING:
+    from ds4py import Session
 
 import pytest
 from pydantic_ai_harness.guardrails import GuardrailResult, ToolCallInfo, ToolGuardrail
@@ -128,13 +132,12 @@ def test_guard_ignores_non_shell_tools() -> None:
     assert verdict.action == "allow"
 
 
-def test_guard_sets_and_clamps_the_shell_timeout() -> None:
+def test_guard_clamps_the_explicit_shell_timeout_without_changing_the_default() -> None:
     missing = guard_minimum_remediations(_call("run_command", {"command": "pytest"}))
     small = guard_minimum_remediations(_call("run_command", {"command": "pytest", "timeout": 10}))
     large = guard_minimum_remediations(_call("bash", {"command": "pytest", "timeout": 600}))
 
-    assert missing.action == "replace"
-    assert missing.replacement == {"command": "pytest", "timeout": SHELL_TIMEOUT_SECONDS}
+    assert missing.action == "allow"
     assert small.action == "allow"
     assert large.action == "replace"
     assert large.replacement == {"command": "pytest", "timeout": SHELL_TIMEOUT_SECONDS}
@@ -414,3 +417,29 @@ def test_runtime_input_rejects_extension_without_loader(
         ),
     ):
         pass
+
+
+def test_minimum_guard_emits_block_and_replace_events() -> None:
+    from satyrn_agent.capabilities.minimum_remediations import minimum_remediation_capabilities
+
+    class SessionStub:
+        def __init__(self) -> None:
+            self.events: list[tuple[str, dict[str, object]]] = []
+
+        def emit(self, kind: str, **payload: object) -> None:
+            self.events.append((kind, payload))
+
+    session = SessionStub()
+    capabilities = minimum_remediation_capabilities(cast("Session", session))
+    capability = next(item for item in capabilities if isinstance(item, ToolGuardrail))
+    guard = cast("Callable[[ToolCallInfo], GuardrailResult]", capability.guard)
+    blocked = guard(_call("run_command", {"command": "uvicorn app:app"}))
+    replaced = guard(_call("run_command", {"command": "pytest", "timeout": 600}))
+    allowed = guard(_call("bash", {"command": "pytest", "timeout": 10}))
+
+    assert blocked.action == "block"
+    assert replaced.action == "replace"
+    assert allowed.action == "allow"
+    assert [kind for kind, _ in session.events] == ["guardrail_block", "guardrail_replace"]
+    assert session.events[0][1]["tool"] == "run_command"
+    assert session.events[1][1]["fields"] == ["timeout"]

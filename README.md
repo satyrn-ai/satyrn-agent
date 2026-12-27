@@ -431,7 +431,8 @@ requirement and test before completion). It also adds a tool guardrail:
   background, and block a loopback `curl`, `wget`, `http`, or `xh` probe. The
   refusal points at `starlette.testclient.TestClient` for in-process checks.
 - Bound each `run_command` and `bash` call to a 60-second timeout. A missing
-  timeout is set to 60 seconds; a larger timeout is clamped to 60 seconds.
+  timeout keeps the baseline 30-second default; a larger timeout is clamped to
+  60 seconds.
 
 The arm uses the same engine, model, workspace, and project notes as the plain
 arm. It is selected only with the explicit CLI flag.
