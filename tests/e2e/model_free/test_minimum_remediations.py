@@ -240,3 +240,177 @@ def test_prompt_sequence_cli_rejects_invalid_combinations(tmp_path: Path) -> Non
     combined = parse(["--non-interactive", "--prompt-sequence-file", str(prompts), "--prompt", "hi"])
     with pytest.raises(Exception, match="cannot be combined"):
         _run_stock_sequence(combined, extension=extension, project_dir=tmp_path)
+
+
+def test_runtime_inputs_disable_context_and_skills(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from pydantic_ai_harness import RepoContext, Skills
+
+    with open_harness(
+        tmp_path,
+        native_for("answer"),
+        ["--dflash", "off", "--nothink", "--no-context-files", "--no-skills"],
+        monkeypatch,
+    ) as arm:
+        components = arm.runtime.components.components
+        assert not any(isinstance(item, RepoContext) for item in components)
+        assert not any(isinstance(item, Skills) for item in components)
+
+
+def test_runtime_inputs_load_explicit_skill_directory(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from pydantic_ai_harness import Skills
+
+    skills = tmp_path / "skills"
+    skills.mkdir()
+    with open_harness(
+        tmp_path,
+        native_for("answer"),
+        ["--dflash", "off", "--nothink", "--no-skills", "--skill", "skills"],
+        monkeypatch,
+    ) as arm:
+        components = arm.runtime.components.components
+        assert sum(isinstance(item, Skills) for item in components) == 1
+
+
+def test_runtime_inputs_load_project_capability_extension(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    extension = tmp_path / "extension.py"
+    extension.write_text(
+        "from pydantic_ai.capabilities import ModelInstructions\n"
+        "def capabilities(project_dir):\n"
+        "    return [ModelInstructions(instructions={'*': str(project_dir)}, id='project_extension')]\n"
+    )
+    with open_harness(
+        tmp_path,
+        native_for("answer"),
+        ["--dflash", "off", "--nothink", "--extension", "extension.py"],
+        monkeypatch,
+    ) as arm:
+        components = arm.runtime.components.components
+        assert any(getattr(item, "id", None) == "project_extension" for item in components)
+        assert any(
+            getattr(item, "id", None) == "project_extension" for item in arm.runtime.components.hosted_components
+        )
+
+
+@pytest.mark.parametrize(
+    ("value", "message"),
+    [
+        ("missing.py", "does not exist"),
+        ("../outside.py", "leaves the project"),
+        ("/tmp/absolute.py", "must be relative"),
+    ],
+)
+def test_runtime_input_rejects_invalid_extension_path(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    value: str,
+    message: str,
+) -> None:
+    from satyrn_agent.errors import ConfigurationError
+
+    with (
+        pytest.raises(ConfigurationError, match=message),
+        open_harness(
+            tmp_path,
+            native_for("answer"),
+            ["--dflash", "off", "--nothink", "--extension", value],
+            monkeypatch,
+        ),
+    ):
+        pass
+
+
+def test_runtime_input_rejects_invalid_skill_path(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from satyrn_agent.errors import ConfigurationError
+
+    file_path = tmp_path / "skill.txt"
+    file_path.write_text("not a directory")
+    with (
+        pytest.raises(ConfigurationError, match="must be a directory"),
+        open_harness(
+            tmp_path,
+            native_for("answer"),
+            ["--dflash", "off", "--nothink", "--skill", "skill.txt"],
+            monkeypatch,
+        ),
+    ):
+        pass
+
+
+def test_runtime_input_rejects_invalid_extension_modules(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from satyrn_agent.errors import ConfigurationError
+
+    cases = [
+        ("missing_function.py", "must define capabilities", "pass\n"),
+        ("bad_return.py", "must return a sequence", "def capabilities(project_dir):\n    return 1\n"),
+        ("bad_item.py", "must return capabilities", "def capabilities(project_dir):\n    return [1]\n"),
+        ("raises.py", "failed to load", "raise RuntimeError('boom')\n"),
+        ("factory_raises.py", "failed to load", "def capabilities(project_dir):\n    raise RuntimeError('boom')\n"),
+    ]
+    for name, message, content in cases:
+        path = tmp_path / name
+        path.write_text(content)
+        with (
+            pytest.raises(ConfigurationError, match=message),
+            open_harness(
+                tmp_path,
+                native_for("answer"),
+                ["--dflash", "off", "--nothink", "--extension", name],
+                monkeypatch,
+            ),
+        ):
+            pass
+
+
+def test_runtime_input_rejects_non_python_extension(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from satyrn_agent.errors import ConfigurationError
+
+    (tmp_path / "extension.txt").write_text("pass\n")
+    with (
+        pytest.raises(ConfigurationError, match="must be a Python file"),
+        open_harness(
+            tmp_path,
+            native_for("answer"),
+            ["--dflash", "off", "--nothink", "--extension", "extension.txt"],
+            monkeypatch,
+        ),
+    ):
+        pass
+
+
+def test_runtime_input_rejects_extension_without_loader(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from satyrn_agent.capabilities import minimum_remediations
+    from satyrn_agent.errors import ConfigurationError
+
+    (tmp_path / "extension.py").write_text("pass\n")
+    monkeypatch.setattr(minimum_remediations.importlib.util, "spec_from_file_location", lambda *args: None)
+    with (
+        pytest.raises(ConfigurationError, match="cannot be loaded"),
+        open_harness(
+            tmp_path,
+            native_for("answer"),
+            ["--dflash", "off", "--nothink", "--extension", "extension.py"],
+            monkeypatch,
+        ),
+    ):
+        pass

@@ -2,22 +2,27 @@
 
 from __future__ import annotations
 
+import hashlib
+import importlib.util
 import re
+from collections.abc import Sequence
 from contextvars import ContextVar
+from dataclasses import dataclass
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 from pydantic_ai import Agent
-from pydantic_ai.capabilities import ModelInstructions
+from pydantic_ai.capabilities import AbstractCapability, ModelInstructions
+from pydantic_ai_harness import RepoContext, Skills
 from pydantic_ai_harness.guardrails import GuardrailResult, ToolCallInfo, ToolGuardrail
 
-if TYPE_CHECKING:
-    from pathlib import Path
+from satyrn_agent.errors import ConfigurationError
 
+if TYPE_CHECKING:
     from ds4py.agent import AgentComponents
     from ds4py.agent_composition import ToolProfile
     from ds4py.capabilities.context import ContextComposition
     from ds4py.model import DS4Model
-    from pydantic_ai.capabilities import AbstractCapability
     from pydantic_ai_harness.ask_user import Answerer as QuestionAnswerer
 
 MINIMUM_PROMPT = (
@@ -64,7 +69,19 @@ _PROBE_REFUSAL = (
     "`TestClient(app, follow_redirects=False)` to read a redirect's status code."
 )
 
-_REMEDIATION_ARM: ContextVar[bool] = ContextVar("satyrn_minimum_remediation_arm", default=False)
+
+@dataclass(frozen=True, slots=True)
+class RuntimeInputs:
+    """Inputs and discovery policy for one Satyrn Agent runtime."""
+
+    minimum_remediations: bool = False
+    context_files: bool = True
+    skills: bool = True
+    skill_paths: tuple[str, ...] = ()
+    extension_paths: tuple[str, ...] = ()
+
+
+_RUNTIME_INPUTS: ContextVar[RuntimeInputs | None] = ContextVar("satyrn_runtime_inputs", default=None)
 _HOOK_INSTALLED = False
 
 
@@ -114,13 +131,58 @@ def minimum_remediation_capabilities() -> tuple[AbstractCapability[object], ...]
     return (instructions, guard)
 
 
-def set_minimum_remediation_arm(*, enabled: bool) -> None:
-    """Select whether the next runtime composition installs the minimum arm."""
-    _REMEDIATION_ARM.set(enabled)
+def set_runtime_inputs(inputs: RuntimeInputs) -> None:
+    """Select the inputs and discovery policy for the next runtime composition."""
+    _RUNTIME_INPUTS.set(inputs)
 
 
-def install_minimum_remediations_hook() -> None:
-    """Add the minimum capabilities to one runtime when the arm is selected."""
+def _resolve_inside_project(project_dir: Path, value: str, label: str) -> Path:
+    """Resolve a declared input below the project directory and require it to exist."""
+    raw = Path(value)
+    if raw.is_absolute():
+        raise ConfigurationError(f"{label} path must be relative to the project: {value}")
+    resolved = (project_dir / raw).resolve()
+    root = project_dir.resolve()
+    if not resolved.is_relative_to(root):
+        raise ConfigurationError(f"{label} path leaves the project: {value}")
+    if not resolved.exists():
+        raise ConfigurationError(f"{label} path does not exist: {value}")
+    return resolved
+
+
+def _load_extension_capabilities(project_dir: Path, value: str) -> tuple[AbstractCapability[object], ...]:
+    """Load one explicit project extension file that exports capabilities(project_dir)."""
+    path = _resolve_inside_project(project_dir, value, "extension")
+    if not path.is_file() or path.suffix != ".py":
+        raise ConfigurationError(f"extension path must be a Python file: {value}")
+    module_name = f"_satyrn_extension_{hashlib.sha256(str(path).encode()).hexdigest()[:16]}"
+    spec = importlib.util.spec_from_file_location(module_name, path)
+    if spec is None or spec.loader is None:
+        raise ConfigurationError(f"extension path cannot be loaded: {value}")
+    module = importlib.util.module_from_spec(spec)
+    try:
+        spec.loader.exec_module(module)
+    except Exception as error:
+        raise ConfigurationError(f"extension file failed to load: {value}: {error}") from error
+    factory = getattr(module, "capabilities", None)
+    if not callable(factory):
+        raise ConfigurationError(f"extension file must define capabilities(project_dir): {value}")
+    try:
+        loaded = factory(project_dir)
+    except Exception as error:
+        raise ConfigurationError(f"extension file failed to load: {value}: {error}") from error
+    if not isinstance(loaded, Sequence) or isinstance(loaded, str | bytes):
+        raise ConfigurationError(f"extension capabilities() must return a sequence: {value}")
+    capabilities: list[AbstractCapability[object]] = []
+    for item in loaded:
+        if not isinstance(item, AbstractCapability):
+            raise ConfigurationError(f"extension capabilities() must return capabilities: {value}")
+        capabilities.append(item)
+    return tuple(capabilities)
+
+
+def install_runtime_inputs_hook() -> None:
+    """Apply inputs, discovery policy, and remediation capabilities to one runtime."""
     global _HOOK_INSTALLED  # noqa: PLW0603 - Install one process-wide composition hook.
     import ds4py.runtime as runtime_module  # noqa: PLC0415 - Install once behind the CLI selector.
 
@@ -141,8 +203,8 @@ def install_minimum_remediations_hook() -> None:
         context: ContextComposition | None = None,
         tool_profile: ToolProfile = "auto",
     ) -> AgentComponents:
-        enabled = _REMEDIATION_ARM.get()
-        _REMEDIATION_ARM.set(False)
+        inputs = _RUNTIME_INPUTS.get() or RuntimeInputs()
+        _RUNTIME_INPUTS.set(None)
         components = original(
             model,
             project_dir,
@@ -154,12 +216,43 @@ def install_minimum_remediations_hook() -> None:
             context=context,
             tool_profile=tool_profile,
         )
-        if not enabled:
+        changed = (
+            inputs.minimum_remediations
+            or not inputs.context_files
+            or not inputs.skills
+            or bool(inputs.skill_paths)
+            or bool(inputs.extension_paths)
+        )
+        if not changed:
             return components
-        extra = minimum_remediation_capabilities()
-        all_components = [*components.components, *extra]
+        all_components = list(components.components)
+        hosted_components = list(components.hosted_components)
+        if not inputs.context_files:
+            all_components = [item for item in all_components if not isinstance(item, RepoContext)]
+            hosted_components = [item for item in hosted_components if not isinstance(item, RepoContext)]
+        if not inputs.skills:
+            all_components = [item for item in all_components if not isinstance(item, Skills)]
+            hosted_components = [item for item in hosted_components if not isinstance(item, Skills)]
+        if inputs.skill_paths:
+            skill_paths = tuple(
+                _resolve_inside_project(Path(project_dir), value, "skill") for value in inputs.skill_paths
+            )
+            if any(not path.is_dir() for path in skill_paths):
+                raise ConfigurationError("skill path must be a directory")
+            extra_skills = Skills(directories=skill_paths, missing_directories="error")
+            all_components.append(extra_skills)
+            hosted_components.append(extra_skills)
+        if inputs.extension_paths:
+            for value in inputs.extension_paths:
+                extra_extension = _load_extension_capabilities(Path(project_dir), value)
+                all_components.extend(extra_extension)
+                hosted_components.extend(extra_extension)
+        if inputs.minimum_remediations:
+            extra = minimum_remediation_capabilities()
+            all_components.extend(extra)
+            hosted_components.extend(extra)
         components.components = all_components
-        components.hosted_components = [*components.hosted_components, *extra]
+        components.hosted_components = hosted_components
         components.agent = Agent(model, capabilities=all_components, instructions=components.instructions)
         return components
 

@@ -58,9 +58,9 @@ class SatyrnAgentExtension:
         from .eval_events import install_eval_events  # noqa: PLC0415 - Keep startup imports light.
 
         install_eval_events()
-        from .capabilities.minimum_remediations import install_minimum_remediations_hook  # noqa: PLC0415
+        from .capabilities.minimum_remediations import install_runtime_inputs_hook  # noqa: PLC0415
 
-        install_minimum_remediations_hook()
+        install_runtime_inputs_hook()
         self._open_engine = open_satyrn if open_engine is None else open_engine
         self._wrapper: SatyrnEngine | None = None
 
@@ -73,6 +73,30 @@ class SatyrnAgentExtension:
             help="Select the deterministic remediation arm.",
         )
         parser.add_argument(
+            "--no-context-files",
+            action="store_true",
+            help="Disable workspace AGENTS.md and CLAUDE.md instruction discovery.",
+        )
+        parser.add_argument(
+            "--no-skills",
+            action="store_true",
+            help="Disable automatic skill discovery.",
+        )
+        parser.add_argument(
+            "--skill",
+            action="append",
+            default=[],
+            metavar="PATH",
+            help="Load one explicit skill directory below the project directory.",
+        )
+        parser.add_argument(
+            "--extension",
+            action="append",
+            default=[],
+            metavar="PATH",
+            help="Load one explicit Python capability extension below the project directory.",
+        )
+        parser.add_argument(
             "--version",
             action="version",
             version=__version__,
@@ -80,9 +104,17 @@ class SatyrnAgentExtension:
         )
 
     def resolve_extension_config(self, args: argparse.Namespace, project_dir: Path) -> object:
-        from .capabilities.minimum_remediations import set_minimum_remediation_arm  # noqa: PLC0415
+        from .capabilities.minimum_remediations import RuntimeInputs, set_runtime_inputs  # noqa: PLC0415
 
-        set_minimum_remediation_arm(enabled=args.remediations == "minimum")
+        set_runtime_inputs(
+            RuntimeInputs(
+                minimum_remediations=args.remediations == "minimum",
+                context_files=not args.no_context_files,
+                skills=not args.no_skills,
+                skill_paths=tuple(args.skill),
+                extension_paths=tuple(args.extension),
+            )
+        )
         return resolve_settings(args, project_dir)
 
     def open_session(

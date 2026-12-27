@@ -377,6 +377,29 @@ export SATYRN_TEST_DRAFTER="$HOME/models/dflash-Qwen3.8-27B-Q4_0.gguf"
 See [tests/e2e/README.md](tests/e2e/README.md) for the other required inputs and
 the test command.
 
+### Project inputs and discovery policy
+
+`RepoContext` loads workspace `AGENTS.md` and `CLAUDE.md` by default. The
+`Skills` capability discovers `.agents/skills` and `.claude/skills` by default.
+An eval or controlled run can make this policy explicit:
+
+- `--no-context-files`: disable `RepoContext` and its instruction discovery.
+- `--no-skills`: disable automatic skill discovery.
+- `--skill PATH`: load one explicit skill directory below the project
+  directory. Use it with `--no-skills` to load only the named directory.
+- `--extension PATH`: load one explicit Python capability extension below the
+  project directory. The file must define
+  `capabilities(project_dir: Path) -> Sequence[AbstractCapability]` and return
+  Pydantic AI capabilities. The extension code runs with the agent's
+  permissions, so review it with the case or project. No implicit extension
+  discovery occurs.
+
+Relative paths stay inside the project directory. An absolute path, a missing
+path, or a path that leaves the project is a configuration error. Explicit
+`--skill` and `--extension` paths work with `--no-skills` and
+`--no-context-files`. The `minimum_remediations` capability hook applies these
+inputs at runtime composition for both the stock and Pax frontends.
+
 ### Headless runs and eval metadata
 
 The Satyrn Evals harness runs `satyrn-agent` without a terminal. From the
