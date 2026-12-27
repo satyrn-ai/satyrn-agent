@@ -174,11 +174,9 @@ def set_runtime_inputs(inputs: RuntimeInputs) -> None:
 
 def _supports_capability_hook() -> bool:
     """Return whether the installed ds4-py exposes the composition seam."""
-    try:
-        from ds4py.agent_composition import CapabilityAgentExtension  # noqa: PLC0415, F401
-    except ImportError:
-        return False
-    return True
+    import ds4py.agent_composition as composition  # noqa: PLC0415
+
+    return hasattr(composition, "CapabilityAgentExtension")
 
 
 def _resolve_inside_project(project_dir: Path, value: str, label: str) -> Path:
