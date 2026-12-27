@@ -349,6 +349,7 @@ def test_read_prompt_sequence_validates_shape(tmp_path: Path) -> None:
 
 def test_prompt_sequence_runs_prompts_in_order_and_stops_on_error(
     monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
     from typing import cast
 
@@ -369,6 +370,7 @@ def test_prompt_sequence_runs_prompts_in_order_and_stops_on_error(
     code = asyncio.run(cli._run_prompt_sequence(runtime, ("first", "second", "third"), program="satyrn-agent"))
     assert code == 1
     assert seen == ["first", "second"]
+    assert capsys.readouterr().err == "satyrn-agent: prompt 2 of 3 failed\n"
 
 
 def _sequence_args(path: Path, **changes: object) -> argparse.Namespace:

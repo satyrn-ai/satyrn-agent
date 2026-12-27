@@ -395,7 +395,10 @@ For an ordered prompt sequence in one session, replace the prompt with
 prompts run in order in one runtime, and the first non-zero exit code ends the
 run. The option requires `--non-interactive`; it cannot be combined with
 `--prompt`, `--prompt-file`, `--prefix-file`, or `--trace`, and `--ui pax`
-refuses it.
+refuses it. stdout holds only the answers, with no separator between them, so
+each prompt's answer may span several lines. A failing prompt names its
+position on stderr, and each prompt is one `run_start`/`run_end` pair in the
+session event log.
 
 ds4-py writes the event log of a session as JSON Lines at
 `$DS4PY_HOME/sessions/<session-id>/events.jsonl`. When `DS4PY_HOME` is empty or

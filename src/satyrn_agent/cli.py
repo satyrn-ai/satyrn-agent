@@ -146,9 +146,10 @@ async def _run_prompt_sequence(runtime: AgentRuntime, prompts: Sequence[str], *,
     from ds4py.noninteractive import run_noninteractive  # noqa: PLC0415 - Shared ds4-py helper.
 
     code = 0
-    for prompt in prompts:
+    for index, prompt in enumerate(prompts, start=1):
         code = await run_noninteractive(runtime, prompt, program=program)
         if code != 0:
+            print(f"{program}: prompt {index} of {len(prompts)} failed", file=sys.stderr)
             break
     return code
 
