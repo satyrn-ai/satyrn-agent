@@ -165,6 +165,8 @@ def _read_prompt_sequence(path: Path) -> tuple[str, ...]:
     for index, item in enumerate(raw, start=1):
         if not isinstance(item, str) or not item.strip():
             raise Ds4pyError(f"Prompt sequence {path} item {index} must be a non-empty string")
+        if "\x00" in item:
+            raise Ds4pyError(f"Prompt sequence {path} item {index} must not contain a NUL character")
         prompts.append(item)
     return tuple(prompts)
 

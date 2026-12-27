@@ -381,6 +381,41 @@ def test_prompt_sequence_runs_prompts_in_order_and_stops_on_error(
     assert capsys.readouterr().err == "satyrn-agent: prompt 2 of 3 failed\n"
 
 
+def test_read_prompt_sequence_rejects_a_nul_before_any_runtime_opens(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    tmp_path: Path,
+) -> None:
+    """The engine takes a C string, so a NUL would cut the prompt short."""
+    from satyrn_agent import cli
+
+    sequence_file = tmp_path / "prompts.json"
+    sequence_file.write_text('["first", "edit\\u0000only docs"]\n')
+    opened: list[int] = []
+
+    def fake_open_runtime(*args: object, **kwargs: object) -> object:
+        opened.append(1)
+        raise AssertionError("no runtime may open for a rejected sequence")
+
+    monkeypatch.setattr(cli.agent_cli, "open_runtime", fake_open_runtime)
+    monkeypatch.setattr(
+        cli.SatyrnAgentExtension,
+        "resolve_extension_config",
+        lambda self, args, project_dir: "settings",
+    )
+
+    code = cli.main(
+        ["--non-interactive", "--prompt-sequence-file", str(sequence_file)],
+        extension=cli.SatyrnAgentExtension(),
+    )
+
+    assert code == 1
+    assert opened == []
+    assert capsys.readouterr().err == (
+        f"satyrn-agent: Prompt sequence {sequence_file} item 2 must not contain a NUL character\n"
+    )
+
+
 def _sequence_args(path: Path) -> argparse.Namespace:
     return argparse.Namespace(prompt_sequence_file=path, read_only=False)
 

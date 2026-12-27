@@ -391,9 +391,11 @@ uv run --frozen satyrn-agent \
 ```
 
 For an ordered prompt sequence in one session, replace the prompt with
-`--prompt-sequence-file PATH`. The file is a JSON list of non-empty strings. The
-prompts run in order in one runtime, and the first non-zero exit code ends the
-run. The option requires `--non-interactive`; it cannot be combined with
+`--prompt-sequence-file PATH`. The file is a JSON list of non-empty strings.
+Each string needs at least one non-whitespace character and must not contain a
+NUL character: the engine takes the text as a C string, so a NUL would cut the
+prompt short. The prompts run in order in one runtime, and the first non-zero
+exit code ends the run. The option requires `--non-interactive`; it cannot be combined with
 `--prompt`, `--prompt-file`, `--prefix-file`, or `--trace`, and `--ui pax`
 refuses it. stdout holds only the answers, with no separator between them, so
 each prompt's answer may span several lines. A failing prompt names its
