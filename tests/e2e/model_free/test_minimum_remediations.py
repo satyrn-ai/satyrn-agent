@@ -443,3 +443,155 @@ def test_minimum_guard_emits_block_and_replace_events() -> None:
     assert [kind for kind, _ in session.events] == ["guardrail_block", "guardrail_replace"]
     assert session.events[0][1]["tool"] == "run_command"
     assert session.events[1][1]["fields"] == ["timeout"]
+
+
+def _event_logs(root: Path) -> list[dict[str, object]]:
+    import json
+
+    records: list[dict[str, object]] = []
+    for path in sorted(root.glob("home/sessions/*/events.jsonl")):
+        for line in path.read_text(encoding="utf-8").splitlines():
+            records.append(cast("dict[str, object]", json.loads(line)))
+    return records
+
+
+def test_runtime_emits_configuration_and_capability_events(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    with open_harness(
+        tmp_path,
+        native_for("answer"),
+        [
+            "--dflash",
+            "off",
+            "--nothink",
+            "--no-context-files",
+            "--no-skills",
+            "--remediations",
+            "minimum",
+        ],
+        monkeypatch,
+    ):
+        pass
+    records = _event_logs(tmp_path)
+    configuration = [
+        cast("dict[str, object]", record["payload"])
+        for record in records
+        if record["kind"] == "configuration_effective"
+    ]
+    assert configuration == [
+        {
+            "remediations": "minimum",
+            "context_files": False,
+            "skills": False,
+            "skill_paths": [],
+            "extension_paths": [],
+        }
+    ]
+    capabilities = [
+        cast("dict[str, object]", record["payload"]) for record in records if record["kind"] == "capability_registered"
+    ]
+    assert any(item["capability"] == "minimum_remediations" for item in capabilities)
+    assert any(item["capability"] == "minimum_remediations_guard" for item in capabilities)
+    assert not any(item["capability"] == "RepoContext" for item in capabilities)
+    assert not any(item["capability"] == "skills" for item in capabilities)
+
+
+def test_plain_runtime_emits_none_configuration_and_registered_capabilities(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    with open_harness(
+        tmp_path,
+        native_for("answer"),
+        ["--dflash", "off", "--nothink"],
+        monkeypatch,
+    ):
+        pass
+    records = _event_logs(tmp_path)
+    configuration = [
+        cast("dict[str, object]", record["payload"])
+        for record in records
+        if record["kind"] == "configuration_effective"
+    ]
+    assert configuration == [
+        {
+            "remediations": "none",
+            "context_files": True,
+            "skills": True,
+            "skill_paths": [],
+            "extension_paths": [],
+        }
+    ]
+    capabilities = [
+        cast("dict[str, object]", record["payload"]) for record in records if record["kind"] == "capability_registered"
+    ]
+    assert any(item["capability"] == "RepoContext" for item in capabilities)
+    assert any(item["capability"] == "skills" for item in capabilities)
+    assert not any(item["capability"] == "minimum_remediations_guard" for item in capabilities)
+
+
+def test_minimum_guard_replacement_event_marks_timeout_intervention() -> None:
+    from satyrn_agent.capabilities.minimum_remediations import minimum_remediation_capabilities
+
+    class SessionStub:
+        def __init__(self) -> None:
+            self.events: list[tuple[str, dict[str, object]]] = []
+
+        def emit(self, kind: str, **payload: object) -> None:
+            self.events.append((kind, payload))
+
+    session = SessionStub()
+    capabilities = minimum_remediation_capabilities(cast("Session", session))
+    capability = next(item for item in capabilities if isinstance(item, ToolGuardrail))
+    guard = cast("Callable[[ToolCallInfo], GuardrailResult]", capability.guard)
+    guard(_call("run_command", {"command": "pytest", "timeout": 600}))
+    assert session.events[0][1]["intervention"] == "timeout_replace"
+
+
+def test_extension_compose_capabilities_applies_inputs_and_emits_evidence(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from ds4py import agent_cli
+    from pydantic_ai_harness import RepoContext, Skills
+
+    with open_harness(
+        tmp_path,
+        native_for("answer"),
+        ["--dflash", "off", "--nothink"],
+        monkeypatch,
+    ) as harness:
+        extension = harness.extension
+        args = agent_cli.parser(extension).parse_args(
+            [
+                "--dflash",
+                "off",
+                "--nothink",
+                "--no-context-files",
+                "--no-skills",
+                "--remediations",
+                "minimum",
+            ]
+        )
+        extension.resolve_extension_config(args, tmp_path)
+        result = extension.compose_capabilities(
+            harness.runtime.model,
+            tmp_path,
+            harness.runtime.components,
+        )
+        assert not any(isinstance(item, RepoContext) for item in result.components)
+        assert not any(isinstance(item, Skills) for item in result.components)
+        assert any(isinstance(item, ToolGuardrail) for item in result.components)
+    records = _event_logs(tmp_path)
+    assert any(
+        record["kind"] == "configuration_effective"
+        and cast("dict[str, object]", record["payload"])["remediations"] == "minimum"
+        for record in records
+    )
+    assert any(
+        record["kind"] == "capability_registered"
+        and cast("dict[str, object]", record["payload"])["capability"] == "minimum_remediations_guard"
+        for record in records
+    )

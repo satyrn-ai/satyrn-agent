@@ -400,6 +400,10 @@ path, or a path that leaves the project is a configuration error. Explicit
 `--no-context-files`. The `minimum_remediations` capability hook applies these
 inputs at runtime composition for both the stock and Pax frontends.
 
+The extension implements the ds4-py `CapabilityAgentExtension` hook when that
+seam exists. A pinned ds4-py without the seam uses the kept composition
+fallback. Both paths apply the same inputs and emit the same events.
+
 ### Headless runs and eval metadata
 
 The Satyrn Evals harness runs `satyrn-agent` without a terminal. From the
@@ -437,8 +441,19 @@ requirement and test before completion). It also adds a tool guardrail:
 The arm uses the same engine, model, workspace, and project notes as the plain
 arm. It is selected only with the explicit CLI flag.
 
-`satyrn-agent` adds two event kinds to this log:
+`satyrn-agent` adds these event kinds to this log:
 
+- `configuration_effective`: one line after runtime composition. The payload
+  has the remediation mode (`remediations`), the `context_files` and `skills`
+  booleans, and the relative `skill_paths` and `extension_paths`.
+- `capability_registered`: one line for each capability in the final runtime
+  composition. The payload has the capability identifier, the class name
+  (`capability_type`), and whether Pax receives the capability (`hosted`).
+- `guardrail_block`: one line when a guard blocks a tool call. The payload has
+  the `guardrail` id, the `tool`, and the refusal `reason`.
+- `guardrail_replace`: one line when a guard replaces tool arguments. The
+  payload has the `guardrail` id, the `tool`, the changed `fields`, and the
+  `intervention`. The value is `timeout_replace` when the timeout changed.
 - `model_usage`: one line after each model request. The payload has `step_index`
   and `usage`. The `usage` object has the keys `input`, `output`, and
   `totalTokens`.

@@ -24,11 +24,14 @@ if TYPE_CHECKING:
     import argparse
     from collections.abc import Sequence
 
+    from ds4py.agent import AgentComponents
     from ds4py.agent_composition import EngineOpenOptions
+    from ds4py.model import DS4Model
     from ds4py.runtime import AgentRuntime
     from ds4py.tui_commands import SlashCommandRegistry
     from pydantic_ai_pax.plugins import PluginHost
 
+    from .capabilities.minimum_remediations import RuntimeInputs
     from .config import SatyrnConfig
 
 
@@ -63,6 +66,7 @@ class SatyrnAgentExtension:
         install_runtime_inputs_hook()
         self._open_engine = open_satyrn if open_engine is None else open_engine
         self._wrapper: SatyrnEngine | None = None
+        self._runtime_inputs: RuntimeInputs | None = None
 
     def configure_parser(self, parser: argparse.ArgumentParser) -> None:
         configure_parser(parser)
@@ -106,16 +110,35 @@ class SatyrnAgentExtension:
     def resolve_extension_config(self, args: argparse.Namespace, project_dir: Path) -> object:
         from .capabilities.minimum_remediations import RuntimeInputs, set_runtime_inputs  # noqa: PLC0415
 
-        set_runtime_inputs(
-            RuntimeInputs(
-                minimum_remediations=args.remediations == "minimum",
-                context_files=not args.no_context_files,
-                skills=not args.no_skills,
-                skill_paths=tuple(args.skill),
-                extension_paths=tuple(args.extension),
-            )
+        inputs = RuntimeInputs(
+            minimum_remediations=args.remediations == "minimum",
+            context_files=not args.no_context_files,
+            skills=not args.no_skills,
+            skill_paths=tuple(args.skill),
+            extension_paths=tuple(args.extension),
         )
+        self._runtime_inputs = inputs
+        set_runtime_inputs(inputs)
         return resolve_settings(args, project_dir)
+
+    def compose_capabilities(
+        self,
+        model: DS4Model,
+        project_dir: Path,
+        components: AgentComponents,
+    ) -> AgentComponents:
+        from .capabilities.minimum_remediations import (  # noqa: PLC0415
+            RuntimeInputs,
+            apply_runtime_inputs,
+            emit_runtime_evidence,
+        )
+
+        inputs = self._runtime_inputs
+        if not isinstance(inputs, RuntimeInputs):
+            inputs = RuntimeInputs()
+        result = apply_runtime_inputs(model, project_dir, components, inputs)
+        emit_runtime_evidence(model.session, inputs, result)
+        return result
 
     def open_session(
         self,

@@ -6,7 +6,6 @@ import hashlib
 import importlib.util
 import re
 from collections.abc import Sequence
-from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -83,6 +82,8 @@ class RuntimeInputs:
     extension_paths: tuple[str, ...] = ()
 
 
+from contextvars import ContextVar
+
 _RUNTIME_INPUTS: ContextVar[RuntimeInputs | None] = ContextVar("satyrn_runtime_inputs", default=None)
 _HOOK_INSTALLED = False
 
@@ -148,6 +149,7 @@ def _event_guard(session: Session | None) -> ToolGuardrailFunc[object]:
                 guardrail="minimum_remediations_guard",
                 tool=call.name,
                 fields=fields,
+                intervention="timeout_replace" if "timeout" in fields else "arguments_replace",
             )
         return verdict
 
@@ -164,8 +166,19 @@ def minimum_remediation_capabilities(
 
 
 def set_runtime_inputs(inputs: RuntimeInputs) -> None:
-    """Select the inputs and discovery policy for the next runtime composition."""
+    """Select inputs for the legacy fallback hook when the ds4-py seam is absent."""
+    if _supports_capability_hook():
+        return
     _RUNTIME_INPUTS.set(inputs)
+
+
+def _supports_capability_hook() -> bool:
+    """Return whether the installed ds4-py exposes the composition seam."""
+    try:
+        from ds4py.agent_composition import CapabilityAgentExtension  # noqa: PLC0415, F401
+    except ImportError:
+        return False
+    return True
 
 
 def _resolve_inside_project(project_dir: Path, value: str, label: str) -> Path:
@@ -213,13 +226,92 @@ def _load_extension_capabilities(project_dir: Path, value: str) -> tuple[Abstrac
     return tuple(capabilities)
 
 
-def install_runtime_inputs_hook() -> None:
+def apply_runtime_inputs(
+    model: DS4Model,
+    project_dir: str | Path,
+    components: AgentComponents,
+    inputs: RuntimeInputs,
+) -> AgentComponents:
     """Apply inputs, discovery policy, and remediation capabilities to one runtime."""
-    global _HOOK_INSTALLED  # noqa: PLW0603 - Install one process-wide composition hook.
+    project = Path(project_dir)
+    changed = (
+        inputs.minimum_remediations
+        or not inputs.context_files
+        or not inputs.skills
+        or bool(inputs.skill_paths)
+        or bool(inputs.extension_paths)
+    )
+    if not changed:
+        return components
+    all_components = list(components.components)
+    hosted_components = list(components.hosted_components)
+    if not inputs.context_files:
+        all_components = [item for item in all_components if not isinstance(item, RepoContext)]
+        hosted_components = [item for item in hosted_components if not isinstance(item, RepoContext)]
+    if not inputs.skills:
+        all_components = [item for item in all_components if not isinstance(item, Skills)]
+        hosted_components = [item for item in hosted_components if not isinstance(item, Skills)]
+    if inputs.skill_paths:
+        skill_paths = tuple(_resolve_inside_project(project, value, "skill") for value in inputs.skill_paths)
+        if any(not path.is_dir() for path in skill_paths):
+            raise ConfigurationError("skill path must be a directory")
+        extra_skills = Skills(directories=skill_paths, missing_directories="error")
+        all_components.append(extra_skills)
+        hosted_components.append(extra_skills)
+    if inputs.extension_paths:
+        for value in inputs.extension_paths:
+            extra_extension = _load_extension_capabilities(project, value)
+            all_components.extend(extra_extension)
+            hosted_components.extend(extra_extension)
+    if inputs.minimum_remediations:
+        extra = minimum_remediation_capabilities(model.session)
+        all_components.extend(extra)
+        hosted_components.extend(extra)
+    components.components = all_components
+    components.hosted_components = hosted_components
+    components.agent = Agent(model, capabilities=all_components, instructions=components.instructions)
+    return components
+
+
+def _capability_identifier(capability: AbstractCapability[object]) -> str:
+    """Return a stable identifier for one registered capability."""
+    identifier = getattr(capability, "id", None)
+    if isinstance(identifier, str) and identifier:
+        return identifier
+    return type(capability).__name__
+
+
+def emit_runtime_evidence(
+    session: Session,
+    inputs: RuntimeInputs,
+    components: AgentComponents,
+) -> None:
+    """Emit the effective configuration and capability registration evidence."""
+    session.emit(
+        "configuration_effective",
+        remediations="minimum" if inputs.minimum_remediations else "none",
+        context_files=inputs.context_files,
+        skills=inputs.skills,
+        skill_paths=list(inputs.skill_paths),
+        extension_paths=list(inputs.extension_paths),
+    )
+    hosted_ids = {id(item) for item in components.hosted_components}
+    for capability in components.components:
+        session.emit(
+            "capability_registered",
+            capability=_capability_identifier(capability),
+            capability_type=type(capability).__name__,
+            hosted=id(capability) in hosted_ids,
+        )
+
+
+def install_runtime_inputs_hook() -> None:
+    """Install the fallback hook only when ds4-py lacks the supported seam."""
+    global _HOOK_INSTALLED  # noqa: PLW0603 - Install one fallback hook process-wide.
+    if _HOOK_INSTALLED or _supports_capability_hook():
+        return
     import ds4py.runtime as runtime_module  # noqa: PLC0415 - Install once behind the CLI selector.
 
-    if _HOOK_INSTALLED:
-        return
     _HOOK_INSTALLED = True
     original = runtime_module.build_agent_components
 
@@ -248,44 +340,8 @@ def install_runtime_inputs_hook() -> None:
             context=context,
             tool_profile=tool_profile,
         )
-        changed = (
-            inputs.minimum_remediations
-            or not inputs.context_files
-            or not inputs.skills
-            or bool(inputs.skill_paths)
-            or bool(inputs.extension_paths)
-        )
-        if not changed:
-            return components
-        all_components = list(components.components)
-        hosted_components = list(components.hosted_components)
-        if not inputs.context_files:
-            all_components = [item for item in all_components if not isinstance(item, RepoContext)]
-            hosted_components = [item for item in hosted_components if not isinstance(item, RepoContext)]
-        if not inputs.skills:
-            all_components = [item for item in all_components if not isinstance(item, Skills)]
-            hosted_components = [item for item in hosted_components if not isinstance(item, Skills)]
-        if inputs.skill_paths:
-            skill_paths = tuple(
-                _resolve_inside_project(Path(project_dir), value, "skill") for value in inputs.skill_paths
-            )
-            if any(not path.is_dir() for path in skill_paths):
-                raise ConfigurationError("skill path must be a directory")
-            extra_skills = Skills(directories=skill_paths, missing_directories="error")
-            all_components.append(extra_skills)
-            hosted_components.append(extra_skills)
-        if inputs.extension_paths:
-            for value in inputs.extension_paths:
-                extra_extension = _load_extension_capabilities(Path(project_dir), value)
-                all_components.extend(extra_extension)
-                hosted_components.extend(extra_extension)
-        if inputs.minimum_remediations:
-            extra = minimum_remediation_capabilities(model.session)
-            all_components.extend(extra)
-            hosted_components.extend(extra)
-        components.components = all_components
-        components.hosted_components = hosted_components
-        components.agent = Agent(model, capabilities=all_components, instructions=components.instructions)
+        components = apply_runtime_inputs(model, project_dir, components, inputs)
+        emit_runtime_evidence(model.session, inputs, components)
         return components
 
     runtime_module.__dict__["build_agent_components"] = build
