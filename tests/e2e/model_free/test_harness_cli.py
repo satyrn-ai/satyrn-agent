@@ -32,6 +32,7 @@ from satyrn_agent.config import (
 from satyrn_agent.errors import ConfigurationError
 from tests.e2e.model_free._harness import (
     native_for,
+    native_for_rounds,
     native_for_thinking_tool_exchange,
     open_harness,
     scripted_tool_exchange,
@@ -864,6 +865,50 @@ def test_noninteractive_main_runs_and_saves_without_status_events(
     ]
     assert records
     assert not any(record["kind"] == "status" for record in records)
+
+
+def test_prompt_sequence_main_runs_every_prompt_in_one_session(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    import satyrn_agent
+
+    native = native_for_rounds("one", "two")
+    opened: list[str | Path] = []
+
+    def open_engine(model: str | Path = "ds4flash.gguf", **kwargs: Any) -> satyrn_agent.SatyrnEngine:
+        opened.append(model)
+        return satyrn_agent.open(model, native=native, **kwargs)
+
+    extension = SatyrnAgentExtension(open_engine=open_engine)
+    monkeypatch.setenv("DS4PY_HOME", str(tmp_path / "home"))
+    monkeypatch.chdir(tmp_path)
+    sequence = tmp_path / "prompts.json"
+    sequence.write_text('["first", "second"]\n')
+
+    argv = ["--non-interactive", "--prompt-sequence-file", str(sequence), "--dflash", "off", "--nothink"]
+    assert main(argv, extension=extension) == 0
+
+    assert capsys.readouterr().out == "one\ntwo\n"
+    assert len(opened) == 1
+    sessions = list((tmp_path / "home" / "sessions").iterdir())
+    assert len(sessions) == 1
+    records = [json.loads(line) for line in (sessions[0] / "events.jsonl").read_text().splitlines()]
+    assert [record["kind"] for record in records].count("run_start") == 2
+    assert [record["kind"] for record in records].count("run_end") == 2
+
+    snapshots = sorted(
+        (json.loads(path.read_text()) for path in (sessions[0] / "steps").glob("*/snapshots/*.json")),
+        key=lambda snapshot: snapshot["timestamp"],
+    )
+    contents = [
+        part["content"]
+        for message in snapshots[-1]["messages"]
+        for part in message["parts"]
+        if isinstance(part.get("content"), str)
+    ]
+    assert contents == ["first", "one", "second", "two"]
 
 
 def test_native_dflash_unavailable_is_labeled_without_traceback(
