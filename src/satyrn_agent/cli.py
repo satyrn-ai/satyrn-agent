@@ -169,24 +169,12 @@ def _read_prompt_sequence(path: Path) -> tuple[str, ...]:
     return tuple(prompts)
 
 
-def _reject_pax_sequence(args: argparse.Namespace) -> None:
-    """Refuse a prompt sequence on the PAX route, which has no sequence support."""
-    if args.prompt_sequence_file is not None:
-        raise Ds4pyError("--prompt-sequence-file is not supported with --ui pax")
-
-
 def _run_stock_sequence(
     args: argparse.Namespace,
     *,
     extension: SatyrnAgentExtension,
     project_dir: Path,
 ) -> int:
-    if not args.non_interactive:
-        raise Ds4pyError("--prompt-sequence-file requires --non-interactive")
-    if args.prompt is not None or args.prompt_file is not None:
-        raise Ds4pyError("--prompt-sequence-file cannot be combined with --prompt or --prompt-file")
-    if args.prefix_file is not None or args.trace is not None:
-        raise Ds4pyError("--prompt-sequence-file cannot be combined with --prefix-file or --trace")
     extension_config = extension.resolve_extension_config(args, project_dir)
     prompts = _read_prompt_sequence(args.prompt_sequence_file)
     with agent_cli.open_runtime(
@@ -199,6 +187,20 @@ def _run_stock_sequence(
         return asyncio.run(_run_prompt_sequence(runtime, prompts, program=extension.program))
 
 
+def _check_sequence_options(arg_parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
+    """Refuse the prompt-sequence combinations the stock route cannot honour."""
+    if args.prompt_sequence_file is None:
+        return
+    if args.ui == "pax":
+        arg_parser.error("--prompt-sequence-file is not supported with --ui pax")
+    if args.prompt is not None or args.prompt_file is not None:
+        arg_parser.error("--prompt-sequence-file cannot be combined with --prompt or --prompt-file")
+    if args.prefix_file is not None or args.trace is not None:
+        arg_parser.error("--prompt-sequence-file cannot be combined with --prefix-file or --trace")
+    if not args.non_interactive:
+        arg_parser.error("--prompt-sequence-file requires --non-interactive")
+
+
 def main(argv: list[str] | None = None, *, extension: SatyrnAgentExtension | None = None) -> int:
     """Run ds4-py's canonical agent driver with one Satyrn extension."""
     active = SatyrnAgentExtension() if extension is None else extension
@@ -207,10 +209,10 @@ def main(argv: list[str] | None = None, *, extension: SatyrnAgentExtension | Non
     args = arg_parser.parse_args(arguments)
     if args.non_interactive and args.prompt is None and args.prompt_file is None and args.prompt_sequence_file is None:
         arg_parser.error("--non-interactive requires --prompt, --prompt-file, or --prompt-sequence-file")
+    _check_sequence_options(arg_parser, args)
     project_dir = Path.cwd()
     try:
         if args.ui == "pax":
-            _reject_pax_sequence(args)
             return _run_pax(args, extension=active, argv=arguments)
         if args.prompt_sequence_file is not None:
             return _run_stock_sequence(args, extension=active, project_dir=project_dir)

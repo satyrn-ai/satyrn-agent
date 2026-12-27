@@ -296,14 +296,15 @@ def test_pax_cli_rejects_a_prompt_sequence(
 
     monkeypatch.setattr(cli, "_run_pax", fake_pax)
 
-    code = cli.main(
-        ["--ui", "pax", "--non-interactive", "--prompt-sequence-file", str(sequence_file)],
-        extension=cli.SatyrnAgentExtension(),
-    )
+    with pytest.raises(SystemExit) as error:
+        cli.main(
+            ["--ui", "pax", "--non-interactive", "--prompt-sequence-file", str(sequence_file)],
+            extension=cli.SatyrnAgentExtension(),
+        )
 
-    assert code == 1
+    assert error.value.code == 2
     assert reached == []
-    assert capsys.readouterr().err == ("satyrn-agent: --prompt-sequence-file is not supported with --ui pax\n")
+    assert "--prompt-sequence-file is not supported with --ui pax" in capsys.readouterr().err
 
 
 def test_prompt_sequence_file_routes_to_sequence_runner(
@@ -380,45 +381,40 @@ def test_prompt_sequence_runs_prompts_in_order_and_stops_on_error(
     assert capsys.readouterr().err == "satyrn-agent: prompt 2 of 3 failed\n"
 
 
-def _sequence_args(path: Path, **changes: object) -> argparse.Namespace:
-    values: dict[str, object] = {
-        "non_interactive": True,
-        "ui": "stock",
-        "prompt": None,
-        "prompt_file": None,
-        "prompt_sequence_file": path,
-        "prefix_file": None,
-        "trace": None,
-        "read_only": False,
-    }
-    values.update(changes)
-    return argparse.Namespace(**values)
+def _sequence_args(path: Path) -> argparse.Namespace:
+    return argparse.Namespace(prompt_sequence_file=path, read_only=False)
 
 
 @pytest.mark.parametrize(
-    ("changes", "message"),
+    ("extra", "message"),
     [
-        ({"non_interactive": False}, "requires --non-interactive"),
-        ({"prompt": "hello"}, "cannot be combined"),
-        ({"prompt_file": Path("prompt.md")}, "cannot be combined"),
-        ({"prefix_file": Path("prefix.md")}, "cannot be combined"),
-        ({"trace": Path("trace.jsonl")}, "cannot be combined"),
+        ([], "--prompt-sequence-file requires --non-interactive"),
+        (["--prompt", "hello"], "cannot be combined with --prompt or --prompt-file"),
+        (["--prompt-file", "prompt.md"], "cannot be combined with --prompt or --prompt-file"),
+        (["--prefix-file", "prefix.md"], "cannot be combined with --prefix-file or --trace"),
+        (["--trace", "trace.jsonl"], "cannot be combined with --prefix-file or --trace"),
     ],
 )
-def test_stock_sequence_rejects_an_unsupported_option(
+def test_prompt_sequence_rejects_an_unsupported_option(
     tmp_path: Path,
-    changes: dict[str, object],
+    capsys: pytest.CaptureFixture[str],
+    extra: list[str],
     message: str,
 ) -> None:
-    from ds4py.errors import Ds4pyError
-
+    """The stock parser refuses every combination the sequence route cannot honour."""
     from satyrn_agent import cli
 
-    extension = cli.SatyrnAgentExtension()
-    args = _sequence_args(tmp_path / "prompts.json", **changes)
+    sequence_file = tmp_path / "prompts.json"
+    sequence_file.write_text('["first"]\n')
+    argv = ["--prompt-sequence-file", str(sequence_file), *extra]
+    if "--non-interactive" not in extra and message != "--prompt-sequence-file requires --non-interactive":
+        argv.insert(0, "--non-interactive")
 
-    with pytest.raises(Ds4pyError, match=re.escape(message)):
-        cli._run_stock_sequence(args, extension=extension, project_dir=tmp_path)
+    with pytest.raises(SystemExit) as error:
+        cli.main(argv, extension=cli.SatyrnAgentExtension())
+
+    assert error.value.code == 2
+    assert message in capsys.readouterr().err
 
 
 def test_stock_sequence_runs_the_sequence_in_one_runtime(
