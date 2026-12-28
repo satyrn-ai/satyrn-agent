@@ -405,6 +405,9 @@ An eval or controlled run can make this policy explicit:
   than the context window. The option requires `--context-strategy compaction`
   and is a configuration error with `--context-strategy rolling`. The value
   stays fixed for the run.
+- `--record-model-profile`: record the effective context window, output limit,
+  seed, sampling values, and thinking level in `configuration_effective`. The
+  default is off and keeps the payload unchanged.
 
 Relative paths stay inside the project directory. An absolute path, a missing
 path, or a path that leaves the project is a configuration error. Explicit
@@ -460,8 +463,10 @@ arm. It is selected only with the explicit CLI flag.
   booleans, and the relative `skill_paths` and `extension_paths`. When
   `--tool-allowlist` is selected, the payload also has the `tool_allowlist`
   list. When `--compaction-keep-recent-tokens` is selected, the payload also
-  has the `compaction_keep_recent_tokens` integer. Each field is absent when
-  its option is not selected.
+  has the `compaction_keep_recent_tokens` integer. When `--record-model-profile`
+  is selected, the payload also has the `model_profile` object with the
+  effective model settings. Each field is absent when its option is not
+  selected.
 - `capability_registered`: one line for each capability in the final runtime
   composition. The payload has the capability identifier, the class name
   (`capability_type`), and whether Pax receives the capability (`hosted`).

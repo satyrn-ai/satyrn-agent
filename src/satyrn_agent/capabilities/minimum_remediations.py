@@ -85,6 +85,7 @@ class RuntimeInputs:
     system_prefix: str | None = None
     tool_allowlist: tuple[str, ...] | None = None
     compaction_keep_recent_tokens: int | None = None
+    record_model_profile: bool = False
 
 
 from contextvars import ContextVar
@@ -304,10 +305,51 @@ def _capability_identifier(capability: AbstractCapability[object]) -> str:
     return type(capability).__name__
 
 
+_THINK_LEVEL_OFFSET = 1000
+_CUSTOM_THINK_LEVEL_MIN = _THINK_LEVEL_OFFSET + 1
+
+
+def _thinking_text(think: int) -> str:
+    """Return the stable public name of one resolved think mode."""
+    from ds4py import ThinkMode  # noqa: PLC0415 - Keep ds4-py imports at the runtime boundary.
+
+    names = {
+        int(ThinkMode.NONE): "off",
+        int(ThinkMode.LOW): "low",
+        int(ThinkMode.MEDIUM): "medium",
+        int(ThinkMode.HIGH): "high",
+        int(ThinkMode.MAX): "max",
+    }
+    if think in names:
+        return names[think]
+    if think >= _CUSTOM_THINK_LEVEL_MIN:
+        return f"level-{think - _THINK_LEVEL_OFFSET}"
+    return f"mode-{think}"
+
+
+def _effective_model_profile(model: DS4Model) -> dict[str, object]:
+    """Return the model settings that the opened engine and sampling owner use."""
+    sampling = model.sampling
+    engine = model.session.engine
+    return {
+        "context_window": engine.config.ctx,
+        "max_output_tokens": model.max_tokens,
+        "seed": sampling.seed,
+        "temperature": sampling.temperature,
+        "top_p": sampling.top_p,
+        "top_k": sampling.top_k,
+        "min_p": sampling.min_p,
+        "presence_penalty": sampling.presence_penalty,
+        "thinking": _thinking_text(engine.think),
+    }
+
+
 def emit_runtime_evidence(
     session: Session,
     inputs: RuntimeInputs,
     components: AgentComponents,
+    *,
+    model: DS4Model | None = None,
 ) -> None:
     """Emit the effective configuration and capability registration evidence."""
     configuration: dict[str, object] = {
@@ -321,6 +363,8 @@ def emit_runtime_evidence(
         configuration["tool_allowlist"] = list(inputs.tool_allowlist)
     if inputs.compaction_keep_recent_tokens is not None:
         configuration["compaction_keep_recent_tokens"] = inputs.compaction_keep_recent_tokens
+    if inputs.record_model_profile and model is not None:
+        configuration["model_profile"] = _effective_model_profile(model)
     session.emit("configuration_effective", **configuration)
     hosted_ids = {id(item) for item in components.hosted_components}
     for capability in components.components:
@@ -368,7 +412,7 @@ def install_runtime_inputs_hook() -> None:
             tool_profile=tool_profile,
         )
         components = apply_runtime_inputs(model, project_dir, components, inputs)
-        emit_runtime_evidence(model.session, inputs, components)
+        emit_runtime_evidence(model.session, inputs, components, model=model)
         return components
 
     runtime_module.__dict__["build_agent_components"] = build

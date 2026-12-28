@@ -118,6 +118,11 @@ class SatyrnAgentExtension:
             help="Retain N recent tokens after automatic compaction; the default uses the ds4-py tail budget.",
         )
         parser.add_argument(
+            "--record-model-profile",
+            action="store_true",
+            help="Record the effective model settings in configuration_effective; default off keeps the payload unchanged.",
+        )
+        parser.add_argument(
             "--version",
             action="version",
             version=__version__,
@@ -140,6 +145,7 @@ class SatyrnAgentExtension:
             system_prefix=args.system_prefix,
             tool_allowlist=_tool_allowlist(args.tool_allowlist),
             compaction_keep_recent_tokens=_keep_recent_tokens(args.compaction_keep_recent_tokens),
+            record_model_profile=args.record_model_profile,
         )
         self._runtime_inputs = inputs
         set_runtime_inputs(inputs)
@@ -161,7 +167,7 @@ class SatyrnAgentExtension:
         if not isinstance(inputs, RuntimeInputs):
             inputs = RuntimeInputs()
         result = apply_runtime_inputs(model, project_dir, components, inputs)
-        emit_runtime_evidence(model.session, inputs, result)
+        emit_runtime_evidence(model.session, inputs, result, model=model)
         return result
 
     def open_session(
