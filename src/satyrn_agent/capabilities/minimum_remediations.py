@@ -15,6 +15,7 @@ from pydantic_ai.capabilities import AbstractCapability, ModelInstructions
 from pydantic_ai_harness import RepoContext, Skills
 from pydantic_ai_harness.guardrails import GuardrailResult, ToolCallInfo, ToolGuardrail
 
+from satyrn_agent.capabilities.tool_allowlist import ToolAllowlist
 from satyrn_agent.errors import ConfigurationError
 
 if TYPE_CHECKING:
@@ -81,6 +82,7 @@ class RuntimeInputs:
     skill_paths: tuple[str, ...] = ()
     extension_paths: tuple[str, ...] = ()
     system_prefix: str | None = None
+    tool_allowlist: tuple[str, ...] | None = None
 
 
 from contextvars import ContextVar
@@ -240,6 +242,7 @@ def apply_runtime_inputs(
         or bool(inputs.skill_paths)
         or bool(inputs.extension_paths)
         or inputs.system_prefix is not None
+        or inputs.tool_allowlist is not None
     )
     if not changed:
         return components
@@ -267,6 +270,10 @@ def apply_runtime_inputs(
         extra = minimum_remediation_capabilities(model.session)
         all_components.extend(extra)
         hosted_components.extend(extra)
+    if inputs.tool_allowlist is not None:
+        allowlist = ToolAllowlist(allowed=inputs.tool_allowlist)
+        all_components.append(allowlist)
+        hosted_components.append(allowlist)
     instructions = components.instructions
     if inputs.system_prefix is not None:
         instructions = f"{inputs.system_prefix}\n\n{instructions}"
@@ -291,14 +298,16 @@ def emit_runtime_evidence(
     components: AgentComponents,
 ) -> None:
     """Emit the effective configuration and capability registration evidence."""
-    session.emit(
-        "configuration_effective",
-        remediations="minimum" if inputs.minimum_remediations else "none",
-        context_files=inputs.context_files,
-        skills=inputs.skills,
-        skill_paths=list(inputs.skill_paths),
-        extension_paths=list(inputs.extension_paths),
-    )
+    configuration: dict[str, object] = {
+        "remediations": "minimum" if inputs.minimum_remediations else "none",
+        "context_files": inputs.context_files,
+        "skills": inputs.skills,
+        "skill_paths": list(inputs.skill_paths),
+        "extension_paths": list(inputs.extension_paths),
+    }
+    if inputs.tool_allowlist is not None:
+        configuration["tool_allowlist"] = list(inputs.tool_allowlist)
+    session.emit("configuration_effective", **configuration)
     hosted_ids = {id(item) for item in components.hosted_components}
     for capability in components.components:
         session.emit(

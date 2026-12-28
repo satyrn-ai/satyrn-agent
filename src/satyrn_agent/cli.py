@@ -16,7 +16,7 @@ from ds4py.errors import Ds4pyError
 from . import __version__
 from .engine import SatyrnEngine
 from .engine import open as open_satyrn
-from .errors import SatyrnError
+from .errors import ConfigurationError, SatyrnError
 from .eval_events import emit_offload_evidence_on_run_start
 from .settings import configure_parser, resolve_config, resolve_settings
 
@@ -106,6 +106,12 @@ class SatyrnAgentExtension:
             help="Prepend text to the agent system instructions.",
         )
         parser.add_argument(
+            "--tool-allowlist",
+            default=None,
+            metavar="NAMES",
+            help="Expose only these comma-separated tools; the default keeps the profile tool set.",
+        )
+        parser.add_argument(
             "--version",
             action="version",
             version=__version__,
@@ -122,6 +128,7 @@ class SatyrnAgentExtension:
             skill_paths=tuple(args.skill),
             extension_paths=tuple(args.extension),
             system_prefix=args.system_prefix,
+            tool_allowlist=_tool_allowlist(args.tool_allowlist),
         )
         self._runtime_inputs = inputs
         set_runtime_inputs(inputs)
@@ -198,6 +205,17 @@ class SatyrnAgentExtension:
     def after_identity_change(self) -> None:
         if self._wrapper is not None:
             self._wrapper.controller.after_identity_change()
+
+
+def _tool_allowlist(value: str | None) -> tuple[str, ...] | None:
+    if value is None:
+        return None
+    names = tuple(name.strip() for name in value.split(","))
+    if any(not name for name in names):
+        raise ConfigurationError("--tool-allowlist must name non-empty comma-separated tools")
+    if len(set(names)) != len(names):
+        raise ConfigurationError("--tool-allowlist must not repeat a tool name")
+    return names
 
 
 def _run_pax(

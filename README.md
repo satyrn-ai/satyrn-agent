@@ -394,6 +394,11 @@ An eval or controlled run can make this policy explicit:
   Pydantic AI capabilities. The extension code runs with the agent's
   permissions, so review it with the case or project. No implicit extension
   discovery occurs.
+- `--tool-allowlist NAMES`: expose only the comma-separated tool names. The
+  default keeps every tool that the selected tool profile exposes. An empty or
+  repeated name is a configuration error. The tool list stays fixed for the
+  run. For example, `--tool-allowlist read_file,write_file,edit_file,run_command`
+  exposes only the four simple file and shell tools.
 
 Relative paths stay inside the project directory. An absolute path, a missing
 path, or a path that leaves the project is a configuration error. Explicit
@@ -446,7 +451,9 @@ arm. It is selected only with the explicit CLI flag.
 
 - `configuration_effective`: one line after runtime composition. The payload
   has the remediation mode (`remediations`), the `context_files` and `skills`
-  booleans, and the relative `skill_paths` and `extension_paths`.
+  booleans, and the relative `skill_paths` and `extension_paths`. When
+  `--tool-allowlist` is selected, the payload also has the `tool_allowlist`
+  list. The field is absent when no allowlist is selected.
 - `capability_registered`: one line for each capability in the final runtime
   composition. The payload has the capability identifier, the class name
   (`capability_type`), and whether Pax receives the capability (`hosted`).
