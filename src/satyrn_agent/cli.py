@@ -123,6 +123,11 @@ class SatyrnAgentExtension:
             help="Record the effective model settings in configuration_effective; default off keeps the payload unchanged.",
         )
         parser.add_argument(
+            "--completion-followups",
+            action="store_true",
+            help="Send capped Continue. prompts after empty replies or refused finishes; default off.",
+        )
+        parser.add_argument(
             "--version",
             action="version",
             version=__version__,
@@ -146,6 +151,7 @@ class SatyrnAgentExtension:
             tool_allowlist=_tool_allowlist(args.tool_allowlist),
             compaction_keep_recent_tokens=_keep_recent_tokens(args.compaction_keep_recent_tokens),
             record_model_profile=args.record_model_profile,
+            completion_followups=args.completion_followups,
         )
         self._runtime_inputs = inputs
         set_runtime_inputs(inputs)
@@ -291,6 +297,47 @@ def _read_prompt_sequence(path: Path) -> tuple[str, ...]:
     return tuple(prompts)
 
 
+def _run_completion_followups(
+    args: argparse.Namespace,
+    *,
+    extension: SatyrnAgentExtension,
+    project_dir: Path,
+) -> int:
+    from contextlib import nullcontext  # noqa: PLC0415
+
+    from ds4py.engine.prefix import load_prefix  # noqa: PLC0415
+    from ds4py.prefill_trace import PrefillTraceWriter  # noqa: PLC0415
+
+    from .completion_followups import run_with_completion_followups  # noqa: PLC0415
+
+    prompt = args.prompt
+    if args.prompt_file is not None:
+        prompt = args.prompt_file.read_bytes().decode("utf-8")
+    if prompt is None:
+        raise Ds4pyError("--completion-followups requires --prompt or --prompt-file")
+    extension_config = extension.resolve_extension_config(args, project_dir)
+    with agent_cli.open_runtime(
+        args,
+        project_dir,
+        read_only=args.read_only,
+        extension=extension,
+        extension_config=extension_config,
+    ) as runtime:
+        if args.prefix_file is not None:
+            runtime.load_prefix(load_prefix(args.prefix_file))
+        trace = (
+            PrefillTraceWriter(
+                runtime.model.session,
+                args.trace,
+                think=runtime.model.session.engine.think,
+            )
+            if args.trace is not None
+            else nullcontext()
+        )
+        with trace:
+            return asyncio.run(run_with_completion_followups(runtime, (prompt,), program=extension.program))
+
+
 def _run_stock_sequence(
     args: argparse.Namespace,
     *,
@@ -312,7 +359,18 @@ def _run_stock_sequence(
         extension=extension,
         extension_config=extension_config,
     ) as runtime:
+        if args.completion_followups:
+            from .completion_followups import run_with_completion_followups  # noqa: PLC0415
+
+            return asyncio.run(run_with_completion_followups(runtime, prompts, program=extension.program))
         return asyncio.run(_run_prompt_sequence(runtime, prompts, program=extension.program))
+
+
+def _validate_completion_followups(args: argparse.Namespace) -> None:
+    if args.completion_followups and args.ui == "pax":
+        raise Ds4pyError("--completion-followups is not supported with --ui pax")
+    if args.completion_followups and not args.non_interactive:
+        raise Ds4pyError("--completion-followups requires --non-interactive")
 
 
 def main(argv: list[str] | None = None, *, extension: SatyrnAgentExtension | None = None) -> int:
@@ -328,6 +386,7 @@ def main(argv: list[str] | None = None, *, extension: SatyrnAgentExtension | Non
         arg_parser.error("--non-interactive requires --prompt, --prompt-file, or --prompt-sequence-file")
     project_dir = Path.cwd()
     try:
+        _validate_completion_followups(args)
         if acp:
             args.ui = "pax"
             return _run_pax(args, extension=active, argv=arguments, acp=True)
@@ -335,6 +394,8 @@ def main(argv: list[str] | None = None, *, extension: SatyrnAgentExtension | Non
             return _run_pax(args, extension=active, argv=arguments)
         if args.prompt_sequence_file is not None:
             return _run_stock_sequence(args, extension=active, project_dir=project_dir)
+        if args.completion_followups:
+            return _run_completion_followups(args, extension=active, project_dir=project_dir)
         extension_config = active.resolve_extension_config(args, project_dir)
         return agent_cli.command(
             args,

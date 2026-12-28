@@ -17,6 +17,7 @@ from pydantic_ai_harness.guardrails import GuardrailResult, ToolCallInfo, ToolGu
 
 from satyrn_agent.capabilities.recent_context import RecentContextCompaction
 from satyrn_agent.capabilities.tool_allowlist import ToolAllowlist
+from satyrn_agent.completion_followups import completion_followups_payload
 from satyrn_agent.errors import ConfigurationError
 
 if TYPE_CHECKING:
@@ -86,6 +87,7 @@ class RuntimeInputs:
     tool_allowlist: tuple[str, ...] | None = None
     compaction_keep_recent_tokens: int | None = None
     record_model_profile: bool = False
+    completion_followups: bool = False
 
 
 from contextvars import ContextVar
@@ -365,6 +367,8 @@ def emit_runtime_evidence(
         configuration["compaction_keep_recent_tokens"] = inputs.compaction_keep_recent_tokens
     if inputs.record_model_profile and model is not None:
         configuration["model_profile"] = _effective_model_profile(model)
+    if inputs.completion_followups:
+        configuration["completion_followups"] = completion_followups_payload()
     session.emit("configuration_effective", **configuration)
     hosted_ids = {id(item) for item in components.hosted_components}
     for capability in components.components:

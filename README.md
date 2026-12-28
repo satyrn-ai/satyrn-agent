@@ -408,6 +408,12 @@ An eval or controlled run can make this policy explicit:
 - `--record-model-profile`: record the effective context window, output limit,
   seed, sampling values, and thinking level in `configuration_effective`. The
   default is off and keeps the payload unchanged.
+- `--completion-followups`: run a capped follow-up rule for non-interactive
+  runs. Send `Continue.` up to three times after an empty reply, a printed tool
+  call, or a printed `<tool_call>` block. Send `Continue.` once after a
+  `finish_refused` event. Send one skip-questions prompt when the reply ends
+  with `?`. The default is off. Interactive runs and `--ui pax` reject the
+  option. `--prompt-sequence-file` applies the caps to each prompt.
 
 Relative paths stay inside the project directory. An absolute path, a missing
 path, or a path that leaves the project is a configuration error. Explicit
@@ -465,8 +471,14 @@ arm. It is selected only with the explicit CLI flag.
   list. When `--compaction-keep-recent-tokens` is selected, the payload also
   has the `compaction_keep_recent_tokens` integer. When `--record-model-profile`
   is selected, the payload also has the `model_profile` object with the
-  effective model settings. Each field is absent when its option is not
-  selected.
+  effective model settings. When `--completion-followups` is selected, the
+  payload also has the `completion_followups` object with the caps and prompt
+  text. Each field is absent when its option is not selected.
+- `completion_check`: one line after each agent reply when
+  `--completion-followups` is selected. The payload has `reason`, one of
+  `complete`, `empty_reply`, `refused_finish`, or `question`.
+- `completion_followup`: one line when a follow-up prompt is sent. The payload
+  has `reason`, `prompt`, and the one-based `count` for that reason.
 - `capability_registered`: one line for each capability in the final runtime
   composition. The payload has the capability identifier, the class name
   (`capability_type`), and whether Pax receives the capability (`hosted`).
