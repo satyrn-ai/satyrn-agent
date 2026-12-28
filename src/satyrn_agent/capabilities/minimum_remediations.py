@@ -15,6 +15,11 @@ from pydantic_ai.capabilities import AbstractCapability, ModelInstructions
 from pydantic_ai_harness import RepoContext, Skills
 from pydantic_ai_harness.guardrails import GuardrailResult, ToolCallInfo, ToolGuardrail
 
+from satyrn_agent.capabilities.acceptance import (
+    GOAL_OUTPUT_RETRIES,
+    acceptance_capabilities,
+    acceptance_configuration,
+)
 from satyrn_agent.capabilities.recent_context import RecentContextCompaction
 from satyrn_agent.capabilities.tool_allowlist import ToolAllowlist
 from satyrn_agent.completion_followups import completion_followups_payload
@@ -88,6 +93,11 @@ class RuntimeInputs:
     compaction_keep_recent_tokens: int | None = None
     record_model_profile: bool = False
     completion_followups: bool = False
+    require_verification: bool = False
+    acceptance_goal: bool = False
+    acceptance_file: str | None = None
+    acceptance_sha256: str | None = None
+    acceptance_command: tuple[str, ...] = ()
 
 
 from contextvars import ContextVar
@@ -232,6 +242,58 @@ def _load_extension_capabilities(project_dir: Path, value: str) -> tuple[Abstrac
     return tuple(capabilities)
 
 
+def _acceptance_requested(inputs: RuntimeInputs) -> bool:
+    """Return whether one arm selects the acceptance verification policy."""
+    return inputs.require_verification or inputs.acceptance_goal
+
+
+def _apply_acceptance_policy(
+    model: DS4Model,
+    project: Path,
+    inputs: RuntimeInputs,
+    all_components: list[AbstractCapability[object]],
+    hosted_components: list[AbstractCapability[object]],
+) -> None:
+    """Append the acceptance gate capabilities when one policy flag is on."""
+    if not _acceptance_requested(inputs):
+        return
+    acceptance = acceptance_capabilities(model.session, project, inputs)
+    all_components.extend(acceptance)
+    hosted_components.extend(acceptance)
+
+
+def _inputs_changed(inputs: RuntimeInputs) -> bool:
+    """Return whether one runtime input value changes the default composition."""
+    return bool(
+        inputs.minimum_remediations
+        or not inputs.context_files
+        or not inputs.skills
+        or inputs.skill_paths
+        or inputs.extension_paths
+        or inputs.system_prefix is not None
+        or inputs.tool_allowlist is not None
+        or inputs.compaction_keep_recent_tokens is not None
+        or _acceptance_requested(inputs)
+    )
+
+
+def _build_agent(
+    model: DS4Model,
+    capabilities: list[AbstractCapability[object]],
+    instructions: str,
+    inputs: RuntimeInputs,
+) -> Agent[object, str]:
+    """Build the one agent with the configured output retry budget."""
+    if inputs.acceptance_goal:
+        return Agent(
+            model,
+            capabilities=capabilities,
+            instructions=instructions,
+            retries={"output": GOAL_OUTPUT_RETRIES},
+        )
+    return Agent(model, capabilities=capabilities, instructions=instructions)
+
+
 def apply_runtime_inputs(
     model: DS4Model,
     project_dir: str | Path,
@@ -240,17 +302,7 @@ def apply_runtime_inputs(
 ) -> AgentComponents:
     """Apply inputs, discovery policy, and remediation capabilities to one runtime."""
     project = Path(project_dir)
-    changed = (
-        inputs.minimum_remediations
-        or not inputs.context_files
-        or not inputs.skills
-        or bool(inputs.skill_paths)
-        or bool(inputs.extension_paths)
-        or inputs.system_prefix is not None
-        or inputs.tool_allowlist is not None
-        or inputs.compaction_keep_recent_tokens is not None
-    )
-    if not changed:
+    if not _inputs_changed(inputs):
         return components
     all_components = list(components.components)
     hosted_components = list(components.hosted_components)
@@ -289,13 +341,14 @@ def apply_runtime_inputs(
         hosted_components = [compactor if item is old_compactor else item for item in hosted_components]
         components.compactor = compactor
         model.context_owner = compactor
+    _apply_acceptance_policy(model, project, inputs, all_components, hosted_components)
     instructions = components.instructions
     if inputs.system_prefix is not None:
         instructions = f"{inputs.system_prefix}\n\n{instructions}"
     components.components = all_components
     components.hosted_components = hosted_components
     components.instructions = instructions
-    components.agent = Agent(model, capabilities=all_components, instructions=instructions)
+    components.agent = _build_agent(model, all_components, instructions, inputs)
     return components
 
 
@@ -369,6 +422,8 @@ def emit_runtime_evidence(
         configuration["model_profile"] = _effective_model_profile(model)
     if inputs.completion_followups:
         configuration["completion_followups"] = completion_followups_payload()
+    if _acceptance_requested(inputs):
+        configuration["acceptance_verification"] = acceptance_configuration(inputs)
     session.emit("configuration_effective", **configuration)
     hosted_ids = {id(item) for item in components.hosted_components}
     for capability in components.components:

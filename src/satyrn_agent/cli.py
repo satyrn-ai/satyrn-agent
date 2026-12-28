@@ -128,6 +128,35 @@ class SatyrnAgentExtension:
             help="Send capped Continue. prompts after empty replies or refused finishes; default off.",
         )
         parser.add_argument(
+            "--require-verification",
+            action="store_true",
+            help="Send the agent back to verify edits before it finishes; default off.",
+        )
+        parser.add_argument(
+            "--acceptance-goal",
+            action="store_true",
+            help="Require the declared acceptance check before accepting a final answer; default off.",
+        )
+        parser.add_argument(
+            "--acceptance-file",
+            default=None,
+            metavar="PATH",
+            help="The case-declared public acceptance check file below the project.",
+        )
+        parser.add_argument(
+            "--acceptance-sha256",
+            default=None,
+            metavar="HEX",
+            help="The approved SHA-256 digest of the acceptance check file.",
+        )
+        parser.add_argument(
+            "--acceptance-command",
+            action="append",
+            default=[],
+            metavar="TOKEN",
+            help="One token of the case-declared acceptance command; repeat the flag.",
+        )
+        parser.add_argument(
             "--version",
             action="version",
             version=__version__,
@@ -135,11 +164,24 @@ class SatyrnAgentExtension:
         )
 
     def resolve_extension_config(self, args: argparse.Namespace, project_dir: Path) -> object:
+        from .capabilities.acceptance import validate_acceptance_declaration  # noqa: PLC0415
         from .capabilities.minimum_remediations import RuntimeInputs, set_runtime_inputs  # noqa: PLC0415
 
         if args.compaction_keep_recent_tokens is not None and args.context_strategy == "rolling":
             raise ConfigurationError(
                 "--compaction-keep-recent-tokens is supported only with --context-strategy compaction"
+            )
+        acceptance_command = tuple(args.acceptance_command)
+        acceptance_policy = args.require_verification or args.acceptance_goal
+        acceptance_declaration = (
+            args.acceptance_file is not None or args.acceptance_sha256 is not None or bool(acceptance_command)
+        )
+        if acceptance_policy or acceptance_declaration:
+            validate_acceptance_declaration(
+                project_dir,
+                file=args.acceptance_file,
+                sha256=args.acceptance_sha256,
+                command=acceptance_command,
             )
         inputs = RuntimeInputs(
             minimum_remediations=args.remediations == "minimum",
@@ -152,6 +194,11 @@ class SatyrnAgentExtension:
             compaction_keep_recent_tokens=_keep_recent_tokens(args.compaction_keep_recent_tokens),
             record_model_profile=args.record_model_profile,
             completion_followups=args.completion_followups,
+            require_verification=args.require_verification,
+            acceptance_goal=args.acceptance_goal,
+            acceptance_file=args.acceptance_file,
+            acceptance_sha256=args.acceptance_sha256,
+            acceptance_command=acceptance_command,
         )
         self._runtime_inputs = inputs
         set_runtime_inputs(inputs)
