@@ -101,6 +101,11 @@ class SatyrnAgentExtension:
             help="Load one explicit Python capability extension below the project directory.",
         )
         parser.add_argument(
+            "--system-prefix",
+            default=None,
+            help="Prepend text to the agent system instructions.",
+        )
+        parser.add_argument(
             "--version",
             action="version",
             version=__version__,
@@ -116,6 +121,7 @@ class SatyrnAgentExtension:
             skills=not args.no_skills,
             skill_paths=tuple(args.skill),
             extension_paths=tuple(args.extension),
+            system_prefix=args.system_prefix,
         )
         self._runtime_inputs = inputs
         set_runtime_inputs(inputs)

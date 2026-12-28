@@ -387,6 +387,7 @@ An eval or controlled run can make this policy explicit:
 - `--no-skills`: disable automatic skill discovery.
 - `--skill PATH`: load one explicit skill directory below the project
   directory. Use it with `--no-skills` to load only the named directory.
+- `--system-prefix TEXT`: prepend text to the agent's system instructions.
 - `--extension PATH`: load one explicit Python capability extension below the
   project directory. The file must define
   `capabilities(project_dir: Path) -> Sequence[AbstractCapability]` and return

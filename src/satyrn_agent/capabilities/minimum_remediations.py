@@ -80,6 +80,7 @@ class RuntimeInputs:
     skills: bool = True
     skill_paths: tuple[str, ...] = ()
     extension_paths: tuple[str, ...] = ()
+    system_prefix: str | None = None
 
 
 from contextvars import ContextVar
@@ -238,6 +239,7 @@ def apply_runtime_inputs(
         or not inputs.skills
         or bool(inputs.skill_paths)
         or bool(inputs.extension_paths)
+        or inputs.system_prefix is not None
     )
     if not changed:
         return components
@@ -265,9 +267,13 @@ def apply_runtime_inputs(
         extra = minimum_remediation_capabilities(model.session)
         all_components.extend(extra)
         hosted_components.extend(extra)
+    instructions = components.instructions
+    if inputs.system_prefix is not None:
+        instructions = f"{inputs.system_prefix}\n\n{instructions}"
     components.components = all_components
     components.hosted_components = hosted_components
-    components.agent = Agent(model, capabilities=all_components, instructions=components.instructions)
+    components.instructions = instructions
+    components.agent = Agent(model, capabilities=all_components, instructions=instructions)
     return components
 
 

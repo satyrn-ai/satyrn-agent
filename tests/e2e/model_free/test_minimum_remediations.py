@@ -595,3 +595,44 @@ def test_extension_compose_capabilities_applies_inputs_and_emits_evidence(
         and cast("dict[str, object]", record["payload"])["capability"] == "minimum_remediations_guard"
         for record in records
     )
+
+
+def test_runtime_inputs_prepend_system_prefix(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    with open_harness(
+        tmp_path,
+        native_for("answer"),
+        ["--dflash", "off", "--nothink", "--system-prefix", "ROLE SENTENCE."],
+        monkeypatch,
+    ) as arm:
+        assert arm.runtime.components.instructions.startswith("ROLE SENTENCE.\n\n")
+
+
+def test_set_runtime_inputs_is_noop_when_capability_seam_exists(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from satyrn_agent.capabilities import minimum_remediations
+
+    monkeypatch.setattr(minimum_remediations, "_supports_capability_hook", lambda: True)
+    minimum_remediations.set_runtime_inputs(minimum_remediations.RuntimeInputs(minimum_remediations=True))
+
+
+def test_extension_compose_capabilities_defaults_without_resolved_inputs(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    with open_harness(
+        tmp_path,
+        native_for("answer"),
+        ["--dflash", "off", "--nothink"],
+        monkeypatch,
+    ) as harness:
+        harness.extension._runtime_inputs = None
+        result = harness.extension.compose_capabilities(
+            harness.runtime.model,
+            tmp_path,
+            harness.runtime.components,
+        )
+        assert result.instructions == harness.runtime.components.instructions
