@@ -112,6 +112,12 @@ class SatyrnAgentExtension:
             help="Expose only these comma-separated tools; the default keeps the profile tool set.",
         )
         parser.add_argument(
+            "--compaction-keep-recent-tokens",
+            default=None,
+            metavar="N",
+            help="Retain N recent tokens after automatic compaction; the default uses the ds4-py tail budget.",
+        )
+        parser.add_argument(
             "--version",
             action="version",
             version=__version__,
@@ -121,6 +127,10 @@ class SatyrnAgentExtension:
     def resolve_extension_config(self, args: argparse.Namespace, project_dir: Path) -> object:
         from .capabilities.minimum_remediations import RuntimeInputs, set_runtime_inputs  # noqa: PLC0415
 
+        if args.compaction_keep_recent_tokens is not None and args.context_strategy == "rolling":
+            raise ConfigurationError(
+                "--compaction-keep-recent-tokens is supported only with --context-strategy compaction"
+            )
         inputs = RuntimeInputs(
             minimum_remediations=args.remediations == "minimum",
             context_files=not args.no_context_files,
@@ -129,6 +139,7 @@ class SatyrnAgentExtension:
             extension_paths=tuple(args.extension),
             system_prefix=args.system_prefix,
             tool_allowlist=_tool_allowlist(args.tool_allowlist),
+            compaction_keep_recent_tokens=_keep_recent_tokens(args.compaction_keep_recent_tokens),
         )
         self._runtime_inputs = inputs
         set_runtime_inputs(inputs)
@@ -205,6 +216,18 @@ class SatyrnAgentExtension:
     def after_identity_change(self) -> None:
         if self._wrapper is not None:
             self._wrapper.controller.after_identity_change()
+
+
+def _keep_recent_tokens(value: str | None) -> int | None:
+    if value is None:
+        return None
+    try:
+        number = int(value)
+    except ValueError as error:
+        raise ConfigurationError("--compaction-keep-recent-tokens must be a positive integer") from error
+    if number < 1:
+        raise ConfigurationError("--compaction-keep-recent-tokens must be a positive integer")
+    return number
 
 
 def _tool_allowlist(value: str | None) -> tuple[str, ...] | None:
