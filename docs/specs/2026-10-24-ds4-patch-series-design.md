@@ -87,7 +87,7 @@ CUDA-only, so the Metal gate does not apply to them. The gate for those five was
 Qwen3.8-27B-Q4_K_M.gguf bash tests/ds4_e2e_test.sh` on an Apple M4 Max: the
 CUDA additions left the Metal paths working, which is what adoption required.
 
-`ds4-check --model qwen35` applies all 113 patches onto a pristine clone of the
+`ds4-check --model qwen35` applies all 87 patches onto a pristine clone of the
 pin, and the reconstructed tree matches `.ds4/tree` byte for byte in every file
 the series touches.
 
@@ -116,9 +116,10 @@ files.
 
 `patches/qwen35/0056`-`0062` and `0064` extend the same model directory with
 the Bonsai 2.5 ternary checkpoint path on CUDA. `0065` keeps the shared
-device-capability API linkable on ROCm. `0066`-`0102` add the CUDA decode-parity
-and performance work. `0103`-`0113` add the Metal product, MTP defaults and
-integration fixes detailed in §2.4.
+device-capability API linkable on ROCm. `0066`-`0074` add the CUDA decode-parity
+and performance work. `0075` stages session payloads under `TMPDIR`.
+`0076`-`0087` add the Metal product, MTP defaults and integration fixes
+detailed in §2.4.
 
 | File | Patch | Carried commits | Upstream | Status |
 | --- | --- | --- | --- | --- |
@@ -141,9 +142,9 @@ the final RTX 3090 run also passed all five qwen35 native suites and the full
 serial Qwen behavioral prompt set against the approved target identity. Metal
 and Qwen DFlash acceptance remain outside this CUDA adoption.
 
-`ds4-check --model qwen35` applies all 113 patches onto a pristine clone of the
+`ds4-check --model qwen35` applies all 87 patches onto a pristine clone of the
 pin. The reconstruction is byte-identical to the editable tree for every touched
-file, `0062`-`0113` included. Exported patch subjects use stable `[PATCH n]`
+file, `0062`-`0087` included. Exported patch subjects use stable `[PATCH n]`
 headers without a series total.
 
 ### 2.3 Stock Qwen4-35B on Metal
@@ -224,9 +225,10 @@ live regression passes on the Mac Studio, but the mandatory datacenter/
 Blackwell CUDA AUTO `3/0.1` live gate remains pending on matching hardware, so
 the Bonsai design status must not become `Implemented` yet. Patch `0079` folds
 the native contract documentation correction and accepted-draft cache-position
-fix into the final Metal patch and carries the standard trailers. Main patch `0075` stages session payloads under `TMPDIR`. The
-generated series now contains 87 qwen35 patches; export refreshes generated `From` and
-stable `[PATCH n]` headers without hand-editing or renumbering earlier work.
+fix into the final Metal patch and carries the standard trailers. Main patch `0075` stages session payloads under `TMPDIR`. The generated
+series now contains 87 qwen35 patches. Each export refreshes generated `From`
+and stable `[PATCH n]` headers without hand-editing or renumbering earlier
+work.
 
 ## 3. Goals, non-goals, anti-goals
 
