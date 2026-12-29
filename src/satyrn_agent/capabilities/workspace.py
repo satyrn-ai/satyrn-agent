@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING, override
 
 from ds4py import runtime as ds4_runtime
 from ds4py.capabilities.file_system import DS4FileSystem
+from ds4py.capabilities.pi_profile import PiProfile
 from pydantic_ai import Agent
 from pydantic_ai.capabilities import LocalWorkspace
 from pydantic_ai.exceptions import ModelRetry
@@ -111,6 +112,14 @@ class SatyrnFileSystem(DS4FileSystem):
         return _WorkspacePathToolset(super().get_toolset())
 
 
+class SatyrnPiProfile(PiProfile):
+    """Apply leading-slash path normalization to the four Pi file tools."""
+
+    @override
+    def get_toolset(self) -> AbstractToolset[object]:
+        return _WorkspacePathToolset(super().get_toolset())
+
+
 class SatyrnWorkspaceOverflowStore(WorkspaceOverflowStore):
     """Read spill handles that name either a full host path or a workspace-relative path."""
 
@@ -162,33 +171,47 @@ def _replace_tool_limits(item: ToolOutputLimits) -> ToolOutputLimits:
     return replace(item, store=SatyrnWorkspaceOverflowStore(workspace=owner))
 
 
-def _replace_capability(item: AbstractCapability[object]) -> AbstractCapability[object]:
+def _replace_local_workspace(item: LocalWorkspace) -> LocalWorkspace:
     if isinstance(item, SatyrnLocalWorkspace):
         return item
+    return SatyrnLocalWorkspace(
+        working_dir=item.working_dir,
+        read_only=item.read_only,
+        authority=item.authority,
+        path_authority=item.path_authority,
+        env=item.env,
+        id=item.id,
+    )
+
+
+def _replace_pi_profile(item: PiProfile, project_dir: str | Path) -> PiProfile:
+    if isinstance(item, SatyrnPiProfile):
+        return item
+    return SatyrnPiProfile(project_dir)
+
+
+def _replace_capability(item: AbstractCapability[object], project_dir: str | Path) -> AbstractCapability[object]:
     if isinstance(item, LocalWorkspace):
-        return SatyrnLocalWorkspace(
-            working_dir=item.working_dir,
-            read_only=item.read_only,
-            authority=item.authority,
-            path_authority=item.path_authority,
-            env=item.env,
-            id=item.id,
-        )
+        return _replace_local_workspace(item)
     if isinstance(item, DS4FileSystem):
         return _replace_file_system(item)
+    if isinstance(item, PiProfile):
+        return _replace_pi_profile(item, project_dir)
     if isinstance(item, ToolOutputLimits):
         return _replace_tool_limits(item)
     return item
 
 
-def repair_agent_components(components: AgentComponents, model: Model[object]) -> AgentComponents:
+def repair_agent_components(
+    components: AgentComponents, model: Model[object], project_dir: str | Path
+) -> AgentComponents:
     """Replace workspace, file system, and spill capabilities, then rebuild the agent."""
     cache: dict[int, AbstractCapability[object]] = {}
 
     def mapped(item: AbstractCapability[object]) -> AbstractCapability[object]:
         key = id(item)
         if key not in cache:
-            cache[key] = _replace_capability(item)
+            cache[key] = _replace_capability(item, project_dir)
         return cache[key]
 
     all_items = [mapped(item) for item in components.components]
@@ -228,7 +251,7 @@ def install_workspace_runtime() -> None:
             context=context,
             tool_profile=tool_profile,
         )
-        return repair_agent_components(components, model)
+        return repair_agent_components(components, model, project_dir)
 
     setattr(build_components, _HOOK_MARKER, True)
     ds4_runtime.build_agent_components = build_components  # ty: ignore[invalid-assignment] - Satyrn composition hook.

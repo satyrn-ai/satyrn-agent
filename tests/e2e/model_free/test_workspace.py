@@ -12,6 +12,7 @@ import pytest
 from ds4py import runtime as ds4_runtime
 from ds4py.agent import AgentComponents
 from ds4py.capabilities.file_system import DS4FileSystem
+from ds4py.capabilities.pi_profile import PiProfile
 from pydantic_ai import Agent
 from pydantic_ai.capabilities import AbstractCapability, LocalWorkspace
 from pydantic_ai.messages import ModelMessage, ModelRequest, ModelResponse, TextPart, ToolCallPart, ToolReturnPart
@@ -170,7 +171,7 @@ def test_search_files_uses_tmpdir_in_restricted_child_shell(tmp_path: Path, monk
     monkeypatch.setattr(fs_toolset, "run_ripgrep", no_ripgrep)
     model = _scripted_model([("search_files", {"pattern": "needle_alpha", "path": "."})])
     components = _stock_components(model, project)
-    repaired = repair_agent_components(components, model)
+    repaired = repair_agent_components(components, model, tmp_path)
 
     texts = asyncio.run(_agent_texts(repaired.agent))
     joined = "\n".join(texts)
@@ -291,7 +292,7 @@ def test_spill_file_is_readable_through_read_file_and_store_handle(tmp_path: Pat
     components = _stock_components(model, project, limits=limits)
     components.components = [LocalWorkspace(str(project)), files, limits]
     components.hosted_components = list(components.components[:2])
-    repaired = repair_agent_components(components, model)
+    repaired = repair_agent_components(components, model, tmp_path)
     repaired_limits = next(item for item in repaired.components if isinstance(item, ToolOutputLimits))
     assert next(iter(repaired_limits.bands)).over == 200
 
@@ -385,7 +386,7 @@ def test_repair_agent_components_preserves_custom_stores_and_idempotence(
         already_ws,
     ]
     components.hosted_components = [ws_item, custom_store_limits]
-    repaired = repair_agent_components(components, model)
+    repaired = repair_agent_components(components, model, tmp_path)
     assert repaired is components
     assert repaired.hosted_components[0] is repaired.components[0]
     assert isinstance(repaired.components[0], SatyrnLocalWorkspace)
@@ -398,7 +399,7 @@ def test_repair_agent_components_preserves_custom_stores_and_idempotence(
     assert repaired.components[3] is local_file_limits
     assert repaired.components[4] is already_ws
 
-    twice = repair_agent_components(repaired, model)
+    twice = repair_agent_components(repaired, model, tmp_path)
     assert twice.components == repaired.components
 
 
@@ -484,7 +485,7 @@ def test_external_skills_repo_context_and_host_resolve_survive_repair(tmp_path: 
         Skills(directories=[str(external_skills)], missing_directories="skip"),
         RepoContext(),
     ]
-    repaired = repair_agent_components(components, model)
+    repaired = repair_agent_components(components, model, tmp_path)
     ws_cap = next(item for item in repaired.components if isinstance(item, LocalWorkspace))
     wb = ws_cap.get_workspace(cast("RunContext[object]", SimpleNamespace()), ref=None)
     assert wb is not None
@@ -510,6 +511,31 @@ def test_external_skills_repo_context_and_host_resolve_survive_repair(tmp_path: 
     texts = asyncio.run(_run_texts(run_model, [ws_cap, files]))
     assert len(texts) == 1
     assert "needle_alpha = 1" in texts[0]
+
+
+def test_pi_profile_leading_slash_read_and_edit_through_repair(tmp_path: Path) -> None:
+
+    project = tmp_path / "ws"
+    project.mkdir()
+    (project / "app.py").write_text("needle_alpha = 1\n")
+
+    model = _scripted_model(
+        [
+            ("read", {"path": "/app.py"}),
+            ("edit", {"path": "/app.py", "edits": [{"oldText": "needle_alpha = 1", "newText": "needle_alpha = 2"}]}),
+        ]
+    )
+    ws_item = LocalWorkspace(str(project))
+    pi = PiProfile(project)
+    components = _stock_components(model, project)
+    components.components = [ws_item, pi]
+    components.hosted_components = [ws_item]
+    repaired = repair_agent_components(components, model, project)
+    again = repair_agent_components(repaired, model, project)
+    assert again.components[1] is repaired.components[1]
+    texts = asyncio.run(_agent_texts(repaired.agent))
+    assert any("needle_alpha = 1" in item for item in texts)
+    assert (project / "app.py").read_text() == "needle_alpha = 2\n"
 
 
 def test_normalize_workspace_absolute_helper_edges() -> None:
