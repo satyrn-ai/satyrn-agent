@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import asyncio
 import os
-import posixpath
 import re
 import shutil
 from pathlib import Path
@@ -25,8 +24,8 @@ from pydantic_ai_harness.file_system._ripgrep import RipgrepNotFoundError
 from pydantic_ai_harness.tool_output_limits import Band, LocalFileOverflowStore, Spill, WorkspaceOverflowStore
 
 from satyrn_agent.capabilities.workspace import (
+    SatyrnFileSystem,
     SatyrnLocalWorkspace,
-    SatyrnWorkspace,
     SatyrnWorkspaceOverflowStore,
     child_shell_env,
     install_workspace_runtime,
@@ -115,7 +114,7 @@ async def _agent_texts(agent: Agent[object, str]) -> list[str]:
 
 
 async def _run_texts(model: FunctionModel, capabilities: list[AbstractCapability[object]]) -> list[str]:
-    return await _agent_texts(Agent(model, capabilities=capabilities, instructions="test"))
+    return await _agent_texts(Agent(model, capabilities=capabilities, instructions="test", retries=10))
 
 
 def test_child_shell_receives_tmpdir_and_mktemp_uses_it(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -185,6 +184,8 @@ def test_search_files_uses_tmpdir_in_restricted_child_shell(tmp_path: Path, monk
     [
         ("read_file", {"path": "/app.py"}, "needle_alpha"),
         ("read_file", {"path": "/sub/file.py"}, "needle_beta"),
+        ("read_file", {"path": "app.py"}, "needle_alpha"),
+        ("search_files", {"pattern": "needle_alpha"}, "needle_alpha"),
         ("search_files", {"path": "/app.py", "pattern": "needle_alpha"}, "needle_alpha"),
         ("search_files", {"path": "/sub/file.py", "pattern": "needle_beta"}, "needle_beta"),
         ("search_files", {"path": "/sub", "pattern": "needle_beta"}, "needle_beta"),
@@ -199,7 +200,7 @@ def test_leading_slash_paths_resolve_in_native_file_tools(
     (project / "sub" / "file.py").write_text("needle_beta = 2\n")
 
     cap = SatyrnLocalWorkspace(str(project))
-    files = DS4FileSystem(tools=list(_TOOLS), root_dir=str(project), max_read_lines=160)
+    files = SatyrnFileSystem(tools=list(_TOOLS), root_dir=str(project), max_read_lines=160)
     model = _scripted_model([(tool_name, args)])
     texts = asyncio.run(_run_texts(model, [cap, files]))
     assert len(texts) == 1
@@ -213,7 +214,7 @@ def test_absolute_path_inside_workspace_is_not_double_prefixed(tmp_path: Path) -
     (project / "app.py").write_text("unique_inside_value = 42\n")
     cap = SatyrnLocalWorkspace(str(project))
     model = _scripted_model([("read_file", {"path": str(project / "app.py")})])
-    files = DS4FileSystem(tools=["read_file"], root_dir=str(project))
+    files = SatyrnFileSystem(tools=["read_file"], root_dir=str(project))
     texts = asyncio.run(_run_texts(model, [cap, files]))
     assert len(texts) == 1
     assert "unique_inside_value = 42" in texts[0]
@@ -225,6 +226,7 @@ def test_workspace_escape_and_host_absolute_paths_are_rejected_safely(tmp_path: 
     (project / "app.py").write_text("safe content\n")
     secret = tmp_path / "outside_secret.txt"
     secret.write_text("TOP_SECRET_OUTSIDE_TOKEN\n")
+    (project / "link_out").symlink_to(secret)
     host_passwd = Path("/etc/passwd").read_text()[:200]
 
     cap = SatyrnLocalWorkspace(str(project))
@@ -233,33 +235,20 @@ def test_workspace_escape_and_host_absolute_paths_are_rejected_safely(tmp_path: 
         [
             ("read_file", {"path": "/../outside_secret.txt"}),
             ("search_files", {"pattern": "TOP_SECRET", "path": "/../outside_secret.txt"}),
+            ("read_file", {"path": "/link_out"}),
             ("read_file", {"path": "/etc/passwd"}),
             ("search_files", {"pattern": "root", "path": "/etc/passwd"}),
         ]
     )
     texts = asyncio.run(_run_texts(model, [cap, files]))
-    assert len(texts) == 4
+    assert len(texts) == 5
     joined = "\n".join(texts)
     assert "TOP_SECRET_OUTSIDE_TOKEN" not in joined
     assert host_passwd not in joined
     assert "root:x:0:0:" not in joined
 
-    workspace = SatyrnWorkspace(Workspace(LocalWorkspaceBackend(str(project))))
     with pytest.raises(PermissionError):
-        asyncio.run(workspace.resolve("/../outside_secret.txt"))
-
-
-def test_satyrn_workspace_resolve_direct_branches(tmp_path: Path) -> None:
-    project = tmp_path / "ws"
-    project.mkdir()
-    root = str(project.resolve())
-    workspace = SatyrnWorkspace(Workspace(LocalWorkspaceBackend(str(project))))
-
-    assert asyncio.run(workspace.resolve("/app.py")) == posixpath.join(root, "app.py")
-    assert asyncio.run(workspace.resolve("/")) == root
-    assert asyncio.run(workspace.resolve(root)) == root
-    assert asyncio.run(workspace.resolve("rel.py")) == posixpath.join(root, "rel.py")
-    assert asyncio.run(workspace.resolve("rel.py", base=root)) == posixpath.join(root, "rel.py")
+        normalize_workspace_absolute("/../outside_secret.txt", str(project.resolve()))
 
 
 def test_spill_file_is_readable_through_read_file_and_store_handle(tmp_path: Path) -> None:
@@ -270,7 +259,7 @@ def test_spill_file_is_readable_through_read_file_and_store_handle(tmp_path: Pat
 
     custom_band = [Band(over=200, action=Spill())]
     limits = ToolOutputLimits(bands=custom_band)
-    files = DS4FileSystem(tools=["read_file"], root_dir=str(project), max_read_lines=160, max_read_chars=50_000)
+    files = SatyrnFileSystem(tools=["read_file"], root_dir=str(project), max_read_lines=160, max_read_chars=50_000)
     holder: dict[str, str] = {}
 
     def spill_then_handle(messages: list[ModelMessage], _info: AgentInfo) -> ModelResponse:
@@ -316,7 +305,7 @@ def test_workspace_overflow_store_read_handle_forms(tmp_path: Path) -> None:
     project = tmp_path / "ws"
     project.mkdir()
     store = SatyrnWorkspaceOverflowStore()
-    workspace = SatyrnWorkspace(Workspace(LocalWorkspaceBackend(str(project))))
+    workspace = Workspace(LocalWorkspaceBackend(str(project)))
 
     async def exercise() -> None:
         handle = await store.write(workspace, "run/call.0", b"spill-bytes")
@@ -329,6 +318,8 @@ def test_workspace_overflow_store_read_handle_forms(tmp_path: Path) -> None:
         assert await store.read(workspace, "run/call.0") == b"spill-bytes"
         owned_store = SatyrnWorkspaceOverflowStore(workspace=workspace)
         assert await owned_store.read(workspace, leading_handle) == b"spill-bytes"
+        backend_store = SatyrnWorkspaceOverflowStore(workspace=LocalWorkspaceBackend(str(project)))
+        assert await backend_store.read(workspace, leading_handle) == b"spill-bytes"
 
         with pytest.raises(PermissionError):
             await store.read(workspace, "/../outside")
@@ -354,13 +345,15 @@ def test_child_shell_env_preserves_explicit_tmpdir(monkeypatch: pytest.MonkeyPat
 def test_local_workspace_get_workspace_paths_and_policies(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("TMPDIR", str(tmp_path))
     plain = SatyrnLocalWorkspace(str(tmp_path))
-    wrapped_plain = plain.get_workspace(cast("RunContext[object]", SimpleNamespace()), ref=None)
-    assert isinstance(wrapped_plain, SatyrnWorkspace)
-    assert wrapped_plain.read_only is False
+    backend_plain = plain.get_workspace(cast("RunContext[object]", SimpleNamespace()), ref=None)
+    assert backend_plain is not None
+    plain_ws = backend_plain if isinstance(backend_plain, Workspace) else Workspace(backend_plain)
+    assert plain_ws.read_only is False
 
     readonly = SatyrnLocalWorkspace(str(tmp_path), read_only=True)
-    wrapped_ro = readonly.get_workspace(cast("RunContext[object]", SimpleNamespace()), ref=None)
-    assert isinstance(wrapped_ro, SatyrnWorkspace)
+    backend_ro = readonly.get_workspace(cast("RunContext[object]", SimpleNamespace()), ref=None)
+    assert backend_ro is not None
+    wrapped_ro = backend_ro if isinstance(backend_ro, Workspace) else Workspace(backend_ro)
     assert wrapped_ro.read_only is True
     with pytest.raises(PermissionError):
         asyncio.run(wrapped_ro.write_bytes("denied.txt", b"no"))
@@ -422,7 +415,7 @@ def test_symlinked_workspace_root_supports_relative_leading_and_absolute_paths(t
     assert lexical_str != canonical_str
 
     cap = SatyrnLocalWorkspace(lexical_str)
-    files = DS4FileSystem(tools=["read_file", "search_files"], root_dir=lexical_str, max_read_lines=160)
+    files = SatyrnFileSystem(tools=["read_file", "search_files"], root_dir=lexical_str, max_read_lines=160)
     model = _scripted_model(
         [
             ("read_file", {"path": "app.py"}),
@@ -449,7 +442,7 @@ def test_symlinked_lexical_spill_handle_reads_through_store(tmp_path: Path) -> N
     lexical_root.symlink_to(real_parent, target_is_directory=True)
     lexical_ws = lexical_root / "ws"
 
-    workspace = SatyrnWorkspace(Workspace(LocalWorkspaceBackend(str(lexical_ws))), lexical_root=str(lexical_ws))
+    workspace = Workspace(LocalWorkspaceBackend(str(lexical_ws)))
     store = SatyrnWorkspaceOverflowStore()
 
     async def exercise() -> None:
@@ -465,35 +458,57 @@ def test_symlinked_lexical_spill_handle_reads_through_store(tmp_path: Path) -> N
     asyncio.run(exercise())
 
 
-def test_satyrn_workspace_move_and_copy_preserve_symlinks(tmp_path: Path) -> None:
-    project = tmp_path / "ws"
-    project.mkdir()
-    (project / "target.txt").write_text("target body\n")
-    (project / "other.txt").write_text("other body\n")
-    (project / "link_src").symlink_to("target.txt")
-    (project / "link_dst").symlink_to("other.txt")
+def test_external_skills_repo_context_and_host_resolve_survive_repair(tmp_path: Path) -> None:
+    from pydantic_ai_harness import RepoContext, Skills
+    from pydantic_ai_harness.repo_context._loader import (
+        discover_autoload_files,
+        find_root,
+    )
 
-    workspace = SatyrnWorkspace(Workspace(LocalWorkspaceBackend(str(project))))
+    repo = tmp_path / "repo"
+    sub = repo / "sub"
+    (repo / ".git").mkdir(parents=True)
+    sub.mkdir()
+    (repo / "AGENTS.md").write_text("ANCESTOR_RULE_TOKEN\n")
+    (sub / "app.py").write_text("needle_alpha = 1\n")
+    external_skills = tmp_path / "external_skills"
+    skill_dir = external_skills / "myskill"
+    skill_dir.mkdir(parents=True)
+    (skill_dir / "SKILL.md").write_text("---\nname: myskill\ndescription: External test skill\n---\nbody\n")
 
-    async def exercise() -> None:
-        await workspace.move("/link_src", "/moved_link")
-        moved = project / "moved_link"
-        assert moved.is_symlink()
-        assert moved.readlink() == Path("target.txt")
+    model = _scripted_model([])
+    components = _stock_components(model, sub)
+    components.components = [
+        *components.components,
+        Skills(directories=[str(external_skills)], missing_directories="skip"),
+        RepoContext(),
+    ]
+    repaired = repair_agent_components(components, model)
+    ws_cap = next(item for item in repaired.components if isinstance(item, LocalWorkspace))
+    wb = ws_cap.get_workspace(cast("RunContext[object]", SimpleNamespace()), ref=None)
+    assert wb is not None
+    facade = wb if isinstance(wb, Workspace) else Workspace(wb)
 
-        await workspace.copy("/moved_link", "/copied_link")
-        copied = project / "copied_link"
-        assert copied.is_symlink()
-        assert copied.readlink() == Path("target.txt")
+    async def check_external_capabilities() -> None:
+        assert await facade.resolve(str(external_skills)) == str(external_skills)
+        skills = Skills(directories=[str(external_skills)], missing_directories="skip")
+        catalog = await skills.load(facade)
+        assert [item.name for item in catalog.skills] == ["myskill"]
 
-        await workspace.move("/moved_link", "/link_dst")
-        replaced = project / "link_dst"
-        assert replaced.is_symlink()
-        assert replaced.readlink() == Path("target.txt")
-        assert (project / "other.txt").read_text() == "other body\n"
-        assert not (project / "moved_link").exists()
+        wd = Path(await facade.working_dir())
+        root = await find_root(facade, wd, [".git"])
+        assert root is not None
+        assert root.resolve() == repo.resolve()
+        loaded, _ = await discover_autoload_files(facade, wd, tmp_path, ["AGENTS.md"])
+        assert loaded
 
-    asyncio.run(exercise())
+    asyncio.run(check_external_capabilities())
+
+    files = next(item for item in repaired.components if isinstance(item, DS4FileSystem))
+    run_model = _scripted_model([("read_file", {"path": "/app.py"})])
+    texts = asyncio.run(_run_texts(run_model, [ws_cap, files]))
+    assert len(texts) == 1
+    assert "needle_alpha = 1" in texts[0]
 
 
 def test_normalize_workspace_absolute_helper_edges() -> None:

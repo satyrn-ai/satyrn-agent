@@ -1,4 +1,4 @@
-"""Adapt local workspace shells, paths, and spill handles for Satyrn Agent."""
+"""Adapt local workspace shells, file tool paths, and spill handles for Satyrn Agent."""
 
 from __future__ import annotations
 
@@ -8,13 +8,11 @@ from dataclasses import replace
 from typing import TYPE_CHECKING, override
 
 from ds4py import runtime as ds4_runtime
+from ds4py.capabilities.file_system import DS4FileSystem
 from pydantic_ai import Agent
 from pydantic_ai.capabilities import LocalWorkspace
-from pydantic_ai.workspaces import (
-    LocalWorkspaceBackend,
-    Workspace,
-    WrapperWorkspace,
-)
+from pydantic_ai.toolsets import WrapperToolset
+from pydantic_ai.workspaces import LocalWorkspaceBackend, Workspace
 from pydantic_ai_harness import ToolOutputLimits
 from pydantic_ai_harness.tool_output_limits import WorkspaceOverflowStore
 
@@ -29,7 +27,7 @@ if TYPE_CHECKING:
     from pydantic_ai.capabilities import AbstractCapability
     from pydantic_ai.models import Model
     from pydantic_ai.tools import RunContext
-    from pydantic_ai.workspaces import WorkspaceBackend, WorkspaceRef
+    from pydantic_ai.toolsets import AbstractToolset, ToolsetTool
     from pydantic_ai_harness.ask_user import Answerer as QuestionAnswerer
 
 _HOOK_MARKER = "_satyrn_workspace_hook"
@@ -41,24 +39,29 @@ def _inside_root(path: str, root: str) -> bool:
     return path.startswith(root.rstrip("/") + "/")
 
 
-def normalize_workspace_absolute(path: str, root: str, aliases: tuple[str, ...] = ()) -> str:
+def normalize_workspace_absolute(path: str, root: str) -> str:
     """Resolve a POSIX leading-slash path against the workspace root.
 
-    A path inside an alias root maps to its target under the canonical root. A path already inside the canonical
-    root stays unchanged. Another leading-slash path resolves from the root. Traversal outside raises PermissionError.
+    A path already inside the root stays unchanged. Another leading-slash path names a target relative to the
+    root. Traversal that leaves the root raises PermissionError.
     """
     norm_root = posixpath.normpath(root)
     norm_path = posixpath.normpath(path)
     if _inside_root(norm_path, norm_root):
         return norm_path
-    for alias in aliases:
-        alias_root = posixpath.normpath(alias)
-        if _inside_root(norm_path, alias_root):
-            return posixpath.normpath(posixpath.join(norm_root, posixpath.relpath(norm_path, alias_root)))
     candidate = posixpath.normpath(posixpath.join(norm_root, path.lstrip("/")))
     if not _inside_root(candidate, norm_root):
         raise PermissionError(f"Path {path!r} escapes the workspace root.")
     return candidate
+
+
+async def _resolve_leading_slash(path: str, workspace: Workspace) -> str:
+    """Map a leading-slash tool path or handle to a canonical path inside the workspace."""
+    working_dir = posixpath.normpath(await workspace.working_dir())
+    real = posixpath.normpath(await workspace.realpath(path))
+    if _inside_root(real, working_dir):
+        return real
+    return normalize_workspace_absolute(path, working_dir)
 
 
 def child_shell_env(extra: Mapping[str, str] | None = None) -> dict[str, str]:
@@ -70,46 +73,38 @@ def child_shell_env(extra: Mapping[str, str] | None = None) -> dict[str, str]:
     return env
 
 
-class SatyrnWorkspace(WrapperWorkspace):
-    """Resolve leading-slash workspace paths consistently for file tools and handles."""
-
-    def __init__(self, wrapped: Workspace, *, lexical_root: str | None = None) -> None:
-        super().__init__(wrapped)
-        self._lexical_root = lexical_root
-
-    @property
-    def lexical_root(self) -> str | None:
-        """Return the lexical workspace root spelling, when one was supplied."""
-        return self._lexical_root
-
-    @override
-    def _transfers_through_file_methods(self) -> bool:
-        return False
-
-    @override
-    async def resolve(self, path: str, *, base: str | None = None) -> str:
-        if path.startswith("/"):
-            root = await self.working_dir()
-            aliases = () if self._lexical_root is None else (self._lexical_root,)
-            target = normalize_workspace_absolute(path, root, aliases)
-            return await super().resolve(target, base=root)
-        return await super().resolve(path, base=base)
-
-
 class SatyrnLocalWorkspace(LocalWorkspace[object]):
-    """Pass TMPDIR to child shells and apply workspace path resolution."""
+    """Pass TMPDIR from the process environment to local workspace child shells."""
 
     @override
     def _backend(self) -> LocalWorkspaceBackend:
         return LocalWorkspaceBackend(self.working_dir, env=child_shell_env(self.env))
 
+
+class _WorkspacePathToolset(WrapperToolset[object]):
+    """Normalize leading-slash path arguments at the native file tool boundary."""
+
     @override
-    def get_workspace(self, ctx: RunContext[object], *, ref: WorkspaceRef | None) -> WorkspaceBackend | None:
-        selected = super().get_workspace(ctx, ref=ref)
-        if selected is None:
-            return None
-        facade = selected if isinstance(selected, Workspace) else Workspace(selected)
-        return SatyrnWorkspace(facade, lexical_root=str(self.working_dir))
+    async def call_tool(
+        self,
+        name: str,
+        tool_args: dict[str, object],
+        ctx: RunContext[object],
+        tool: ToolsetTool[object],
+    ) -> object:
+        path_arg = tool_args.get("path")
+        if isinstance(path_arg, str) and path_arg.startswith("/"):
+            target = await _resolve_leading_slash(path_arg, ctx.workspace)
+            tool_args = {**tool_args, "path": target}
+        return await super().call_tool(name, tool_args, ctx, tool)
+
+
+class SatyrnFileSystem(DS4FileSystem):
+    """Keep stock DS4FileSystem behavior and normalize leading-slash file tool paths."""
+
+    @override
+    def get_toolset(self) -> AbstractToolset[object]:
+        return _WorkspacePathToolset(super().get_toolset())
 
 
 class SatyrnWorkspaceOverflowStore(WorkspaceOverflowStore):
@@ -119,11 +114,38 @@ class SatyrnWorkspaceOverflowStore(WorkspaceOverflowStore):
     async def read(self, workspace: Workspace, handle: str) -> bytes:
         if handle.startswith("/"):
             target = self.workspace if self.workspace is not None else workspace
-            working_dir = await target.working_dir()
-            lexical_root = target.lexical_root if isinstance(target, SatyrnWorkspace) else None
-            aliases = () if lexical_root is None else (lexical_root,)
-            handle = normalize_workspace_absolute(handle, working_dir, aliases)
+            facade = target if isinstance(target, Workspace) else Workspace(target)
+            handle = await _resolve_leading_slash(handle, facade)
         return await super().read(workspace, handle)
+
+
+def _replace_file_system(item: DS4FileSystem) -> DS4FileSystem:
+    if isinstance(item, SatyrnFileSystem):
+        return item
+    return SatyrnFileSystem(
+        id=item.id,
+        description=item.description,
+        defer_loading=item.defer_loading,
+        root_dir=item.root_dir,
+        working_dir=item.working_dir,
+        cwd=item.cwd,
+        allowed_patterns=item.allowed_patterns,
+        denied_patterns=item.denied_patterns,
+        read_only_patterns=item.read_only_patterns,
+        max_read_lines=item.max_read_lines,
+        max_read_chars=item.max_read_chars,
+        max_line_chars=item.max_line_chars,
+        max_image_side=item.max_image_side,
+        max_media_bytes=item.max_media_bytes,
+        max_list_results=item.max_list_results,
+        max_search_results=item.max_search_results,
+        max_find_results=item.max_find_results,
+        read_only=item.read_only,
+        content_hashes=item.content_hashes,
+        tools=item.tools,
+        max_retries=item.max_retries,
+        protected_patterns=item.protected_patterns,
+    )
 
 
 def _replace_tool_limits(item: ToolOutputLimits) -> ToolOutputLimits:
@@ -148,13 +170,15 @@ def _replace_capability(item: AbstractCapability[object]) -> AbstractCapability[
             env=item.env,
             id=item.id,
         )
+    if isinstance(item, DS4FileSystem):
+        return _replace_file_system(item)
     if isinstance(item, ToolOutputLimits):
         return _replace_tool_limits(item)
     return item
 
 
 def repair_agent_components(components: AgentComponents, model: Model[object]) -> AgentComponents:
-    """Replace workspace and spill capabilities, then rebuild the agent over them."""
+    """Replace workspace, file system, and spill capabilities, then rebuild the agent."""
     cache: dict[int, AbstractCapability[object]] = {}
 
     def mapped(item: AbstractCapability[object]) -> AbstractCapability[object]:
