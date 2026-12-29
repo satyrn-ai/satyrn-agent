@@ -18,12 +18,12 @@ if TYPE_CHECKING:
 
 
 def _require_prompt_sequence_support() -> None:
-    """Refuse a ds4-py whose PAX launcher would silently ignore a prompt sequence."""
-    if callable(getattr(upstream, "_prompt_sequence", None)):
+    """Refuse a ds4-py that cannot run a sequence in the sandboxed launcher process."""
+    if callable(getattr(upstream, "_prompt_sequence", None)) and callable(getattr(upstream, "_run_pax_sequence", None)):
         return
     raise Ds4pyError(
-        "--prompt-sequence-file with --ui pax requires ds4-py's PAX launcher prompt-sequence "
-        "support; this ds4-py version would ignore the sequence"
+        "--prompt-sequence-file with --ui pax requires ds4-py's in-process PAX prompt-sequence "
+        "support; this ds4-py version would spawn a child process without its own /proc/self"
     )
 
 
@@ -40,7 +40,8 @@ def run_pax(
         # ds4-py owns the loop that runs each sequence prompt in the same conversation.
         _require_prompt_sequence_support()
     original = upstream.subprocess
-    # Execing replaces the parent, so it would abandon every prompt after the first.
+    # Single headless prompts exec in place so /proc/self names the engine process.
+    # A sequence runs every prompt in this process in ds4-py, so it keeps the same PID.
     replace_in_place = not acp and not sequence and bool(getattr(args, "non_interactive", False))
 
     def popen(command: list[str], *, env: dict[str, str]) -> subprocess.Popen[bytes]:
