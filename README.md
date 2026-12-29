@@ -586,6 +586,13 @@ repository"`, or replace the prompt with `--prompt-file PATH`. Interactive Pax
 sessions do not accept an initial prompt; the launcher rejects `--prompt` and
 `--prompt-file` unless `--non-interactive` is present.
 
+A headless prompt sequence, `--non-interactive --prompt-sequence-file PATH`,
+runs every prompt in order in one conversation and stops at the first failure.
+A single headless prompt replaces the launcher process; a sequence keeps the
+parent so ds4-py can run each prompt, and requires a ds4-py Pax launcher with
+sequence support. An older launcher is refused instead of silently running only
+the first prompt.
+
 Pax provides `/dflash`, `/mtp`, and `/think-budget` with the same query and update
 forms as the stock commands. Its status row reports DFlash requested/resolved
 mode and acceptance metrics. MTP status follows the stock visibility rule: it is

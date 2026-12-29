@@ -8,6 +8,7 @@ import importlib
 import re
 import runpy
 import subprocess
+import sys
 from collections.abc import Sequence
 from io import StringIO
 from pathlib import Path
@@ -213,6 +214,171 @@ def test_pax_launcher_execs_the_headless_child_in_place(
         )
     ]
     assert calls[0][1] is environment
+    assert upstream_pax_launcher.subprocess is original
+
+
+def test_pax_launcher_reports_os_execvpe_returning(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A returning execvpe must fail loudly instead of continuing in the parent."""
+    from satyrn_agent import pax_launcher
+
+    calls: list[list[str]] = []
+
+    def fake_execvpe(file: str, argv: list[str], env: dict[str, str]) -> None:
+        del file, env
+        calls.append(argv)
+
+    monkeypatch.setattr(pax_launcher.os, "execvpe", fake_execvpe)
+    original = SimpleNamespace(Popen=Mock(), TimeoutExpired=subprocess.TimeoutExpired)
+    monkeypatch.setattr(upstream_pax_launcher, "subprocess", original)
+    environment = {"DS4_PAX_HOME": "/tmp/pax-home"}
+
+    def fake_run_pax(
+        received_args: argparse.Namespace,
+        *,
+        extension: AgentExtension | None = None,
+        argv: Sequence[str] = (),
+    ) -> int:
+        del received_args, extension, argv
+        upstream_pax_launcher.subprocess.Popen(
+            ["python", "-m", "ds4py.pax_entrypoint", "--minimal"],
+            env=environment,
+        )
+        return 0
+
+    monkeypatch.setattr(upstream_pax_launcher, "run_pax", fake_run_pax)
+
+    with pytest.raises(AssertionError, match="os\\.execvpe returned"):
+        pax_launcher.run_pax(argparse.Namespace(non_interactive=True))
+
+    assert calls == [["python", "-m", "satyrn_agent.pax_entrypoint", "--minimal"]]
+    assert upstream_pax_launcher.subprocess is original
+
+
+def test_pax_launcher_refuses_prompt_sequences_an_old_ds4py_ignores(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """A launcher without sequence support would silently drop every prompt but the first."""
+    from ds4py.errors import Ds4pyError
+
+    from satyrn_agent import pax_launcher
+
+    monkeypatch.delattr(upstream_pax_launcher, "_prompt_sequence", raising=False)
+
+    def unexpected_run_pax(
+        received_args: argparse.Namespace,
+        *,
+        extension: AgentExtension | None = None,
+        argv: Sequence[str] = (),
+    ) -> int:
+        raise AssertionError("ds4-py's launcher ran a sequence it cannot run")
+
+    def unexpected_exec(file: str, argv: list[str], env: dict[str, str]) -> None:
+        raise AssertionError("the parent process was replaced instead of refusing the sequence")
+
+    monkeypatch.setattr(upstream_pax_launcher, "run_pax", unexpected_run_pax)
+    monkeypatch.setattr(pax_launcher.os, "execvpe", unexpected_exec)
+    original = upstream_pax_launcher.subprocess
+    sequence = tmp_path / "prompts.json"
+    sequence.write_text('["first", "second"]\n')
+
+    with pytest.raises(Ds4pyError, match="prompt-sequence-file"):
+        pax_launcher.run_pax(argparse.Namespace(non_interactive=True, prompt_sequence_file=sequence))
+
+    assert upstream_pax_launcher.subprocess is original
+
+
+def test_pax_launcher_keeps_the_parent_for_prompt_sequences(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """Execing on the first prompt would abandon every later prompt in the sequence."""
+    from satyrn_agent import pax_launcher
+
+    calls: list[list[str]] = []
+    environment = {"DS4_PAX_HOME": "/tmp/pax-home"}
+    process = object()
+    prompts = ("first", "second")
+
+    def fake_popen(command: list[str], *, env: dict[str, str]) -> object:
+        assert env is environment
+        calls.append(command)
+        return process
+
+    original = SimpleNamespace(Popen=fake_popen, TimeoutExpired=subprocess.TimeoutExpired)
+    monkeypatch.setattr(upstream_pax_launcher, "subprocess", original)
+    monkeypatch.setattr(upstream_pax_launcher, "_prompt_sequence", lambda args: prompts, raising=False)
+
+    def unexpected_exec(file: str, argv: list[str], env: dict[str, str]) -> None:
+        raise AssertionError("the parent process was replaced before the sequence finished")
+
+    monkeypatch.setattr(pax_launcher.os, "execvpe", unexpected_exec)
+
+    def fake_run_pax(
+        received_args: argparse.Namespace,
+        *,
+        extension: AgentExtension | None = None,
+        argv: Sequence[str] = (),
+    ) -> int:
+        del received_args, extension, argv
+        for prompt in prompts:
+            upstream_pax_launcher.subprocess.Popen(
+                [sys.executable, "-m", "ds4py.pax_entrypoint", "--minimal", f"--prompt={prompt}"],
+                env=environment,
+            )
+        return 0
+
+    monkeypatch.setattr(upstream_pax_launcher, "run_pax", fake_run_pax)
+    sequence = tmp_path / "prompts.json"
+    sequence.write_text('["first", "second"]\n')
+
+    assert pax_launcher.run_pax(argparse.Namespace(non_interactive=True, prompt_sequence_file=sequence)) == 0
+
+    assert calls == [
+        [sys.executable, "-m", "satyrn_agent.pax_entrypoint", "--minimal", "--prompt=first"],
+        [sys.executable, "-m", "satyrn_agent.pax_entrypoint", "--minimal", "--prompt=second"],
+    ]
+    assert upstream_pax_launcher.subprocess is original
+
+
+def test_pax_launcher_execs_a_single_headless_prompt_when_sequences_are_supported(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Requiring ds4-py's sequence support must not change the single-prompt exec."""
+    from satyrn_agent import pax_launcher
+
+    execs: list[list[str]] = []
+    environment = {"DS4_PAX_HOME": "/tmp/pax-home"}
+
+    def fake_execvpe(file: str, argv: list[str], env: dict[str, str]) -> None:
+        del file, env
+        execs.append(argv)
+        raise RuntimeError("exec seen")
+
+    monkeypatch.setattr(pax_launcher.os, "execvpe", fake_execvpe)
+    original = SimpleNamespace(Popen=Mock(), TimeoutExpired=subprocess.TimeoutExpired)
+    monkeypatch.setattr(upstream_pax_launcher, "subprocess", original)
+    monkeypatch.setattr(upstream_pax_launcher, "_prompt_sequence", lambda args: None, raising=False)
+
+    def fake_run_pax(
+        received_args: argparse.Namespace,
+        *,
+        extension: AgentExtension | None = None,
+        argv: Sequence[str] = (),
+    ) -> int:
+        del received_args, extension, argv
+        upstream_pax_launcher.subprocess.Popen(
+            ["python", "-m", "ds4py.pax_entrypoint", "--minimal"],
+            env=environment,
+        )
+        raise AssertionError("Popen returned instead of exec")
+
+    monkeypatch.setattr(upstream_pax_launcher, "run_pax", fake_run_pax)
+
+    with pytest.raises(RuntimeError, match="exec seen"):
+        pax_launcher.run_pax(argparse.Namespace(non_interactive=True, prompt_sequence_file=None))
+
+    assert execs == [["python", "-m", "satyrn_agent.pax_entrypoint", "--minimal"]]
     assert upstream_pax_launcher.subprocess is original
 
 
