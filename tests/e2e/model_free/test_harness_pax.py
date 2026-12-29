@@ -1,10 +1,13 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import os
+import signal
 import subprocess
 import sys
+import time
 from pathlib import Path
 from typing import Any, cast
 
@@ -18,7 +21,7 @@ from satyrn_agent.cli import SatyrnAgentExtension
 from satyrn_agent.config import DFlashMode, MTPMode, ThinkCloseMode
 from satyrn_agent.dflash import DFlashStep
 from tests.e2e.model_free._harness import Harness, native_for, native_for_dflash, native_for_mtp, open_harness
-from tests.e2e.model_free._pax_terminal import running_pax
+from tests.e2e.model_free._pax_terminal import PaxTerminal, running_pax
 
 
 def configure(harness: Harness) -> PaxContributions:
@@ -197,6 +200,66 @@ def _pax_command(*args: str, interactive: bool = False) -> list[str]:
     if not interactive:
         command.extend(["--non-interactive", "--prompt", "hello"])
     return [*command, *args]
+
+
+_GROUP_CHILD_SOURCE = """\
+import os
+import pathlib
+import signal
+import sys
+import time
+
+signal.signal(signal.SIGHUP, signal.SIG_IGN)
+if os.fork() == 0:
+    pathlib.Path(sys.argv[1]).write_text(str(os.getpid()))
+time.sleep(120)
+"""
+
+
+def _await_text(path: Path, *, timeout: float = 10) -> str:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if path.is_file() and (text := path.read_text()) != "":
+            return text
+        time.sleep(0.02)
+    raise AssertionError(f"{path.name} did not appear")
+
+
+def _await_process_gone(pid: int, *, timeout: float = 5) -> bool:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return True
+        time.sleep(0.02)
+    return False
+
+
+def test_pax_terminal_close_stops_the_whole_process_group(tmp_path: Path) -> None:
+    """A follower that the pty child starts must not survive close().
+
+    On base, ``close()`` kills only the session leader and returns. The
+    follower ignores SIGHUP and survives that kill. Only a process-group kill
+    stops the follower.
+    """
+    follower = tmp_path / "follower.pid"
+    terminal = PaxTerminal(
+        [sys.executable, "-c", _GROUP_CHILD_SOURCE, str(follower)],
+        cwd=tmp_path,
+        env=os.environ.copy(),
+    )
+    follower_pid = 0
+    try:
+        follower_pid = int(_await_text(follower))
+        terminal.close()
+        assert _await_process_gone(follower_pid), "a process in the pax group survived close()"
+    finally:
+        terminal.close()
+        os.close(terminal.master)
+        if follower_pid:
+            with contextlib.suppress(ProcessLookupError):
+                os.kill(follower_pid, signal.SIGKILL)
 
 
 def test_real_pax_child_interactive_shows_satyrn_banner(tmp_path: Path) -> None:

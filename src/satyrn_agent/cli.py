@@ -57,12 +57,14 @@ class SatyrnAgentExtension:
     program = "satyrn-agent"
 
     def __init__(self, *, open_engine: OpenEngine | None = None) -> None:
+        from .capabilities.workspace import install_workspace_runtime  # noqa: PLC0415 - Keep startup imports light.
         from .eval_events import install_eval_events  # noqa: PLC0415 - Keep startup imports light.
 
         install_eval_events()
         from .capabilities.minimum_remediations import install_runtime_inputs_hook  # noqa: PLC0415
 
         install_runtime_inputs_hook()
+        install_workspace_runtime()
         self._open_engine = open_satyrn if open_engine is None else open_engine
         self._wrapper: SatyrnEngine | None = None
         self._runtime_inputs: RuntimeInputs | None = None
