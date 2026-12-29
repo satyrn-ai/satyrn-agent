@@ -41,16 +41,20 @@ def _inside_root(path: str, root: str) -> bool:
     return path.startswith(root.rstrip("/") + "/")
 
 
-def normalize_workspace_absolute(path: str, root: str) -> str:
+def normalize_workspace_absolute(path: str, root: str, aliases: tuple[str, ...] = ()) -> str:
     """Resolve a POSIX leading-slash path against the workspace root.
 
-    A path already inside the root stays absolute and unchanged. Another leading-slash path names a target
-    relative to the root. Traversal that leaves the root raises PermissionError.
+    A path inside an alias root maps to its target under the canonical root. A path already inside the canonical
+    root stays unchanged. Another leading-slash path resolves from the root. Traversal outside raises PermissionError.
     """
     norm_root = posixpath.normpath(root)
     norm_path = posixpath.normpath(path)
     if _inside_root(norm_path, norm_root):
         return norm_path
+    for alias in aliases:
+        alias_root = posixpath.normpath(alias)
+        if _inside_root(norm_path, alias_root):
+            return posixpath.normpath(posixpath.join(norm_root, posixpath.relpath(norm_path, alias_root)))
     candidate = posixpath.normpath(posixpath.join(norm_root, path.lstrip("/")))
     if not _inside_root(candidate, norm_root):
         raise PermissionError(f"Path {path!r} escapes the workspace root.")
@@ -69,11 +73,21 @@ def child_shell_env(extra: Mapping[str, str] | None = None) -> dict[str, str]:
 class SatyrnWorkspace(WrapperWorkspace):
     """Resolve leading-slash workspace paths consistently for file tools and handles."""
 
+    def __init__(self, wrapped: Workspace, *, lexical_root: str | None = None) -> None:
+        super().__init__(wrapped)
+        self._lexical_root = lexical_root
+
+    @property
+    def lexical_root(self) -> str | None:
+        """Return the lexical workspace root spelling, when one was supplied."""
+        return self._lexical_root
+
     @override
     async def resolve(self, path: str, *, base: str | None = None) -> str:
         if path.startswith("/"):
             root = await self.working_dir()
-            target = normalize_workspace_absolute(path, root)
+            aliases = () if self._lexical_root is None else (self._lexical_root,)
+            target = normalize_workspace_absolute(path, root, aliases)
             return await super().resolve(target, base=root)
         return await super().resolve(path, base=base)
 
@@ -91,7 +105,7 @@ class SatyrnLocalWorkspace(LocalWorkspace[object]):
         if selected is None:
             return None
         facade = selected if isinstance(selected, Workspace) else Workspace(selected)
-        return SatyrnWorkspace(facade)
+        return SatyrnWorkspace(facade, lexical_root=str(self.working_dir))
 
 
 class SatyrnWorkspaceOverflowStore(WorkspaceOverflowStore):
@@ -102,7 +116,9 @@ class SatyrnWorkspaceOverflowStore(WorkspaceOverflowStore):
         if handle.startswith("/"):
             target = self.workspace if self.workspace is not None else workspace
             working_dir = await target.working_dir()
-            handle = normalize_workspace_absolute(handle, working_dir)
+            lexical_root = target.lexical_root if isinstance(target, SatyrnWorkspace) else None
+            aliases = () if lexical_root is None else (lexical_root,)
+            handle = normalize_workspace_absolute(handle, working_dir, aliases)
         return await super().read(workspace, handle)
 
 

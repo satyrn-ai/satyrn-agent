@@ -408,6 +408,63 @@ def test_repair_agent_components_preserves_custom_stores_and_idempotence(
     assert twice.components == repaired.components
 
 
+def test_symlinked_workspace_root_supports_relative_leading_and_absolute_paths(tmp_path: Path) -> None:
+    real_parent = tmp_path / "real"
+    real_parent.mkdir()
+    real_ws = real_parent / "ws"
+    real_ws.mkdir()
+    (real_ws / "app.py").write_text("symlink_ws_value = 7\n")
+    link_parent = tmp_path / "link"
+    link_parent.symlink_to(real_parent, target_is_directory=True)
+    lexical_ws = link_parent / "ws"
+    lexical_str = str(lexical_ws)
+    canonical_str = str(real_ws.resolve())
+    assert lexical_str != canonical_str
+
+    cap = SatyrnLocalWorkspace(lexical_str)
+    files = DS4FileSystem(tools=["read_file", "search_files"], root_dir=lexical_str, max_read_lines=160)
+    model = _scripted_model(
+        [
+            ("read_file", {"path": "app.py"}),
+            ("read_file", {"path": "/app.py"}),
+            ("read_file", {"path": str(lexical_ws / "app.py")}),
+            ("read_file", {"path": str(Path(canonical_str) / "app.py")}),
+            ("search_files", {"path": "/app.py", "pattern": "symlink_ws_value"}),
+        ]
+    )
+    texts = asyncio.run(_run_texts(model, [cap, files]))
+    assert len(texts) == 5
+    for text in texts[:4]:
+        assert "symlink_ws_value = 7" in text
+    assert "symlink_ws_value" in texts[4]
+    assert "outside" not in "\n".join(texts)
+
+
+def test_symlinked_lexical_spill_handle_reads_through_store(tmp_path: Path) -> None:
+    real_parent = tmp_path / "real"
+    real_parent.mkdir()
+    real_ws = real_parent / "ws"
+    real_ws.mkdir()
+    lexical_root = tmp_path / "link"
+    lexical_root.symlink_to(real_parent, target_is_directory=True)
+    lexical_ws = lexical_root / "ws"
+
+    workspace = SatyrnWorkspace(Workspace(LocalWorkspaceBackend(str(lexical_ws))), lexical_root=str(lexical_ws))
+    store = SatyrnWorkspaceOverflowStore()
+
+    async def exercise() -> None:
+        handle = await store.write(workspace, "run/call.0", b"lexical-spill")
+        working_dir = await workspace.working_dir()
+        canonical_rel = handle[len(working_dir) :]
+        lexical_handle = str(lexical_ws) + canonical_rel
+        assert lexical_handle.startswith(str(lexical_ws))
+        assert await store.read(workspace, lexical_handle) == b"lexical-spill"
+        plain_facade = Workspace(Workspace(LocalWorkspaceBackend(str(real_ws))))
+        assert await store.read(plain_facade, canonical_rel) == b"lexical-spill"
+
+    asyncio.run(exercise())
+
+
 def test_normalize_workspace_absolute_helper_edges() -> None:
     assert normalize_workspace_absolute("/app.py", "/ws/") == "/ws/app.py"
     assert normalize_workspace_absolute("/ws/app.py", "/ws") == "/ws/app.py"
