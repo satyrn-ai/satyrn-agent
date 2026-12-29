@@ -465,6 +465,37 @@ def test_symlinked_lexical_spill_handle_reads_through_store(tmp_path: Path) -> N
     asyncio.run(exercise())
 
 
+def test_satyrn_workspace_move_and_copy_preserve_symlinks(tmp_path: Path) -> None:
+    project = tmp_path / "ws"
+    project.mkdir()
+    (project / "target.txt").write_text("target body\n")
+    (project / "other.txt").write_text("other body\n")
+    (project / "link_src").symlink_to("target.txt")
+    (project / "link_dst").symlink_to("other.txt")
+
+    workspace = SatyrnWorkspace(Workspace(LocalWorkspaceBackend(str(project))))
+
+    async def exercise() -> None:
+        await workspace.move("/link_src", "/moved_link")
+        moved = project / "moved_link"
+        assert moved.is_symlink()
+        assert moved.readlink() == Path("target.txt")
+
+        await workspace.copy("/moved_link", "/copied_link")
+        copied = project / "copied_link"
+        assert copied.is_symlink()
+        assert copied.readlink() == Path("target.txt")
+
+        await workspace.move("/moved_link", "/link_dst")
+        replaced = project / "link_dst"
+        assert replaced.is_symlink()
+        assert replaced.readlink() == Path("target.txt")
+        assert (project / "other.txt").read_text() == "other body\n"
+        assert not (project / "moved_link").exists()
+
+    asyncio.run(exercise())
+
+
 def test_normalize_workspace_absolute_helper_edges() -> None:
     assert normalize_workspace_absolute("/app.py", "/ws/") == "/ws/app.py"
     assert normalize_workspace_absolute("/ws/app.py", "/ws") == "/ws/app.py"

@@ -83,6 +83,10 @@ class SatyrnWorkspace(WrapperWorkspace):
         return self._lexical_root
 
     @override
+    def _transfers_through_file_methods(self) -> bool:
+        return False
+
+    @override
     async def resolve(self, path: str, *, base: str | None = None) -> str:
         if path.startswith("/"):
             root = await self.working_dir()
