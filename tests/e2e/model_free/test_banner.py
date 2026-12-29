@@ -12,6 +12,7 @@ from collections.abc import Sequence
 from io import StringIO
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 from ds4py import pax_launcher as upstream_pax_launcher
@@ -164,6 +165,53 @@ def test_pax_launcher_substitutes_only_entrypoint_and_restores_subprocess(
 
     assert result == 23
     assert calls == [(["python", "-m", "satyrn_agent.pax_entrypoint", "--minimal"], environment)]
+    assert calls[0][1] is environment
+    assert upstream_pax_launcher.subprocess is original
+
+
+def test_pax_launcher_execs_the_headless_child_in_place(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Headless Pax replaces the parent process so /proc/self names the engine process."""
+    from satyrn_agent import pax_launcher
+
+    calls: list[tuple[list[str], dict[str, str]]] = []
+
+    def fake_execvpe(file: str, argv: list[str], env: dict[str, str]) -> None:
+        del file
+        calls.append((argv, env))
+        raise RuntimeError("exec seen")
+
+    monkeypatch.setattr(pax_launcher.os, "execvpe", fake_execvpe)
+    original = SimpleNamespace(Popen=Mock(), TimeoutExpired=subprocess.TimeoutExpired)
+    monkeypatch.setattr(upstream_pax_launcher, "subprocess", original)
+    environment = {"DS4_PAX_HOME": "/tmp/pax-home"}
+    args = argparse.Namespace(non_interactive=True)
+
+    def fake_run_pax(
+        received_args: argparse.Namespace,
+        *,
+        extension: AgentExtension | None = None,
+        argv: Sequence[str] = (),
+    ) -> int:
+        del received_args, extension, argv
+        upstream_pax_launcher.subprocess.Popen(
+            ["python", "-m", "ds4py.pax_entrypoint", "--minimal"],
+            env=environment,
+        )
+        raise AssertionError("Popen returned instead of exec")
+
+    monkeypatch.setattr(upstream_pax_launcher, "run_pax", fake_run_pax)
+
+    with pytest.raises(RuntimeError, match="exec seen"):
+        pax_launcher.run_pax(args)
+
+    assert calls == [
+        (
+            ["python", "-m", "satyrn_agent.pax_entrypoint", "--minimal"],
+            environment,
+        )
+    ]
     assert calls[0][1] is environment
     assert upstream_pax_launcher.subprocess is original
 
