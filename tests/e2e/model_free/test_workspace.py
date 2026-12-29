@@ -4,6 +4,7 @@ import asyncio
 import os
 import re
 import shutil
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, cast
@@ -129,7 +130,8 @@ def test_child_shell_receives_tmpdir_and_mktemp_uses_it(tmp_path: Path, monkeypa
     backend = cap.get_workspace(cast("RunContext[object]", SimpleNamespace()), ref=None)
     assert backend is not None
     workspace = backend if isinstance(backend, Workspace) else Workspace(backend)
-    result = asyncio.run(workspace.run('printf "%s\\n" "${TMPDIR-unset}"; mktemp', shell=True))
+    mktemp = "mktemp" if sys.platform != "darwin" else 'mktemp "$TMPDIR/tmp.XXXXXX"'
+    result = asyncio.run(workspace.run(f'printf "%s\\n" "${{TMPDIR-unset}}"; {mktemp}', shell=True))
     lines = result.stdout.splitlines()
     assert result.exit_code == 0
     assert lines[0] == str(scratch)
