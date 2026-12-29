@@ -11,6 +11,7 @@ from ds4py import runtime as ds4_runtime
 from ds4py.capabilities.file_system import DS4FileSystem
 from pydantic_ai import Agent
 from pydantic_ai.capabilities import LocalWorkspace
+from pydantic_ai.exceptions import ModelRetry
 from pydantic_ai.toolsets import WrapperToolset
 from pydantic_ai.workspaces import LocalWorkspaceBackend, Workspace
 from pydantic_ai_harness import ToolOutputLimits
@@ -94,7 +95,10 @@ class _WorkspacePathToolset(WrapperToolset[object]):
     ) -> object:
         path_arg = tool_args.get("path")
         if isinstance(path_arg, str) and path_arg.startswith("/"):
-            target = await _resolve_leading_slash(path_arg, ctx.workspace)
+            try:
+                target = await _resolve_leading_slash(path_arg, ctx.workspace)
+            except (PermissionError, ValueError) as error:
+                raise ModelRetry(str(error)) from error
             tool_args = {**tool_args, "path": target}
         return await super().call_tool(name, tool_args, ctx, tool)
 

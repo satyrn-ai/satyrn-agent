@@ -230,18 +230,19 @@ def test_workspace_escape_and_host_absolute_paths_are_rejected_safely(tmp_path: 
     host_passwd = Path("/etc/passwd").read_text()[:200]
 
     cap = SatyrnLocalWorkspace(str(project))
-    files = DS4FileSystem(tools=list(_TOOLS), root_dir=str(project))
+    files = SatyrnFileSystem(tools=list(_TOOLS), root_dir=str(project))
     model = _scripted_model(
         [
             ("read_file", {"path": "/../outside_secret.txt"}),
             ("search_files", {"pattern": "TOP_SECRET", "path": "/../outside_secret.txt"}),
             ("read_file", {"path": "/link_out"}),
+            ("read_file", {"path": "/bad\u0000path"}),
             ("read_file", {"path": "/etc/passwd"}),
             ("search_files", {"pattern": "root", "path": "/etc/passwd"}),
         ]
     )
     texts = asyncio.run(_run_texts(model, [cap, files]))
-    assert len(texts) == 5
+    assert len(texts) == 6
     joined = "\n".join(texts)
     assert "TOP_SECRET_OUTSIDE_TOKEN" not in joined
     assert host_passwd not in joined
