@@ -1112,7 +1112,7 @@ index 190a1193..62da59c1 100644
  int ds4_gpu_matmul_q8_0_rows_scalar_tensor(
          ds4_gpu_tensor       *out,
          const void             *model_map,
-@@ -51549,6 +51691,7 @@ enum {
+@@ -51549,6 +51691,7 @@ static bool qwen4_bind_experts(qwen4_bind *b, const void *map, uint64_t size,
      QWEN4_K_VIS_ATTENTION,
      QWEN4_K_VIS_BIAS_RESIDUAL,
      QWEN4_K_VIS_BIAS_ACT,
@@ -1120,7 +1120,7 @@ index 190a1193..62da59c1 100644
      QWEN4_K_COUNT,
  };
  
-@@ -51679,6 +51822,7 @@ static const char *const qwen4_kernel_names[QWEN4_K_COUNT] = {
+@@ -51679,6 +51822,7 @@ static bool qwen4_bind_experts(qwen4_bind *b, const void *map, uint64_t size,
      "kernel_qwen4_vis_attention",
      "kernel_qwen4_vis_bias_residual",
      "kernel_qwen4_vis_bias_act",

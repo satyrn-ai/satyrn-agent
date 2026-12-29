@@ -1572,7 +1572,7 @@ diff --git a/ds4_metal.m b/ds4_metal.m
 index 9450a1e5..eec50685 100644
 --- a/ds4_metal.m
 +++ b/ds4_metal.m
-@@ -4936,6 +4936,7 @@ static NSString *ds4_gpu_full_source(void) {
+@@ -4936,6 +4936,7 @@ static int ds4_gpu_model_map_log_enabled(void) {
          @[@"DS4_METAL_QWEN4_SOURCE",      @"metal/qwen4.metal"],
          @[@"DS4_METAL_QWEN4_VISION_SOURCE", @"metal/qwen4_vision.metal"],
          @[@"DS4_METAL_QWEN35_MMA_SOURCE", @"metal/qwen35_mma.metal"],

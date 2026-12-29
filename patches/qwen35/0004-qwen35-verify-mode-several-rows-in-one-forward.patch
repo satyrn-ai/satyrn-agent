@@ -1088,7 +1088,7 @@ diff --git a/ds4_metal.m b/ds4_metal.m
 index 62da59c1..9450a1e5 100644
 --- a/ds4_metal.m
 +++ b/ds4_metal.m
-@@ -4935,6 +4935,7 @@ static NSString *ds4_gpu_full_source(void) {
+@@ -4935,6 +4935,7 @@ static int ds4_gpu_model_map_log_enabled(void) {
          @[@"DS4_METAL_SET_ROWS_SOURCE",   @"metal/set_rows.metal"],
          @[@"DS4_METAL_QWEN4_SOURCE",      @"metal/qwen4.metal"],
          @[@"DS4_METAL_QWEN4_VISION_SOURCE", @"metal/qwen4_vision.metal"],
@@ -1302,7 +1302,7 @@ index 62da59c1..9450a1e5 100644
  int ds4_gpu_matmul_quant_rows_scalar_tensor(
          ds4_gpu_tensor       *out,
          const void             *model_map,
-@@ -51692,6 +51885,7 @@ enum {
+@@ -51692,6 +51885,7 @@ static bool qwen4_bind_experts(qwen4_bind *b, const void *map, uint64_t size,
      QWEN4_K_VIS_BIAS_RESIDUAL,
      QWEN4_K_VIS_BIAS_ACT,
      QWEN4_K_QWEN35_GDN_OUT,
@@ -1310,7 +1310,7 @@ index 62da59c1..9450a1e5 100644
      QWEN4_K_COUNT,
  };
  
-@@ -51823,6 +52017,7 @@ static const char *const qwen4_kernel_names[QWEN4_K_COUNT] = {
+@@ -51823,6 +52017,7 @@ static bool qwen4_bind_experts(qwen4_bind *b, const void *map, uint64_t size,
      "kernel_qwen4_vis_bias_residual",
      "kernel_qwen4_vis_bias_act",
      "kernel_qwen35_gdn_out",

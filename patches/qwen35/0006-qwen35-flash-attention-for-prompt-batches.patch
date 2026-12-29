@@ -99,7 +99,7 @@ index eec50685..66257a06 100644
          if (!xbuf || !outbuf || !wbuf || !pipeline) return 0;
  
          ds4_gpu_mul_mm_args args = ds4_gpu_make_mm_args(in_dim, out_dim, n_tok, row_bytes);
-@@ -51890,6 +51893,8 @@ enum {
+@@ -51890,6 +51893,8 @@ static bool qwen4_bind_experts(qwen4_bind *b, const void *map, uint64_t size,
      QWEN4_K_VIS_BIAS_ACT,
      QWEN4_K_QWEN35_GDN_OUT,
      QWEN4_K_QWEN35_GDN_HIST_COMMIT,
@@ -108,7 +108,7 @@ index eec50685..66257a06 100644
      QWEN4_K_COUNT,
  };
  
-@@ -52022,6 +52027,8 @@ static const char *const qwen4_kernel_names[QWEN4_K_COUNT] = {
+@@ -52022,6 +52027,8 @@ static bool qwen4_bind_experts(qwen4_bind *b, const void *map, uint64_t size,
      "kernel_qwen4_vis_bias_act",
      "kernel_qwen35_gdn_out",
      "kernel_qwen35_gdn_hist_commit",

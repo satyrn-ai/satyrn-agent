@@ -134,7 +134,7 @@ index 66257a06..ea3584d3 100644
  
      @autoreleasepool {
          id<MTLBuffer> xbuf = ds4_gpu_tensor_buffer(x);
-@@ -51895,6 +51902,8 @@ enum {
+@@ -51895,6 +51902,8 @@ static bool qwen4_bind_experts(qwen4_bind *b, const void *map, uint64_t size,
      QWEN4_K_QWEN35_GDN_HIST_COMMIT,
      QWEN4_K_QWEN35_ATTN_FA,
      QWEN4_K_QWEN35_ATTN_FA_PAD,
@@ -143,7 +143,7 @@ index 66257a06..ea3584d3 100644
      QWEN4_K_COUNT,
  };
  
-@@ -52029,6 +52038,8 @@ static const char *const qwen4_kernel_names[QWEN4_K_COUNT] = {
+@@ -52029,6 +52038,8 @@ static bool qwen4_bind_experts(qwen4_bind *b, const void *map, uint64_t size,
      "kernel_qwen35_gdn_hist_commit",
      "kernel_qwen35_attn_fa",
      "kernel_qwen35_attn_fa_pad",
