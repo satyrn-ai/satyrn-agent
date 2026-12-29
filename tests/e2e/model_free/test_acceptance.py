@@ -4,13 +4,18 @@ import asyncio
 import hashlib
 import json
 from pathlib import Path
-from typing import cast
+from typing import Any, cast
 
 import pytest
 from ds4py import agent_cli
 from ds4py._native.fake import FAKE_EOS
 from ds4py._native.fake_chat import tokenize_rendered
-from pydantic_ai.exceptions import UnexpectedModelBehavior
+from ds4py.model import ResponseTerminalError
+from pydantic_ai.exceptions import (
+    OutputRetriesExceeded,
+    UnexpectedModelBehavior,
+    UsageLimitExceeded,
+)
 
 from satyrn_agent.capabilities import acceptance
 from satyrn_agent.capabilities.acceptance import (
@@ -20,7 +25,7 @@ from satyrn_agent.capabilities.acceptance import (
     run_acceptance_check,
 )
 from satyrn_agent.capabilities.minimum_remediations import RuntimeInputs
-from satyrn_agent.cli import SatyrnAgentExtension
+from satyrn_agent.cli import SatyrnAgentExtension, main
 from satyrn_agent.errors import ConfigurationError
 from tests.e2e.model_free._harness import (
     native_for,
@@ -44,6 +49,25 @@ def _declaration_args(file: str, sha256: str, command: tuple[str, ...] = ("{pyth
     return args
 
 
+def _goal_args(
+    file: str,
+    sha256: str,
+    *,
+    command: tuple[str, ...] = ("{python}", "-c", "import sys; sys.exit(1)"),
+    extra: tuple[str, ...] = (),
+) -> list[str]:
+    return [
+        "--dflash",
+        "off",
+        "--nothink",
+        "--no-context-files",
+        "--no-skills",
+        "--acceptance-goal",
+        *_declaration_args(file, sha256, command),
+        *extra,
+    ]
+
+
 def _resolve_inputs(tmp_path: Path, argv: list[str]) -> RuntimeInputs:
     extension = SatyrnAgentExtension()
     args = agent_cli.parser(extension).parse_args(argv)
@@ -62,6 +86,13 @@ def _event_logs(root: Path) -> list[dict[str, object]]:
 
 def _events(root: Path, kind: str) -> list[dict[str, object]]:
     return [cast("dict[str, object]", record["payload"]) for record in _event_logs(root) if record["kind"] == kind]
+
+
+_GOAL_EVENT_KINDS = frozenset({"acceptance_check", "goal_accepted", "goal_rejected", "goal_exhausted"})
+
+
+def _goal_sequence(root: Path) -> list[str]:
+    return [cast("str", record["kind"]) for record in _event_logs(root) if record["kind"] in _GOAL_EVENT_KINDS]
 
 
 def test_acceptance_policy_is_off_by_default(tmp_path: Path) -> None:
@@ -225,8 +256,13 @@ def test_goal_rejects_then_accepts_after_acceptance_passes(
     assert (tmp_path / counter).read_text() == "2"
     checks = _events(tmp_path, "acceptance_check")
     assert [item["passed"] for item in checks] == [False, True]
-    assert len(_events(tmp_path, "goal_rejected")) == 1
-    assert len(_events(tmp_path, "goal_accepted")) == 1
+    assert _goal_sequence(tmp_path) == [
+        "acceptance_check",
+        "goal_rejected",
+        "acceptance_check",
+        "goal_accepted",
+    ]
+    assert _events(tmp_path, "goal_exhausted") == []
 
 
 def test_goal_exhaustion_emits_events_and_fails(
@@ -234,15 +270,7 @@ def test_goal_exhaustion_emits_events_and_fails(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     file, sha256 = _acceptance_file(tmp_path)
-    args = [
-        "--dflash",
-        "off",
-        "--nothink",
-        "--no-context-files",
-        "--no-skills",
-        "--acceptance-goal",
-        *_declaration_args(file, sha256, ("{python}", "-c", "import sys; sys.exit(1)")),
-    ]
+    args = _goal_args(file, sha256)
     with (
         open_harness(
             tmp_path,
@@ -250,12 +278,223 @@ def test_goal_exhaustion_emits_events_and_fails(
             args,
             monkeypatch,
         ) as harness,
-        pytest.raises(Exception, match=r"retr|Goal|output|limit"),
+        pytest.raises(OutputRetriesExceeded),
     ):
         asyncio.run(harness.runtime.run("task"))
-    assert len(_events(tmp_path, "goal_accepted")) == 0
-    assert len(_events(tmp_path, "goal_rejected")) >= 1
-    assert len(_events(tmp_path, "goal_exhausted")) == 1
+    assert _goal_sequence(tmp_path) == [
+        "acceptance_check",
+        "goal_rejected",
+        "acceptance_check",
+        "goal_rejected",
+        "acceptance_check",
+        "goal_rejected",
+        "goal_exhausted",
+    ]
+    assert _events(tmp_path, "goal_exhausted") == [{"rejections": 3}]
+    assert _events(tmp_path, "goal_accepted") == []
+
+
+@pytest.mark.parametrize(
+    ("rounds", "expected_sequence", "expected_cause"),
+    [
+        (("", "", "third"), ["acceptance_check", "goal_rejected"], "model_retry"),
+        (
+            ("first", "", "third"),
+            ["acceptance_check", "goal_rejected", "acceptance_check", "goal_rejected"],
+            "model_retry",
+        ),
+        (("first", "", ""), ["acceptance_check", "goal_rejected"], "no_output"),
+    ],
+)
+def test_mixed_output_retry_causes_stay_agent_failures(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    rounds: tuple[str, ...],
+    expected_sequence: list[str],
+    expected_cause: str,
+) -> None:
+    file, sha256 = _acceptance_file(tmp_path)
+    args = _goal_args(file, sha256)
+    with (
+        open_harness(tmp_path, native_for_rounds(*rounds), args, monkeypatch) as harness,
+        pytest.raises(OutputRetriesExceeded) as error,
+    ):
+        asyncio.run(harness.runtime.run("task"))
+    assert error.value.last_cause == expected_cause
+    assert _goal_sequence(tmp_path) == expected_sequence
+    assert _events(tmp_path, "goal_exhausted") == []
+
+
+@pytest.mark.parametrize(
+    ("rounds", "expected_sequence"),
+    [
+        (
+            ("first", "second", "third"),
+            [
+                "acceptance_check",
+                "goal_rejected",
+                "acceptance_check",
+                "goal_rejected",
+                "acceptance_check",
+                "goal_rejected",
+                "goal_exhausted",
+            ],
+        ),
+        (("", "", "third"), ["acceptance_check", "goal_rejected"]),
+        (
+            ("first", "", "third"),
+            ["acceptance_check", "goal_rejected", "acceptance_check", "goal_rejected"],
+        ),
+        (("first", "", ""), ["acceptance_check", "goal_rejected"]),
+    ],
+)
+def test_goal_exhaustion_cli_exit_status_matches_events(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    rounds: tuple[str, ...],
+    expected_sequence: list[str],
+) -> None:
+    import satyrn_agent
+
+    native = native_for_rounds(*rounds)
+
+    def open_engine(model: str | Path = "ds4flash.gguf", **kwargs: Any) -> satyrn_agent.SatyrnEngine:
+        return satyrn_agent.open(model, native=native, **kwargs)
+
+    file, sha256 = _acceptance_file(tmp_path)
+    args = _goal_args(file, sha256)
+    monkeypatch.setenv("DS4PY_HOME", str(tmp_path / "home"))
+    monkeypatch.chdir(tmp_path)
+    extension = SatyrnAgentExtension(open_engine=open_engine)
+    assert (
+        main(
+            ["--non-interactive", "--prompt", "task", *args],
+            extension=extension,
+        )
+        == 1
+    )
+    assert "Exceeded maximum output retries (2)" in capsys.readouterr().err
+    assert _goal_sequence(tmp_path) == expected_sequence
+
+
+def test_other_output_validator_does_not_count_as_goal_exhaustion(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    file, sha256 = _acceptance_file(tmp_path)
+    (tmp_path / "extension.py").write_text(
+        "from dataclasses import dataclass\n"
+        "from pydantic_ai.capabilities import AbstractCapability\n"
+        "from pydantic_ai.exceptions import ModelRetry\n"
+        "\n"
+        "@dataclass\n"
+        "class RejectInvalid(AbstractCapability[object]):\n"
+        "    async def before_output_process(self, ctx, *, output_context, output):\n"
+        "        del ctx, output_context\n"
+        '        if output == "invalid":\n'
+        '            raise ModelRetry("other validator rejected")\n'
+        "        return output\n"
+        "\n"
+        "def capabilities(project_dir):\n"
+        "    del project_dir\n"
+        '    return [RejectInvalid(id="test_output_validator")]\n',
+        encoding="utf-8",
+    )
+    args = _goal_args(file, sha256, extra=("--extension", "extension.py"))
+    with (
+        open_harness(tmp_path, native_for_rounds("invalid", "invalid", "ok"), args, monkeypatch) as harness,
+        pytest.raises(OutputRetriesExceeded) as error,
+    ):
+        asyncio.run(harness.runtime.run("task"))
+    assert error.value.last_cause == "model_retry"
+    assert _goal_sequence(tmp_path) == ["acceptance_check", "goal_rejected"]
+    assert _events(tmp_path, "goal_exhausted") == []
+
+
+def test_goal_rejection_then_parser_failure_is_not_exhaustion(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    file, sha256 = _acceptance_file(tmp_path)
+    script = [
+        *tokenize_rendered("first"),
+        FAKE_EOS,
+        *tokenize_rendered("<tool_call><function=read_file>"),
+        FAKE_EOS,
+    ]
+    args = _goal_args(file, sha256)
+    with (
+        open_harness(tmp_path, native_for(script), args, monkeypatch) as harness,
+        pytest.raises(ResponseTerminalError, match="parser_error"),
+    ):
+        asyncio.run(harness.runtime.run("task"))
+    assert _goal_sequence(tmp_path) == ["acceptance_check", "goal_rejected"]
+    assert _events(tmp_path, "goal_exhausted") == []
+
+
+def test_goal_rejections_then_request_limit_is_not_exhaustion(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    file, sha256 = _acceptance_file(tmp_path)
+    args = _goal_args(file, sha256, extra=("--request-limit", "2"))
+    with (
+        open_harness(
+            tmp_path,
+            native_for_rounds("first", "second", "third"),
+            args,
+            monkeypatch,
+        ) as harness,
+        pytest.raises(UsageLimitExceeded, match="request_limit of 2"),
+    ):
+        asyncio.run(harness.runtime.run("task"))
+    assert _goal_sequence(tmp_path) == [
+        "acceptance_check",
+        "goal_rejected",
+        "acceptance_check",
+        "goal_rejected",
+    ]
+    assert _events(tmp_path, "goal_exhausted") == []
+
+
+def test_goal_attribution_state_resets_between_prompts(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    file, sha256 = _acceptance_file(tmp_path)
+    args = _goal_args(file, sha256)
+    with open_harness(
+        tmp_path,
+        native_for_rounds("first", "second", "third", "fourth", "fifth", "sixth"),
+        args,
+        monkeypatch,
+    ) as harness:
+
+        async def scenario() -> None:
+            with pytest.raises(OutputRetriesExceeded):
+                await harness.runtime.run("first")
+            with pytest.raises(OutputRetriesExceeded):
+                await harness.runtime.run("second")
+
+        asyncio.run(scenario())
+    assert _goal_sequence(tmp_path) == [
+        "acceptance_check",
+        "goal_rejected",
+        "acceptance_check",
+        "goal_rejected",
+        "acceptance_check",
+        "goal_rejected",
+        "goal_exhausted",
+        "acceptance_check",
+        "goal_rejected",
+        "acceptance_check",
+        "goal_rejected",
+        "acceptance_check",
+        "goal_rejected",
+        "goal_exhausted",
+    ]
+    assert _events(tmp_path, "goal_exhausted") == [{"rejections": 3}, {"rejections": 3}]
 
 
 def test_goal_rejection_then_unrelated_model_fault_is_not_exhaustion(

@@ -19,7 +19,13 @@ from typing import TYPE_CHECKING, Protocol, override
 from pydantic_ai import AgentRunResult, CallToolsNode, DeferredToolRequests, PendingModelResponse
 from pydantic_ai.capabilities import AbstractCapability, AgentNode, Hooks, NodeResult
 from pydantic_ai.exceptions import OutputRetriesExceeded
-from pydantic_ai.messages import ModelMessage, ModelResponse, SystemPromptPart
+from pydantic_ai.messages import (
+    ModelMessage,
+    ModelResponse,
+    ModelResponseRejectedEvent,
+    RetryFeedbackPart,
+    SystemPromptPart,
+)
 from pydantic_ai_harness import Goal, RequireVerification
 from pydantic_ai_harness.require_verification import CompletionUnverifiedEvent
 from pydantic_ai_harness.wrap_up_at_limits import WrapUpPart
@@ -323,6 +329,29 @@ class _GoalRunState:
     rejected_since_start: int = 0
     accepted: bool = False
     exhausted: bool = False
+    retry_sources: list[str] = field(default_factory=list)
+    goal_rejection_pending: bool = False
+
+    def reset(self) -> None:
+        self.rejected_since_start = 0
+        self.accepted = False
+        self.exhausted = False
+        self.retry_sources.clear()
+        self.goal_rejection_pending = False
+
+    def record_retry(self, cause: str) -> None:
+        if cause == "model_retry" and self.goal_rejection_pending:
+            self.retry_sources.append("goal")
+        else:
+            self.retry_sources.append(cause)
+        self.goal_rejection_pending = False
+
+    def exhausted_only_by_goal(self, retries: int) -> bool:
+        return (
+            not self.accepted
+            and len(self.retry_sources) == retries + 1
+            and all(source == "goal" for source in self.retry_sources)
+        )
 
 
 @dataclass
@@ -354,6 +383,7 @@ class _AcceptanceGoalVerifier:
             return None
         self.state.accepted = False
         self.state.rejected_since_start += 1
+        self.state.goal_rejection_pending = True
         if self.session is not None:
             self.session.emit("goal_rejected", reason=gap)
         return gap
@@ -384,19 +414,17 @@ def acceptance_capabilities(
             session.emit(kind, **payload)
 
     def before_run(_ctx: RunContext[object]) -> None:
-        state.rejected_since_start = 0
-        state.accepted = False
-        state.exhausted = False
+        state.reset()
 
     async def run_error(_ctx: RunContext[object], *, error: BaseException) -> AgentRunResult[object]:
         if (
             inputs.acceptance_goal
             and isinstance(error, OutputRetriesExceeded)
+            and error.tool_name is None
             and error.last_cause == "model_retry"
             and error.max_retries == GOAL_OUTPUT_RETRIES
-            and not state.accepted
-            and state.rejected_since_start > 0
             and not state.exhausted
+            and state.exhausted_only_by_goal(GOAL_OUTPUT_RETRIES)
         ):
             state.exhausted = True
             emit("goal_exhausted", rejections=state.rejected_since_start)
@@ -404,6 +432,8 @@ def acceptance_capabilities(
 
     async def on_event(ctx: RunContext[object], event: object) -> None:
         del ctx
+        if isinstance(event, ModelResponseRejectedEvent) and isinstance(event.reason, RetryFeedbackPart):
+            state.record_retry(event.reason.retry.cause)
         if isinstance(event, CompletionUnverifiedEvent):
             emit(
                 "completion_unverified",
