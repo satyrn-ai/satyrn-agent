@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import argparse
-import asyncio
 import importlib
 import re
 import runpy
@@ -555,61 +554,109 @@ def test_pax_cli_preserves_missing_pax_error(
     assert capsys.readouterr().err == ("satyrn-agent: pydantic-ai-pax not found; install ds4py with the agent extra\n")
 
 
-def test_prompt_sequence_file_routes_to_sequence_runner(
+def test_pax_cli_accepts_a_prompt_sequence(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
+    """The local Pax launcher supports prompt sequences in one conversation."""
     from satyrn_agent import cli
-    from satyrn_agent.cli import main
+
+    sequence_file = tmp_path / "prompts.json"
+    sequence_file.write_text('["first"]\n')
+    calls: list[tuple[argparse.Namespace, tuple[str, ...], bool]] = []
+
+    def fake_pax(
+        args: argparse.Namespace,
+        *,
+        extension: object = None,
+        argv: Sequence[str] = (),
+        acp: bool = False,
+    ) -> int:
+        calls.append((args, tuple(argv), acp))
+        return 0
+
+    monkeypatch.setattr(cli, "_run_pax", fake_pax)
+
+    assert (
+        cli.main(
+            ["--ui", "pax", "--non-interactive", "--prompt-sequence-file", str(sequence_file)],
+            extension=cli.SatyrnAgentExtension(),
+        )
+        == 0
+    )
+    assert len(calls) == 1
+    args, _, acp = calls[0]
+    assert args.prompt_sequence_file == sequence_file
+    assert acp is False
+
+
+def test_prompt_sequence_requires_non_interactive(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Satyrn's driver refuses a sequence without --non-interactive."""
+    from satyrn_agent import cli
+
+    sequence_file = tmp_path / "prompts.json"
+    sequence_file.write_text('["first"]\n')
+
+    with pytest.raises(SystemExit) as error:
+        cli.main(["--prompt-sequence-file", str(sequence_file)], extension=cli.SatyrnAgentExtension())
+
+    assert error.value.code == 2
+    assert "--prompt-sequence-file requires --non-interactive" in capsys.readouterr().err
+
+
+def test_prompt_sequence_main_passes_prefix_and_trace_to_command(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """The stock route delegates sequences with --prefix-file and --trace to ds4-py."""
+    from satyrn_agent import cli
 
     sequence_file = tmp_path / "prompts.json"
     sequence_file.write_text('["first", "second"]\n')
-    calls: list[Path] = []
+    prefix_file = tmp_path / "prefix.md"
+    prefix_file.write_text("USER: earlier\nASSISTANT: answer\n")
+    trace_file = tmp_path / "trace.jsonl"
+    calls: list[tuple[argparse.Namespace, object, object, Path | None]] = []
 
-    def fake_sequence(
+    def fake_command(
         args: argparse.Namespace,
         *,
-        extension: object,
-        project_dir: Path,
+        extension: object = None,
+        extension_config: object = None,
+        project_dir: Path | None = None,
     ) -> int:
-        calls.append(args.prompt_sequence_file)
-        return 7
+        calls.append((args, extension, extension_config, project_dir))
+        return 0
 
-    monkeypatch.setattr(cli, "_run_stock_sequence", fake_sequence)
+    monkeypatch.setattr(cli.agent_cli, "command", fake_command)
+    monkeypatch.setattr(
+        cli.SatyrnAgentExtension,
+        "resolve_extension_config",
+        lambda self, args, project_dir: "settings",
+    )
+    extension = cli.SatyrnAgentExtension()
 
-    assert main(["--non-interactive", "--prompt-sequence-file", str(sequence_file)]) == 7
-    assert calls == [sequence_file]
+    code = cli.main(
+        [
+            "--non-interactive",
+            "--read-only",
+            "--prompt-sequence-file",
+            str(sequence_file),
+            "--prefix-file",
+            str(prefix_file),
+            "--trace",
+            str(trace_file),
+        ],
+        extension=extension,
+    )
 
-
-def test_read_prompt_sequence_validates_shape(tmp_path: Path) -> None:
-    from ds4py.errors import Ds4pyError
-
-    from satyrn_agent import cli
-
-    path = tmp_path / "prompts.json"
-    path.write_text('["first", "second"]\n')
-    assert cli._read_prompt_sequence(path) == ("first", "second")
-
-    for content in ("[]", "{}", '["ok", ""]', '["ok", 3]', "not json"):
-        path.write_text(content)
-        with pytest.raises(Ds4pyError):
-            cli._read_prompt_sequence(path)
-
-
-def test_prompt_sequence_runs_prompts_in_order_and_stops_on_error(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    from satyrn_agent import cli
-
-    seen: list[str] = []
-
-    async def fake_run(runtime: object, prompt: str, *, program: str) -> int:
-        assert program == "satyrn-agent"
-        seen.append(prompt)
-        return 1 if prompt == "second" else 0
-
-    monkeypatch.setattr("ds4py.noninteractive.run_noninteractive", fake_run)
-
-    code = asyncio.run(cli._run_prompt_sequence(object(), ("first", "second", "third"), program="satyrn-agent"))
-    assert code == 1
-    assert seen == ["first", "second"]
+    assert code == 0
+    assert len(calls) == 1
+    args, received_extension, extension_config, project_dir = calls[0]
+    assert (received_extension, extension_config, project_dir) == (extension, "settings", Path.cwd())
+    assert args.prompt_sequence_file == sequence_file
+    assert args.prefix_file == prefix_file
+    assert args.trace == trace_file

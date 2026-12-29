@@ -438,6 +438,20 @@ uv run --frozen satyrn-agent \
   --metal --read-only
 ```
 
+For an ordered prompt sequence in one session, replace the prompt with
+`--prompt-sequence-file PATH`. ds4-py supplies this option through the shared
+parser. The file is a JSON list of non-empty strings. Each string must contain
+at least one non-whitespace character and must not contain a NUL character,
+because the engine takes the text as a C string. The prompts run in order in
+one session, and the first non-zero exit code stops the sequence. The option
+requires `--non-interactive` and cannot be combined with `--prompt` or
+`--prompt-file`. With `--ui pax`, it runs each prompt in one Pax conversation
+when the installed ds4-py Pax launcher provides sequence support. You can
+combine it with `--prefix-file` and `--trace` in stock mode. stdout holds only the answers, with no
+separator between them, so one answer can span several lines. A failing prompt
+prints its position to stderr. Each prompt writes one `run_start`/`run_end`
+pair to the session event log.
+
 ds4-py writes the event log of a session as JSON Lines at
 `$DS4PY_HOME/sessions/<session-id>/events.jsonl`. When `DS4PY_HOME` is empty or
 unset, ds4-py uses `~/.ds4py/sessions/<session-id>/events.jsonl`. Each line

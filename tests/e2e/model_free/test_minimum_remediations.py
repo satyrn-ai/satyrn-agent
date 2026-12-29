@@ -221,28 +221,31 @@ def test_prompt_sequence_runs_in_one_minimum_arm_session(
     assert len(opened) == 1
 
 
-def test_prompt_sequence_cli_rejects_invalid_combinations(tmp_path: Path) -> None:
-    from ds4py import agent_cli
-
-    from satyrn_agent.cli import SatyrnAgentExtension, _run_stock_sequence
+def test_prompt_sequence_cli_rejects_invalid_combinations(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    from satyrn_agent.cli import SatyrnAgentExtension, main
 
     extension = SatyrnAgentExtension()
     prompts = tmp_path / "prompts.json"
     prompts.write_text("[]", encoding="utf-8")
-    parse = agent_cli.parser(extension).parse_args
 
-    interactive = parse(["--prompt-sequence-file", str(prompts)])
-    import_error = pytest.raises(Exception, match="requires --non-interactive")
-    with import_error:
-        _run_stock_sequence(interactive, extension=extension, project_dir=tmp_path)
+    with pytest.raises(SystemExit) as error:
+        main(["--prompt-sequence-file", str(prompts)], extension=extension)
+    assert error.value.code == 2
+    assert "requires --non-interactive" in capsys.readouterr().err
 
-    pax = parse(["--non-interactive", "--ui", "pax", "--prompt-sequence-file", str(prompts)])
-    with pytest.raises(Exception, match="not supported with --ui pax"):
-        _run_stock_sequence(pax, extension=extension, project_dir=tmp_path)
+    with pytest.raises(SystemExit) as error:
+        main(
+            ["--non-interactive", "--prompt-sequence-file", str(prompts), "--prompt", "hi"],
+            extension=extension,
+        )
+    assert error.value.code == 2
+    assert "not allowed with argument" in capsys.readouterr().err
 
-    combined = parse(["--non-interactive", "--prompt-sequence-file", str(prompts), "--prompt", "hi"])
-    with pytest.raises(Exception, match="cannot be combined"):
-        _run_stock_sequence(combined, extension=extension, project_dir=tmp_path)
+    assert main(["--non-interactive", "--prompt-sequence-file", str(prompts)], extension=extension) == 1
+    assert "non-empty JSON list" in capsys.readouterr().err
 
 
 def test_runtime_inputs_disable_context_and_skills(
