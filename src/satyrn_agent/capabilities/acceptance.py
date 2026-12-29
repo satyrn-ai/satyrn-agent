@@ -18,7 +18,7 @@ from typing import TYPE_CHECKING, Protocol, override
 
 from pydantic_ai import AgentRunResult, CallToolsNode, DeferredToolRequests, PendingModelResponse
 from pydantic_ai.capabilities import AbstractCapability, AgentNode, Hooks, NodeResult
-from pydantic_ai.exceptions import UnexpectedModelBehavior
+from pydantic_ai.exceptions import OutputRetriesExceeded
 from pydantic_ai.messages import ModelMessage, ModelResponse, SystemPromptPart
 from pydantic_ai_harness import Goal, RequireVerification
 from pydantic_ai_harness.require_verification import CompletionUnverifiedEvent
@@ -157,7 +157,8 @@ async def run_acceptance_check(
     timeout = ACCEPTANCE_CHECK_TIMEOUT_SECONDS if timeout_seconds is None else timeout_seconds
     started = time.monotonic()
     check_path = project_dir / acceptance_file
-    digest_ok = _file_digest(check_path) == acceptance_sha256
+    digest_before = _file_digest(check_path)
+    digest_after = digest_before
 
     def result(
         *,
@@ -174,12 +175,15 @@ async def run_acceptance_check(
                 "passed": passed,
                 "exit_code": exit_code,
                 "timed_out": timed_out,
+                "approved_sha256": acceptance_sha256,
+                "acceptance_sha256_before": digest_before,
+                "acceptance_sha256_after": digest_after,
                 "digest_ok": digest_matches,
                 "duration_seconds": round(time.monotonic() - started, 3),
             },
         )
 
-    if not digest_ok:
+    if digest_before != acceptance_sha256:
         return result(
             passed=False,
             exit_code=None,
@@ -222,13 +226,14 @@ async def run_acceptance_check(
             for part in (_tail(stdout_path, ACCEPTANCE_OUTPUT_LIMIT), _tail(stderr_path, ACCEPTANCE_OUTPUT_LIMIT))
             if part
         ).strip()
-        digest_after = _file_digest(check_path) == acceptance_sha256
+        digest_after = _file_digest(check_path)
+        digest_matches = digest_after == acceptance_sha256
         exit_code = None if timed_out else process.returncode
-        passed = exit_code == 0 and digest_after and not timed_out
+        passed = exit_code == 0 and digest_matches and not timed_out
         if timed_out:
             seconds = int(timeout) if timeout >= 1 else timeout
             gap = f"The acceptance check did not finish within {seconds} seconds."
-        elif not digest_after:
+        elif not digest_matches:
             gap = "The acceptance check file changed during the check and does not match the approved digest."
         elif not passed:
             summary = combined[-ACCEPTANCE_GAP_OUTPUT_CHARS:]
@@ -241,7 +246,7 @@ async def run_acceptance_check(
             passed=passed,
             exit_code=exit_code,
             timed_out=timed_out,
-            digest_matches=digest_after,
+            digest_matches=digest_matches,
             gap=gap,
         )
 
@@ -386,7 +391,9 @@ def acceptance_capabilities(
     async def run_error(_ctx: RunContext[object], *, error: BaseException) -> AgentRunResult[object]:
         if (
             inputs.acceptance_goal
-            and isinstance(error, UnexpectedModelBehavior)
+            and isinstance(error, OutputRetriesExceeded)
+            and error.last_cause == "model_retry"
+            and error.max_retries == GOAL_OUTPUT_RETRIES
             and not state.accepted
             and state.rejected_since_start > 0
             and not state.exhausted

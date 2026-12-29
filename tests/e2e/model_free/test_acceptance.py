@@ -10,6 +10,7 @@ import pytest
 from ds4py import agent_cli
 from ds4py._native.fake import FAKE_EOS
 from ds4py._native.fake_chat import tokenize_rendered
+from pydantic_ai.exceptions import UnexpectedModelBehavior
 
 from satyrn_agent.capabilities import acceptance
 from satyrn_agent.capabilities.acceptance import (
@@ -190,6 +191,9 @@ def test_goal_accepts_a_passing_acceptance_check(
     assert checks[0]["passed"] is True
     assert checks[0]["exit_code"] == 0
     assert checks[0]["digest_ok"] is True
+    assert checks[0]["approved_sha256"] == sha256
+    assert checks[0]["acceptance_sha256_before"] == sha256
+    assert checks[0]["acceptance_sha256_after"] == sha256
     assert checks[0]["timed_out"] is False
     assert len(_events(tmp_path, "goal_accepted")) == 1
     assert _events(tmp_path, "goal_rejected") == []
@@ -254,6 +258,53 @@ def test_goal_exhaustion_emits_events_and_fails(
     assert len(_events(tmp_path, "goal_exhausted")) == 1
 
 
+def test_goal_rejection_then_unrelated_model_fault_is_not_exhaustion(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    file, sha256 = _acceptance_file(tmp_path)
+    calls = 0
+
+    async def fake_check(*args: object, **kwargs: object) -> tuple[bool, str, dict[str, object]]:
+        nonlocal calls
+        del args, kwargs
+        calls += 1
+        if calls == 1:
+            return (
+                False,
+                "not complete",
+                {
+                    "passed": False,
+                    "exit_code": 1,
+                    "timed_out": False,
+                    "approved_sha256": sha256,
+                    "acceptance_sha256_before": sha256,
+                    "acceptance_sha256_after": sha256,
+                    "digest_ok": True,
+                    "duration_seconds": 0.01,
+                },
+            )
+        raise UnexpectedModelBehavior("unrelated model fault")
+
+    monkeypatch.setattr(acceptance, "run_acceptance_check", fake_check)
+    args = [
+        "--dflash",
+        "off",
+        "--nothink",
+        "--no-context-files",
+        "--no-skills",
+        "--acceptance-goal",
+        *_declaration_args(file, sha256),
+    ]
+    with (
+        open_harness(tmp_path, native_for_rounds("first", "second"), args, monkeypatch) as harness,
+        pytest.raises(UnexpectedModelBehavior, match="unrelated model fault"),
+    ):
+        asyncio.run(harness.runtime.run("task"))
+    assert len(_events(tmp_path, "goal_rejected")) == 1
+    assert _events(tmp_path, "goal_exhausted") == []
+
+
 def test_acceptance_timeout_fails_and_records_timeout(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -295,6 +346,9 @@ def test_acceptance_check_bounds_time_and_rejects_digest_change(tmp_path: Path) 
     assert "did not finish" in gap
     assert event["timed_out"] is True
     assert event["exit_code"] is None
+    assert event["approved_sha256"] == sha256
+    assert event["acceptance_sha256_before"] == sha256
+    assert event["acceptance_sha256_after"] == sha256
 
     changed = hashlib.sha256(b"changed").hexdigest()
     passed, gap, event = asyncio.run(
@@ -308,6 +362,9 @@ def test_acceptance_check_bounds_time_and_rejects_digest_change(tmp_path: Path) 
     assert passed is False
     assert "approved digest" in gap
     assert event["digest_ok"] is False
+    assert event["approved_sha256"] == changed
+    assert event["acceptance_sha256_before"] == sha256
+    assert event["acceptance_sha256_after"] == sha256
 
     rewrite = f"import pathlib; pathlib.Path({file!r}).write_text('changed')"
     passed, gap, event = asyncio.run(
@@ -321,6 +378,9 @@ def test_acceptance_check_bounds_time_and_rejects_digest_change(tmp_path: Path) 
     assert passed is False
     assert "changed during" in gap
     assert event["digest_ok"] is False
+    assert event["approved_sha256"] == sha256
+    assert event["acceptance_sha256_before"] == sha256
+    assert event["acceptance_sha256_after"] == hashlib.sha256(b"changed").hexdigest()
 
 
 def test_require_verification_emits_redirect_and_unverified_events(
