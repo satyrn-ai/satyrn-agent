@@ -237,10 +237,11 @@ def _await_process_gone(pid: int, *, timeout: float = 5) -> bool:
 
 
 def test_pax_terminal_close_stops_the_whole_process_group(tmp_path: Path) -> None:
-    """A process the pax child starts must not survive the terminal close.
+    """A follower that the pty child starts must not survive close().
 
-    The follower ignores SIGHUP, so the session leader's death does not stop it
-    on its own. Only a process-group kill stops it.
+    On base, ``close()`` kills only the session leader and returns. The
+    follower ignores SIGHUP and survives that kill. Only a process-group kill
+    stops the follower.
     """
     follower = tmp_path / "follower.pid"
     terminal = PaxTerminal(

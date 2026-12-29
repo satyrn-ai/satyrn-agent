@@ -105,12 +105,13 @@ class PaxTerminal:
                 self._append(chunk)
 
     def close(self) -> None:
-        """Stop the terminal session, including the pax process it started.
+        """Stop the pty child and its process group.
 
         ``pty.fork`` makes the child a session leader, so its process group
-        covers the pax child it starts. Kill the group so a pax child blocked on
-        a full pty cannot keep the session leader alive, and bound the wait so a
-        child that stalls in the kernel does not hang the test run.
+        contains the pax child it starts. Kill the group so a pax descendant
+        that ignores ``SIGHUP`` stays stopped after ``close()``. Limit the wait
+        to 5 seconds so a child that stalls in the kernel cannot block the test
+        session without a bound.
         """
         if self._closed:
             return
