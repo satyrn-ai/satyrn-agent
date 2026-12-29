@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
-import json
 import sys
 from importlib.util import find_spec
 from pathlib import Path
@@ -141,88 +139,23 @@ def _run_pax(
     return run_pax(args, extension=extension, argv=argv)
 
 
-async def _run_prompt_sequence(runtime: AgentRuntime, prompts: Sequence[str], *, program: str) -> int:
-    """Run one prompt sequence in one runtime session."""
-    from ds4py.noninteractive import run_noninteractive  # noqa: PLC0415 - Shared ds4-py helper.
-
-    code = 0
-    for index, prompt in enumerate(prompts, start=1):
-        code = await run_noninteractive(runtime, prompt, program=program)
-        if code != 0:
-            print(f"{program}: prompt {index} of {len(prompts)} failed", file=sys.stderr)
-            break
-    return code
-
-
-def _number_not_a_prompt(_digits: str) -> None:
-    """Keep JSON numbers out of decimal conversion so the item check reports them."""
-    return
-
-
-def _read_prompt_sequence(path: Path) -> tuple[str, ...]:
-    try:
-        raw = json.loads(path.read_text(encoding="utf-8"), parse_int=_number_not_a_prompt)
-    except (OSError, UnicodeError, json.JSONDecodeError) as error:
-        raise Ds4pyError(f"Cannot read prompt sequence {path}: {error}") from error
-    if not isinstance(raw, list) or not raw:
-        raise Ds4pyError(f"Prompt sequence {path} must be a non-empty JSON list of non-empty strings")
-    prompts: list[str] = []
-    for index, item in enumerate(raw, start=1):
-        if not isinstance(item, str) or not item.strip():
-            raise Ds4pyError(f"Prompt sequence {path} item {index} must be a non-empty string")
-        if "\x00" in item:
-            raise Ds4pyError(f"Prompt sequence {path} item {index} must not contain a NUL character")
-        prompts.append(item)
-    return tuple(prompts)
-
-
-def _run_stock_sequence(
-    args: argparse.Namespace,
-    *,
-    extension: SatyrnAgentExtension,
-    project_dir: Path,
-) -> int:
-    extension_config = extension.resolve_extension_config(args, project_dir)
-    prompts = _read_prompt_sequence(args.prompt_sequence_file)
-    with agent_cli.open_runtime(
-        args,
-        project_dir,
-        read_only=args.read_only,
-        extension=extension,
-        extension_config=extension_config,
-    ) as runtime:
-        return asyncio.run(_run_prompt_sequence(runtime, prompts, program=extension.program))
-
-
-def _check_sequence_options(arg_parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
-    """Refuse the prompt-sequence combinations the stock route cannot honour."""
-    if args.prompt_sequence_file is None:
-        return
-    if args.ui == "pax":
-        arg_parser.error("--prompt-sequence-file is not supported with --ui pax")
-    if args.prompt is not None or args.prompt_file is not None:
-        arg_parser.error("--prompt-sequence-file cannot be combined with --prompt or --prompt-file")
-    if args.prefix_file is not None or args.trace is not None:
-        arg_parser.error("--prompt-sequence-file cannot be combined with --prefix-file or --trace")
-    if not args.non_interactive:
-        arg_parser.error("--prompt-sequence-file requires --non-interactive")
-
-
 def main(argv: list[str] | None = None, *, extension: SatyrnAgentExtension | None = None) -> int:
     """Run ds4-py's canonical agent driver with one Satyrn extension."""
     active = SatyrnAgentExtension() if extension is None else extension
     arguments = sys.argv[1:] if argv is None else argv
     arg_parser = agent_cli.parser(active)
     args = arg_parser.parse_args(arguments)
+    if args.prompt_sequence_file is not None:
+        if args.ui == "pax":
+            arg_parser.error("--prompt-sequence-file is not supported with --ui pax")
+        if not args.non_interactive:
+            arg_parser.error("--prompt-sequence-file requires --non-interactive")
     if args.non_interactive and args.prompt is None and args.prompt_file is None and args.prompt_sequence_file is None:
         arg_parser.error("--non-interactive requires --prompt, --prompt-file, or --prompt-sequence-file")
-    _check_sequence_options(arg_parser, args)
     project_dir = Path.cwd()
     try:
         if args.ui == "pax":
             return _run_pax(args, extension=active, argv=arguments)
-        if args.prompt_sequence_file is not None:
-            return _run_stock_sequence(args, extension=active, project_dir=project_dir)
         extension_config = active.resolve_extension_config(args, project_dir)
         return agent_cli.command(
             args,

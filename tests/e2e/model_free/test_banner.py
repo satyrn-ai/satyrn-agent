@@ -306,42 +306,48 @@ def test_pax_cli_rejects_a_prompt_sequence(
     assert "--prompt-sequence-file is not supported with --ui pax" in capsys.readouterr().err
 
 
-def test_prompt_sequence_main_runs_each_prompt_on_one_runtime(
-    monkeypatch: pytest.MonkeyPatch,
-    capsys: pytest.CaptureFixture[str],
+def test_prompt_sequence_requires_non_interactive(
     tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
-    """The stock route opens one read-only runtime and stops at the first failing prompt."""
-    from collections.abc import Generator
-    from contextlib import contextmanager
-
+    """Satyrn's driver refuses a sequence without --non-interactive."""
     from satyrn_agent import cli
 
     sequence_file = tmp_path / "prompts.json"
-    sequence_file.write_text('["first", "second", "third"]\n')
-    runtime = object()
-    opened: list[tuple[object, ...]] = []
-    calls: list[tuple[object, str, str]] = []
-    codes = {"first": 0, "second": 130, "third": 0}
+    sequence_file.write_text('["first"]\n')
 
-    @contextmanager
-    def fake_open_runtime(
+    with pytest.raises(SystemExit) as error:
+        cli.main(["--prompt-sequence-file", str(sequence_file)], extension=cli.SatyrnAgentExtension())
+
+    assert error.value.code == 2
+    assert "--prompt-sequence-file requires --non-interactive" in capsys.readouterr().err
+
+
+def test_prompt_sequence_main_passes_prefix_and_trace_to_command(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """The stock route delegates sequences with --prefix-file and --trace to ds4-py."""
+    from satyrn_agent import cli
+
+    sequence_file = tmp_path / "prompts.json"
+    sequence_file.write_text('["first", "second"]\n')
+    prefix_file = tmp_path / "prefix.md"
+    prefix_file.write_text("USER: earlier\nASSISTANT: answer\n")
+    trace_file = tmp_path / "trace.jsonl"
+    calls: list[tuple[argparse.Namespace, object, object, Path | None]] = []
+
+    def fake_command(
         args: argparse.Namespace,
-        project_dir: Path,
         *,
-        read_only: bool,
-        extension: object,
-        extension_config: object,
-    ) -> Generator[object]:
-        opened.append((args, project_dir, read_only, extension, extension_config))
-        yield runtime
+        extension: object = None,
+        extension_config: object = None,
+        project_dir: Path | None = None,
+    ) -> int:
+        calls.append((args, extension, extension_config, project_dir))
+        return 0
 
-    async def fake_run(active_runtime: object, prompt: str, *, program: str) -> int:
-        calls.append((active_runtime, prompt, program))
-        return codes[prompt]
-
-    monkeypatch.setattr(cli.agent_cli, "open_runtime", fake_open_runtime)
-    monkeypatch.setattr("ds4py.noninteractive.run_noninteractive", fake_run)
+    monkeypatch.setattr(cli.agent_cli, "command", fake_command)
     monkeypatch.setattr(
         cli.SatyrnAgentExtension,
         "resolve_extension_config",
@@ -350,103 +356,23 @@ def test_prompt_sequence_main_runs_each_prompt_on_one_runtime(
     extension = cli.SatyrnAgentExtension()
 
     code = cli.main(
-        ["--non-interactive", "--read-only", "--prompt-sequence-file", str(sequence_file)],
+        [
+            "--non-interactive",
+            "--read-only",
+            "--prompt-sequence-file",
+            str(sequence_file),
+            "--prefix-file",
+            str(prefix_file),
+            "--trace",
+            str(trace_file),
+        ],
         extension=extension,
     )
 
-    assert code == 130
-    assert len(opened) == 1
-    _, project_dir, read_only, opened_extension, extension_config = opened[0]
-    assert (project_dir, read_only, opened_extension, extension_config) == (Path.cwd(), True, extension, "settings")
-    assert calls == [(runtime, "first", "satyrn-agent"), (runtime, "second", "satyrn-agent")]
-    assert capsys.readouterr().err == "satyrn-agent: prompt 2 of 3 failed\n"
-
-
-def test_read_prompt_sequence_validates_shape(tmp_path: Path) -> None:
-    from ds4py.errors import Ds4pyError
-
-    from satyrn_agent import cli
-
-    path = tmp_path / "prompts.json"
-    path.write_text('["first", "second"]\n')
-    assert cli._read_prompt_sequence(path) == ("first", "second")
-
-    for content, message in (
-        ("[]", "must be a non-empty JSON list of non-empty strings"),
-        ("{}", "must be a non-empty JSON list of non-empty strings"),
-        ('["ok", ""]', "item 2 must be a non-empty string"),
-        ('["ok", 3]', "item 2 must be a non-empty string"),
-        (f'["ok", {"1" * 4301}]', "item 2 must be a non-empty string"),
-        ("not json", "Cannot read prompt sequence"),
-    ):
-        path.write_text(content)
-        with pytest.raises(Ds4pyError, match=re.escape(f"{path}")) as error:
-            cli._read_prompt_sequence(path)
-        assert message in str(error.value)
-
-
-def test_read_prompt_sequence_rejects_a_nul_before_any_runtime_opens(
-    monkeypatch: pytest.MonkeyPatch,
-    capsys: pytest.CaptureFixture[str],
-    tmp_path: Path,
-) -> None:
-    """The engine takes a C string, so a NUL would cut the prompt short."""
-    from satyrn_agent import cli
-
-    sequence_file = tmp_path / "prompts.json"
-    sequence_file.write_text('["first", "edit\\u0000only docs"]\n')
-    opened: list[int] = []
-
-    def fake_open_runtime(*args: object, **kwargs: object) -> object:
-        opened.append(1)
-        raise AssertionError("no runtime may open for a rejected sequence")
-
-    monkeypatch.setattr(cli.agent_cli, "open_runtime", fake_open_runtime)
-    monkeypatch.setattr(
-        cli.SatyrnAgentExtension,
-        "resolve_extension_config",
-        lambda self, args, project_dir: "settings",
-    )
-
-    code = cli.main(
-        ["--non-interactive", "--prompt-sequence-file", str(sequence_file)],
-        extension=cli.SatyrnAgentExtension(),
-    )
-
-    assert code == 1
-    assert opened == []
-    assert capsys.readouterr().err == (
-        f"satyrn-agent: Prompt sequence {sequence_file} item 2 must not contain a NUL character\n"
-    )
-
-
-@pytest.mark.parametrize(
-    ("extra", "message"),
-    [
-        ([], "--prompt-sequence-file requires --non-interactive"),
-        (["--prompt", "hello"], "cannot be combined with --prompt or --prompt-file"),
-        (["--prompt-file", "prompt.md"], "cannot be combined with --prompt or --prompt-file"),
-        (["--prefix-file", "prefix.md"], "cannot be combined with --prefix-file or --trace"),
-        (["--trace", "trace.jsonl"], "cannot be combined with --prefix-file or --trace"),
-    ],
-)
-def test_prompt_sequence_rejects_an_unsupported_option(
-    tmp_path: Path,
-    capsys: pytest.CaptureFixture[str],
-    extra: list[str],
-    message: str,
-) -> None:
-    """The stock parser refuses every combination the sequence route cannot honour."""
-    from satyrn_agent import cli
-
-    sequence_file = tmp_path / "prompts.json"
-    sequence_file.write_text('["first"]\n')
-    argv = ["--prompt-sequence-file", str(sequence_file), *extra]
-    if "--non-interactive" not in extra and message != "--prompt-sequence-file requires --non-interactive":
-        argv.insert(0, "--non-interactive")
-
-    with pytest.raises(SystemExit) as error:
-        cli.main(argv, extension=cli.SatyrnAgentExtension())
-
-    assert error.value.code == 2
-    assert message in capsys.readouterr().err
+    assert code == 0
+    assert len(calls) == 1
+    args, received_extension, extension_config, project_dir = calls[0]
+    assert (received_extension, extension_config, project_dir) == (extension, "settings", Path.cwd())
+    assert args.prompt_sequence_file == sequence_file
+    assert args.prefix_file == prefix_file
+    assert args.trace == trace_file

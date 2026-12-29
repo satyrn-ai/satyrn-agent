@@ -391,16 +391,17 @@ uv run --frozen satyrn-agent \
 ```
 
 For an ordered prompt sequence in one session, replace the prompt with
-`--prompt-sequence-file PATH`. The file is a JSON list of non-empty strings.
-Each string needs at least one non-whitespace character and must not contain a
-NUL character: the engine takes the text as a C string, so a NUL would cut the
-prompt short. The prompts run in order in one runtime, and the first non-zero
-exit code ends the run. The option requires `--non-interactive`; it cannot be combined with
-`--prompt`, `--prompt-file`, `--prefix-file`, or `--trace`, and `--ui pax`
-refuses it. stdout holds only the answers, with no separator between them, so
-each prompt's answer may span several lines. A failing prompt names its
-position on stderr, and each prompt is one `run_start`/`run_end` pair in the
-session event log.
+`--prompt-sequence-file PATH`. ds4-py supplies this option through the shared
+parser. The file is a JSON list of non-empty strings. Each string must contain
+at least one non-whitespace character and must not contain a NUL character,
+because the engine takes the text as a C string. The prompts run in order in
+one session, and the first non-zero exit code stops the sequence. The option
+requires `--non-interactive` and cannot be combined with `--prompt` or
+`--prompt-file`. The `--ui pax` mode refuses it. You can combine it with
+`--prefix-file` and `--trace`. stdout holds only the answers, with no
+separator between them, so one answer can span several lines. A failing prompt
+prints its position to stderr. Each prompt writes one `run_start`/`run_end`
+pair to the session event log.
 
 ds4-py writes the event log of a session as JSON Lines at
 `$DS4PY_HOME/sessions/<session-id>/events.jsonl`. When `DS4PY_HOME` is empty or
