@@ -25,12 +25,182 @@ series reconstructs the same Git tree and filesystem bytes as the former flat
 ten-patch bootstrap series, and the tools are exercised against the repo's own
 series in addition to the test suite.
 
+## Run Satyrn Agent
+
+This quickstart uses the Qwen3.8 target model on Metal and CUDA. The Metal
+command also enables DFlash, in which a drafter proposes tokens and the target
+model verifies them. Qwen DFlash currently requires Metal. The CUDA command
+uses serial decoding and does not need a drafter. The recorded Qwen DFlash
+acceptance results use Metal, and the recorded CUDA coverage includes Qwen
+serial decoding.
+
+### 1. Set up the repository
+
+Install devenv before you start. Enter the repository shell and synchronize the
+locked Python dependencies:
+
+```bash
+devenv shell
+uv sync --frozen
+```
+
+The devenv shell provides uv and the native build tools. Run the remaining
+commands from the repository root in this shell.
+
+### 2. Download and check the models
+
+Both backends need the target model. Set its path and download it at the pinned
+repository revision. The `uvx` command runs the Hugging Face CLI without
+installing another Python environment:
+
+```bash
+export MODEL_DIR="$HOME/models"
+export TARGET_MODEL="$MODEL_DIR/Qwen3.8-27B-Q4_K_M.gguf"
+mkdir -p "$MODEL_DIR"
+uvx --from huggingface-hub hf download \
+  lmstudio-community/Qwen3.8-27B-GGUF Qwen3.8-27B-Q4_K_M.gguf \
+  --revision 5a7da681f60570ab5b439a587e912d2e5eddb582 \
+  --local-dir "$MODEL_DIR"
+```
+
+Check the target model against its pinned SHA-256 hash:
+
+```bash
+printf '%s  %s\n' \
+  'e00082f779fa385cee8c68a3ec8833a75778cc87272240b942f74e0b8243e520' "$TARGET_MODEL" \
+  | sha256sum -c -
+```
+
+If you will use Metal with DFlash, set the drafter path and download its pinned
+artifact:
+
+```bash
+export DRAFTER_MODEL="$MODEL_DIR/dflash-Qwen3.8-27B-Q4_0.gguf"
+uvx --from huggingface-hub hf download \
+  ggml-org/Qwen3.8-27B-GGUF dflash-Qwen3.8-27B-Q4_0.gguf \
+  --revision a316ea527fde32c12487be7574e2db5ac2ad2a7e \
+  --local-dir "$MODEL_DIR"
+printf '%s  %s\n' \
+  '0a994382adf17c720c9e5d4292f57344f3b445f058d3e9d5b0f601ae7d6ca3c4' "$DRAFTER_MODEL" \
+  | sha256sum -c -
+```
+
+Each `sha256sum` command must report `OK`. Do not download the drafter from the
+current `main` revision. The pinned revision contains the artifact that passes
+the corpus identity check.
+
+### 3. Build and check the native library
+
+Satyrn Agent loads a patched ds4 native library. Set a shell variable that
+keeps the library and its native interface manifest under the ignored `.ds4`
+directory:
+
+```bash
+DS4PY_HOME="$PWD/.ds4/ds4py"
+ds4-sync --model qwen35
+```
+
+The `ds4-sync` command materializes the patched source under `.ds4/tree`. Build
+only that tree with the ds4-py package pinned in `pyproject.toml`. The command
+prefixes below pass `DS4PY_HOME` only to the build and check commands. This
+keeps stock-interface session storage in its normal user directory.
+
+On macOS with Metal, run:
+
+```bash
+DS4PY_HOME="$DS4PY_HOME" uv run --frozen ds4py build --src "$PWD/.ds4/tree" --backend metal
+DS4PY_HOME="$DS4PY_HOME" uv run --frozen ds4py check
+```
+
+On Linux with CUDA, run:
+
+```bash
+DS4PY_HOME="$DS4PY_HOME" tools/ds4-cuda.sh uv run --frozen ds4py build --src "$PWD/.ds4/tree" --backend cuda
+DS4PY_HOME="$DS4PY_HOME" tools/ds4-cuda.sh uv run --frozen ds4py check
+```
+
+The build installs the library as `$DS4PY_HOME/lib/libds4.dylib` on macOS and
+`$DS4PY_HOME/lib/libds4.so` on Linux. The `ds4py check` command checks the
+native interface without opening a model.
+
+### 4. Start the agent
+
+Pax is the optional chat interface used by `--ui pax`. On macOS with Metal,
+start an interactive Pax session with:
+
+```bash
+uv run --frozen satyrn-agent \
+  --ui pax \
+  --model "$TARGET_MODEL" \
+  --lib "$DS4PY_HOME/lib/libds4.dylib" \
+  --metal \
+  --dflash on \
+  --drafter "$DRAFTER_MODEL" \
+  --think-budget 256 \
+  --seed 1 \
+  --read-only
+```
+
+On Linux with CUDA, start an interactive Pax session with:
+
+```bash
+tools/ds4-cuda.sh uv run --frozen satyrn-agent \
+  --ui pax \
+  --model "$TARGET_MODEL" \
+  --lib "$DS4PY_HOME/lib/libds4.so" \
+  --cuda \
+  --ctx 4096 \
+  --dflash off \
+  --think-budget 256 \
+  --seed 1 \
+  --read-only
+```
+
+The CUDA example uses serial decoding and a 4096-token context to reduce device
+memory use. Increasing `--ctx` also increases memory use. Replace `--ui pax`
+with `--ui stock` to use the standard interface.
+
+### 5. Fix common startup errors
+
+1. If the agent reports `ModelFileError` for `ds4flash.gguf`, start it with the
+   full launch command above. When you omit `--model`, the command looks for
+   `ds4flash.gguf` in the current directory.
+2. If the agent cannot open the native library, make sure that `DS4PY_HOME` has
+   the value from step 3 in the same shell. Check for the library under
+   `$DS4PY_HOME/lib`, and repeat the build if it is missing.
+3. If a CUDA build or launch cannot load its tools or runtime libraries, run
+   the command through `tools/ds4-cuda.sh` as shown above.
+4. If devenv reports that `cccl`, `libnvvm`, or `cuda_crt` has an unfree
+   license, the CUDA closure contains packages that are missing from the
+   tracked allowlist. Create the ignored `devenv.local.yaml` file with this
+   content:
+
+   ```yaml
+   nixpkgs:
+     permitted_unfree_packages:
+       - cuda_nvcc
+       - cuda_cudart
+       - cuda_cccl
+       - cuda_compat
+       - cuda_nvrtc
+       - libcublas
+       - cuda_sanitizer_api
+       - cccl
+       - libnvvm
+       - cuda_crt
+   ```
+
+   The local list replaces the tracked list, so it must include both sets of
+   package names. Run the CUDA command again after you save the file.
+
 ## Agent package
 
-The package uses the ds4-py companion APIs at commit
-`a11c7aed3e857dfaafd416baa23b5ba456b062e2` with the `agent` extra. Installing it registers 19
-optional bindings through `ds4py.bindings`. Rebuild the ds4 ABI manifest after
-installing or updating the package so the new probes are recorded.
+The package uses ds4-py companion APIs at merged main commit
+`fb813a8eef1d5f2c444bedc84b5bc289e81eb7be` with the `agent` extra. This includes
+merged ds4-py #73 cooperative speculative hooks and the earlier Pax lifecycle
+runtime. Installing it registers 19 optional bindings through `ds4py.bindings`.
+Rebuild the ds4 ABI manifest after installing or updating the package so the
+new probes are recorded.
 
 ```python
 from pathlib import Path
@@ -105,12 +275,15 @@ The reviewed artifact is `antirez/qwen4-35b-a3b-gguf` revision
 SHA-256 `9f4ec1d7a5d00d838ff14ba914076367dd5fa9e58bcb502d0b958de1673ba956`.
 
 The rebased native identities are Qwen4-35B=7, dense qwen35=8, and Bonsai25=9.
-Qwen4 uses ds4-py's native thinking, sampling, and tool templates. Satyrn still
-rejects Qwen4 embedded MTP because its think-budget logits hook currently
-forces ds4-py's `PlainStep`; an option or `EngineInfo` value is not evidence of
-active MTP. Bonsai keeps its separate tri-state `--mtp`, and dense qwen35 keeps
-DFlash. See `docs/reports/2026-12-18-qwen4-upstream-patch-retirement.md` for the
-per-patch audit and current verification limits.
+Qwen4 uses ds4-py's native thinking, sampling, and tool templates. Explicit
+`--embedded-mtp` selects ds4-py's native `SpeculativeStep` only when the native
+speculative symbol exists and draft capacity is greater than one; open
+configured think-budget regions, raw/no-stream rounds, and capability misses
+use plain decode. Satyrn's separate `--mtp on` and `/mtp on` external-draft
+mode remains rejected for Qwen4. Bonsai keeps its separate tri-state `--mtp`,
+and dense qwen35 keeps DFlash. See
+`docs/reports/2026-12-18-qwen4-upstream-patch-retirement.md` for the per-patch
+audit and current verification limits.
 
 ## Agent CLI and TUI
 
@@ -132,11 +305,14 @@ top_p = 1.0
 min_p = 0.0
 ```
 
+The path variables below come from [Run Satyrn Agent](#run-satyrn-agent):
+
 ```bash
-uv run satyrn-agent \
-  --model "$HOME/models/Qwen3.8-27B-Q4_K_M.gguf" \
-  --lib /absolute/path/to/libds4.dylib \
-  --metal --dflash on --think-budget 256 --seed 1 --read-only
+uv run --frozen satyrn-agent \
+  --model "$TARGET_MODEL" \
+  --lib "$DS4PY_HOME/lib/libds4.dylib" \
+  --metal --dflash on --drafter "$DRAFTER_MODEL" \
+  --think-budget 256 --seed 1 --read-only
 ```
 
 The Satyrn options are `--dflash auto|on|off`, `--drafter PATH`,
@@ -178,27 +354,8 @@ There is no `--yolo` or tool-approval option. Tools execute under ds4-py's
 unchanged tool-approval policy (ds4-py ADR 0002), with `--read-only` available
 as a workspace limit.
 
-Download both files with the Hugging Face CLI. The `--revision` option selects
-the exact repository commit.
-
-```bash
-MODEL_DIR="$HOME/models"
-mkdir -p "$MODEL_DIR"
-
-hf download lmstudio-community/Qwen3.8-27B-GGUF Qwen3.8-27B-Q4_K_M.gguf \
-  --revision 5a7da681f60570ab5b439a587e912d2e5eddb582 \
-  --local-dir "$MODEL_DIR"
-hf download ggml-org/Qwen3.8-27B-GGUF dflash-Qwen3.8-27B-Q4_0.gguf \
-  --revision a316ea527fde32c12487be7574e2db5ac2ad2a7e \
-  --local-dir "$MODEL_DIR"
-
-printf '%s  %s\n' \
-  'e00082f779fa385cee8c68a3ec8833a75778cc87272240b942f74e0b8243e520' "$MODEL_DIR/Qwen3.8-27B-Q4_K_M.gguf" \
-  '0a994382adf17c720c9e5d4292f57344f3b445f058d3e9d5b0f601ae7d6ca3c4' "$MODEL_DIR/dflash-Qwen3.8-27B-Q4_0.gguf" \
-  | shasum -a 256 -c -
-```
-
-The `shasum` command must report `OK` for both files.
+Follow [Run Satyrn Agent](#run-satyrn-agent) to download both files and check
+their SHA-256 hashes.
 
 Do not download the drafter from the current `main` revision. `ggml-org`
 updated `dflash-Qwen3.8-27B-Q4_0.gguf` on 2026-11-08. The new file has a
@@ -219,6 +376,104 @@ export SATYRN_TEST_DRAFTER="$HOME/models/dflash-Qwen3.8-27B-Q4_0.gguf"
 
 See [tests/e2e/README.md](tests/e2e/README.md) for the other required inputs and
 the test command.
+
+### Headless runs and eval metadata
+
+The Satyrn Evals harness runs `satyrn-agent` without a terminal. From the
+project directory, start one headless run with this command:
+
+```bash
+uv run --frozen satyrn-agent \
+  --non-interactive --prompt "Explain this repository" \
+  --model "$TARGET_MODEL" \
+  --lib "$DS4PY_HOME/lib/libds4.dylib" \
+  --metal --read-only
+```
+
+For an ordered prompt sequence in one session, replace the prompt with
+`--prompt-sequence-file PATH`. ds4-py supplies this option through the shared
+parser. The file is a JSON list of non-empty strings. Each string must contain
+at least one non-whitespace character and must not contain a NUL character,
+because the engine takes the text as a C string. The prompts run in order in
+one session, and the first non-zero exit code stops the sequence. The option
+requires `--non-interactive` and cannot be combined with `--prompt` or
+`--prompt-file`. The `--ui pax` mode refuses it. You can combine it with
+`--prefix-file` and `--trace`. stdout holds only the answers, with no
+separator between them, so one answer can span several lines. A failing prompt
+prints its position to stderr. Each prompt writes one `run_start`/`run_end`
+pair to the session event log.
+
+ds4-py writes the event log of a session as JSON Lines at
+`$DS4PY_HOME/sessions/<session-id>/events.jsonl`. When `DS4PY_HOME` is empty or
+unset, ds4-py uses `~/.ds4py/sessions/<session-id>/events.jsonl`. Each line
+holds one event with the keys `ts`, `kind`, `session_id`, `run_id`, and
+`payload`. A tool event line also has a `conversation_id` key.
+
+`satyrn-agent` adds two event kinds to this log:
+
+- `model_usage`: one line after each model request. The payload has `step_index`
+  and `usage`. The `usage` object has the keys `input`, `output`, and
+  `totalTokens`.
+- `offload_evidence`: one line when the first run starts on an accelerator
+  backend. The payload has `backend`, `gpu`, `model`, and `offload_state`.
+  `model` is the file name of the model file. For the `metal` backend, `gpu` is
+  `Apple Metal GPU`. For the `cuda` backend, `gpu` is the model name in
+  `/proc/driver/nvidia/gpus/*/information`, or `NVIDIA CUDA GPU` if the driver
+  gives no name. `offload_state` is always `full`. The value of `offload_state`
+  comes from the backend name. It is not a measurement of the memory that the
+  device holds.
+
+ds4-py adds these event kinds to the same log:
+
+- `run_start` and `run_end` for each turn, and `model_step` for each model step.
+- `FunctionToolCallEvent` and `FunctionToolResultEvent` for each tool call and
+  its result. For a tool call that failed, `payload.part.outcome` is `retried` or
+  `failed`, and `payload.part.content` holds the error text.
+- `before_compact`, `compacted`, and `compaction_finished` for compaction.
+
+A sandboxed process cannot read the native library from the host. Give the
+library path to the process in one of two ways:
+
+- Add `--lib PATH` to the `satyrn-agent` command. The option applies to that run.
+- Set `DS4_LIB` to the path in the environment of the process. ds4-py reads
+  `DS4_LIB` when the command has no `--lib` option.
+
+When you give neither one, ds4-py opens `$DS4PY_HOME/lib/libds4.dylib` on macOS
+and `$DS4PY_HOME/lib/libds4.so` on Linux.
+
+### Experimental Pax frontend
+
+The stock prompt-toolkit interface remains the default. Opt in to Pax explicitly
+with `--ui pax`; Satyrn uses the same project settings, CLI precedence, native
+engine configuration, and runtime controls as the stock frontend. Follow
+[Run Satyrn Agent](#run-satyrn-agent) for complete Metal and CUDA launch
+commands.
+
+For one headless prompt, add `--non-interactive --prompt "Explain this
+repository"`, or replace the prompt with `--prompt-file PATH`. Interactive Pax
+sessions do not accept an initial prompt; the launcher rejects `--prompt` and
+`--prompt-file` unless `--non-interactive` is present.
+
+Pax provides `/dflash`, `/mtp`, and `/think-budget` with the same query and update
+forms as the stock commands. Its status row reports DFlash requested/resolved
+mode and acceptance metrics. MTP status follows the stock visibility rule: it is
+hidden for an inactive automatic Qwen configuration and shown for Bonsai or an
+explicitly selected or active MTP policy.
+
+Pax starts with fresh conversation history and does not import existing stock
+sessions. Use Pax's `/resume` command to continue a Pax conversation.
+Configuration, Pax history, and native save records live under
+`${XDG_CACHE_HOME:-$HOME/.cache}/ds4py/pax`. Set `DS4_PAX_HOME` to use another
+location. The launcher uses Pax's minimal profile and disables automatic session
+naming, code mode, and speculative code mode so another agent cannot share the
+one native session.
+
+The Pax frontend rejects `--trace`, `--prefix-file`,
+`--trust-project-settings`, and rolling context paging, including
+`--context-strategy rolling`, `--context-token-budget`, and
+`--context-trim-to`. It supports one
+native session at a time without background execution. Pax remains experimental
+and opt-in; omit `--ui` or use `--ui stock` for the standard interface.
 
 ## Bonsai 2.5 artifacts
 
@@ -276,51 +531,6 @@ uv run --frozen --project "$REPO" pytest \
 Use the pinned Qwen target and drafter for the separate Qwen Metal regression.
 That regression is not implied by Bonsai acceptance; see the validation report
 for its current hardware assignment.
-### Experimental Pax frontend
-
-The stock prompt-toolkit interface remains the default. Opt in to Pax explicitly
-with `--ui pax`; Satyrn uses the same project settings, CLI precedence, native
-engine configuration, and runtime controls as the stock frontend:
-
-```bash
-uv run --frozen satyrn-agent \
-  --ui pax \
-  --model "$HOME/models/Qwen3.8-27B-Q4_K_M.gguf" \
-  --lib /absolute/path/to/libds4.dylib \
-  --metal \
-  --dflash on \
-  --drafter "$HOME/models/dflash-Qwen3.8-27B-Q4_0.gguf" \
-  --think-budget 256 \
-  --seed 1 \
-  --read-only
-```
-
-For one headless prompt, add `--non-interactive --prompt "Explain this
-repository"`, or replace the prompt with `--prompt-file PATH`. Interactive Pax
-sessions do not accept an initial prompt; the launcher rejects `--prompt` and
-`--prompt-file` unless `--non-interactive` is present.
-
-Pax provides `/dflash`, `/mtp`, and `/think-budget` with the same query and update
-forms as the stock commands. Its status row reports DFlash requested/resolved
-mode and acceptance metrics. MTP status follows the stock visibility rule: it is
-hidden for an inactive automatic Qwen configuration and shown for Bonsai or an
-explicitly selected or active MTP policy.
-
-Pax starts with fresh conversation history and does not import existing stock
-sessions. Use Pax's `/resume` command to continue a Pax conversation.
-Configuration, Pax history, and native save records live under
-`${XDG_CACHE_HOME:-$HOME/.cache}/ds4py/pax`. Set `DS4_PAX_HOME` to use another
-location. The launcher uses Pax's minimal profile and disables automatic session
-naming, code mode, and speculative code mode so another agent cannot share the
-one native session.
-
-The Pax frontend rejects `--trace`, `--prefix-file`,
-`--trust-project-settings`, and rolling context paging, including
-`--context-strategy rolling`, `--context-token-budget`, and
-`--context-trim-to`. It supports one
-native session at a time without background execution. Pax remains experimental
-and opt-in; omit `--ui` or use `--ui stock` for the standard interface.
-
 ## Bonsai 2.5 on CUDA
 
 The CUDA demo configuration runs the pinned PTQ1_0 MTP artifact
@@ -405,23 +615,43 @@ pinned upstream. Run it before committing patch changes.
 
 ### Build
 
-Building requires an external ds4-py checkout; ds4-py is not a dependency of
-this repo. Select it with `DS4PY_PROJECT`, install its environment, and expose
-its `ds4py` command:
+For an ordinary agent build, follow [Run Satyrn Agent](#run-satyrn-agent). It
+uses the ds4-py dependency pinned in `pyproject.toml`, so no external ds4-py
+checkout is required.
 
+When you develop the patch series, use `ds4-check --build` to reconstruct and
+build every checked target. Run it through uv so it can find the pinned ds4py
+executable:
+
+```bash
+uv run --frozen ds4-check --build
 ```
+
+For a CUDA build, run:
+
+```bash
+tools/ds4-cuda.sh uv run --frozen ds4-check --build --backend cuda
+```
+
+The check command runs `ds4py build --src <tree>` for each checked tree, with
+the Metal backend on macOS and the CPU backend elsewhere. You can also set
+`DS4_CHECK_BACKEND=cuda` to select CUDA. The backend is a request, not an
+inference from `PATH`. The tool builds every target, and an ambient `nvcc` must
+not retarget an unrelated build.
+
+When you develop ds4-py itself, select an external checkout with
+`DS4PY_PROJECT`, install its environment, and expose its `ds4py` command before
+running the build or release gate:
+
+```bash
 export DS4PY_PROJECT=/path/to/ds4-py
 devenv shell -- env -u UV_PROJECT_ENVIRONMENT uv sync --project "$DS4PY_PROJECT"
 devenv shell
 export PATH="$DS4PY_PROJECT/.venv/bin:$PATH"
-ds4-check --build
 ```
 
-`ds4-check --build` runs `ds4py build --src <tree>` for each checked tree, with
-the Metal backend on macOS and the CPU backend elsewhere. Pass `--backend cuda`
-or set `DS4_CHECK_BACKEND=cuda` to build for CUDA. The backend is a request, not
-an inference from `PATH`: the tool builds every target, and an ambient `nvcc`
-must not retarget an unrelated build.
+Record the external checkout's commit and library identity separately from
+live-model evidence.
 
 ### Model-backed end-to-end gate
 

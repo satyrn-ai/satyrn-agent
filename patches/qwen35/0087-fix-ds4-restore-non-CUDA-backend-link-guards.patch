@@ -1,7 +1,7 @@
 From Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Roch=C3=A9=20Compaan?= <roche@upfrontsoftware.co.za>
 Date: Mon, 21 Dec 2026 14:46:24 +0200
-Subject: [PATCH 86] fix(ds4): restore non-CUDA backend link guards
+Subject: [PATCH 87] fix(ds4): restore non-CUDA backend link guards
 
 Keep Bonsai and Darwin shim symbols available to non-CUDA link audits without adding Metal dispatch to CUDA.
 

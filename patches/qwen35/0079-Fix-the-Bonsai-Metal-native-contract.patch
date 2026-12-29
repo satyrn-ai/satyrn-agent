@@ -1,7 +1,7 @@
 From Mon Sep 17 00:00:00 2001
 From: Koudai Aono <koxudaxi@gmail.com>
 Date: Sat, 5 Dec 2026 10:28:04 +0900
-Subject: [PATCH 78] Fix the Bonsai Metal native contract
+Subject: [PATCH 79] Fix the Bonsai Metal native contract
 
 Document the implemented CUDA and Metal MTP defaults in the public header and make the shared device-test header backend-neutral. Remove a redundant tiny-graph oracle call. Keep the draft cache at block+1 on the commit path so multi-row catch-up accepts both drafted and no-draft blocks. The final tree combines the two review fixes without the broken intermediate state.
 
@@ -16,10 +16,10 @@ Carried-commits: none (authored here)
  4 files changed, 8 insertions(+), 10 deletions(-)
 
 diff --git a/ds4.c b/ds4.c
-index 88e72847..eab8dd6d 100644
+index ee1f7366..26e065ee 100644
 --- a/ds4.c
 +++ b/ds4.c
-@@ -94791,15 +94791,14 @@ int ds4_session_builtin_mtp_verify_commit(ds4_session *s, int n_rows, char *err,
+@@ -94797,15 +94797,14 @@ int ds4_session_builtin_mtp_verify_commit(ds4_session *s, int n_rows, char *err,
       * previous target hidden row.  If no draft ran, catch it up here from
       * pending_h; rows above it pair with the verify's target hidden rows. */
      bool ok = glm_graph_begin_commands_if_needed();
@@ -66,7 +66,7 @@ index bc567d01..7e3093ae 100644
       * pre-quantization values, so quantization itself is not hidden. */
      for (uint32_t r = 0; r < rows; r++)
 diff --git a/tests/test_bonsai25_mtp.c b/tests/test_bonsai25_mtp.c
-index 63facfb4..05644417 100644
+index b41089c8..6efc9d25 100644
 --- a/tests/test_bonsai25_mtp.c
 +++ b/tests/test_bonsai25_mtp.c
 @@ -8,9 +8,9 @@

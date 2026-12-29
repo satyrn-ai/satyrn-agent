@@ -1,7 +1,7 @@
 From Mon Sep 17 00:00:00 2001
 From: Koudai Aono <koxudaxi@gmail.com>
 Date: Sat, 5 Dec 2026 07:36:01 +0900
-Subject: [PATCH 77] Add Bonsai 2.5 built-in MTP on Metal
+Subject: [PATCH 78] Add Bonsai 2.5 built-in MTP on Metal
 
 Enable the existing NextN ABI on Metal and implement the enorm/hnorm concatenation kernel. The shared draft/verify/commit path now uses the PQ2_0 Metal products and the existing multi-row qwen35 target graph.
 
@@ -46,7 +46,7 @@ index 950f5250..f69da0c7 100644
  	$(CC) $(CFLAGS) -D_GNU_SOURCE -I. -c -o $@ $<
  
 diff --git a/ds4.c b/ds4.c
-index 4d2fd58c..88e72847 100644
+index 7cb63627..ee1f7366 100644
 --- a/ds4.c
 +++ b/ds4.c
 @@ -64808,7 +64808,7 @@ static bool builtin_mtp_forward_rows(ds4_qwen4_gpu_graph *g, const ds4_model *m,
@@ -85,7 +85,7 @@ index 4d2fd58c..88e72847 100644
      ds4_builtin_mtp_state *mtp = g->bmtp;
      if (!ds4_gpu_tensor_copy(mtp->pending_h, 0, hidden,
                               (uint64_t)(T - 1u) * DS4_N_EMBD * sizeof(float),
-@@ -79764,8 +79766,7 @@ bool ds4_engine_has_dflash(ds4_engine *e) {
+@@ -79770,8 +79772,7 @@ bool ds4_engine_has_dflash(ds4_engine *e) {
  }
  
  /* Backend AUTO defaults.  CUDA selects the datacenter/Blackwell 3/0.1
@@ -95,7 +95,7 @@ index 4d2fd58c..88e72847 100644
  static void ds4_builtin_mtp_defaults(int backend, int *draft_tokens, float *p_min) {
      if (draft_tokens) *draft_tokens = backend == DS4_BACKEND_CUDA ? 3 : 1;
      if (p_min) *p_min = backend == DS4_BACKEND_CUDA ? 0.1f : 0.6f;
-@@ -79809,10 +79810,9 @@ static bool ds4_builtin_mtp_resolve(int mode, int draft_tokens, float p_min, boo
+@@ -79815,10 +79816,9 @@ static bool ds4_builtin_mtp_resolve(int mode, int draft_tokens, float p_min, boo
  }
  
  bool ds4_engine_has_builtin_mtp(ds4_engine *e) {
@@ -109,7 +109,7 @@ index 4d2fd58c..88e72847 100644
  }
  
  int ds4_engine_builtin_mtp_verify_rows(ds4_engine *e) {
-@@ -94790,9 +94790,9 @@ int ds4_session_builtin_mtp_verify_commit(ds4_session *s, int n_rows, char *err,
+@@ -94796,9 +94796,9 @@ int ds4_session_builtin_mtp_verify_commit(ds4_session *s, int n_rows, char *err,
      /* The draft row at the block start already used the anchor and the
       * previous target hidden row.  If no draft ran, catch it up here from
       * pending_h; rows above it pair with the verify's target hidden rows. */
@@ -121,7 +121,7 @@ index 4d2fd58c..88e72847 100644
          ok = ds4_gpu_tensor_copy(b->batch_h, 0, b->pending_h, 0,
                                   (uint64_t)DS4_N_EMBD * sizeof(float)) != 0 &&
               builtin_mtp_forward_rows(g, &s->engine->model, &s->engine->weights, m->verify_tokens, 1,
-@@ -94817,7 +94817,8 @@ int ds4_session_builtin_mtp_verify_commit(ds4_session *s, int n_rows, char *err,
+@@ -94823,7 +94823,8 @@ int ds4_session_builtin_mtp_verify_commit(ds4_session *s, int n_rows, char *err,
          payload_set_err(err, errlen, "Bonsai 2.5 built-in MTP cache catch-up failed");
          return 1;
      }

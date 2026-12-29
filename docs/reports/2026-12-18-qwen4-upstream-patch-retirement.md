@@ -147,6 +147,31 @@ Reconstruction and build: old and new common/qwen35 checks passed. The external 
 
 Live ds4-py Qwen4: model load and generation passed on M4 Max 36 GiB with `ctx=16384` and test-only `prefill_chunk=1024`; native draft capacity was 2, and 9 speculative calls returned 1 or 2 tokens. The default prefill first failed with Metal out-of-memory. A same-binary greedy 96-token, three-repeat benchmark with identical token hashes measured median 49.43 tok/s without MTP and 72.93 tok/s with MTP (1.475x, 32.2% less decode time).
 
-Live Satyrn Qwen4 adoption (PR70): the permanent ds4-py pin is merged commit `783b5c0327dab3a1f7d9268e9f3787908e35d75b`. On M4 Max 36 GiB with `ctx=16384` and test-only `prefill_chunk=1024`, Satyrn generated 8 plain tokens to `max_tokens` and rejected explicit embedded MTP before generation. Qwen4 remains `PlainStep` by policy; this is not active-MTP evidence.
+Live Satyrn Qwen4 adoption (PR #70, historical): the permanent ds4-py pin at
+that commit was merged commit `783b5c0327dab3a1f7d9268e9f3787908e35d75b`. On
+M4 Max 36 GiB with `ctx=16384` and test-only `prefill_chunk=1024`, Satyrn
+generated 8 plain tokens to `max_tokens` and rejected explicit embedded MTP
+before generation. At that stage Qwen4 remained `PlainStep` by policy; this was
+not active-MTP evidence, and PR #72 later replaced that rejection with
+cooperative embedded MTP (see below).
+
+Live Satyrn Qwen4 cooperative MTP (PR #72, reported and not rerun by this
+documentation change): on Apple M4 Max 36 GiB with the BF16 artifact
+`Qwen4-35B-A3B-Q4_K-Routed-BF16.gguf`, `ctx=16384`, and test-only
+`prefill_chunk=1024`, PR #72 reported two runs. The think-budget run made 72
+plain native eval calls while thinking, then 6 speculative calls with all 6
+multi-token and maximum block 2, producing 84 output tokens with a stop-token
+reason. A successful Pi `write` run with until-first-write made 1 plain eval
+and 30 speculative calls with 17 multi-token blocks and maximum block 2,
+producing 48 output tokens with a stop-token reason. Instrumentation asserted
+that the cooperative predicate returned false before every native speculative
+block. These are PR-reported functional results, not a controlled performance
+or model-quality comparison.
+
+PR #72 used temporary ds4-py PR #73 head
+`0298effe5ded6389128d5e5503e19633ac56a5bf` for stacked validation. Ds4-py #73
+has since merged as `fb813a8eef1d5f2c444bedc84b5bc289e81eb7be`; the mainline
+integration adopts that merged commit. The M4 Max results above remain
+historical PR-reported evidence and were not rerun by the mainline integration.
 
 Not run: Qwen3.8/dense/DFlash/Bonsai live suites, CUDA, and model quality. No performance claim is made for those paths. All unmeasured old optimizations remain deferred; this short benchmark is not a model-quality evaluation.

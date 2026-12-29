@@ -1,5 +1,7 @@
 """Satyrn's downstream configuration for ds4-py."""
 
+__version__ = "0.1.0"
+
 from .config import (
     DFlashMode,
     ModelFamily,
@@ -29,6 +31,7 @@ __all__ = [
     "SatyrnEngine",
     "SatyrnError",
     "ThinkBudgetConfig",
+    "__version__",
     "config_from_dict",
     "open",
 ]

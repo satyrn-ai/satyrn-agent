@@ -10,6 +10,7 @@ import pytest
 from ds4py import ThinkMode
 from ds4py.agent_composition import EngineOpenOptions
 from ds4py.engine.decode import PlainStep
+from ds4py.engine.decode import SpeculativeStep as Ds4SpeculativeStep
 from ds4py.engine.lifecycle import SessionEvent
 from pydantic_ai.messages import (
     FunctionToolCallEvent,
@@ -31,6 +32,7 @@ from satyrn_agent.config import (
 from satyrn_agent.errors import ConfigurationError
 from tests.e2e.model_free._harness import (
     native_for,
+    native_for_rounds,
     native_for_thinking_tool_exchange,
     open_harness,
     scripted_tool_exchange,
@@ -571,16 +573,19 @@ def test_embedded_mtp_is_distinct_and_forwarded(tmp_path: Path, monkeypatch: pyt
         assert harness.opened[0]["embedded_mtp"] is enabled
 
 
-@pytest.mark.parametrize("argv", [["--embedded-mtp"], ["--mtp", "on"]])
-def test_qwen4_mtp_options_fail_during_harness_open(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, argv: list[str]
-) -> None:
+def test_qwen4_mtp_on_fails_during_harness_open(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     native = ScenarioFakeNative({"script": [0], "calls": [], "model_family": "qwen4_35b"})
     with (
         pytest.raises(ConfigurationError, match="MTP"),
-        open_harness(tmp_path, native, ["--dflash", "off", *argv], monkeypatch),
+        open_harness(tmp_path, native, ["--dflash", "off", "--mtp", "on"], monkeypatch),
     ):
         pass
+
+
+def test_qwen4_embedded_mtp_option_uses_native_step(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    native = ScenarioFakeNative({"script": [0], "calls": [], "model_family": "qwen4_35b"})
+    with open_harness(tmp_path, native, ["--dflash", "off", "--embedded-mtp"], monkeypatch) as harness:
+        assert isinstance(harness.wrappers[0].decode_step, Ds4SpeculativeStep)
 
 
 @pytest.mark.parametrize("mode", ["auto", "off"])
@@ -862,6 +867,50 @@ def test_noninteractive_main_runs_and_saves_without_status_events(
     assert not any(record["kind"] == "status" for record in records)
 
 
+def test_prompt_sequence_main_runs_every_prompt_in_one_session(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    import satyrn_agent
+
+    native = native_for_rounds("one", "two")
+    opened: list[str | Path] = []
+
+    def open_engine(model: str | Path = "ds4flash.gguf", **kwargs: Any) -> satyrn_agent.SatyrnEngine:
+        opened.append(model)
+        return satyrn_agent.open(model, native=native, **kwargs)
+
+    extension = SatyrnAgentExtension(open_engine=open_engine)
+    monkeypatch.setenv("DS4PY_HOME", str(tmp_path / "home"))
+    monkeypatch.chdir(tmp_path)
+    sequence = tmp_path / "prompts.json"
+    sequence.write_text('["first", "second"]\n')
+
+    argv = ["--non-interactive", "--prompt-sequence-file", str(sequence), "--dflash", "off", "--nothink"]
+    assert main(argv, extension=extension) == 0
+
+    assert capsys.readouterr().out == "one\ntwo\n"
+    assert len(opened) == 1
+    sessions = list((tmp_path / "home" / "sessions").iterdir())
+    assert len(sessions) == 1
+    records = [json.loads(line) for line in (sessions[0] / "events.jsonl").read_text().splitlines()]
+    assert [record["kind"] for record in records].count("run_start") == 2
+    assert [record["kind"] for record in records].count("run_end") == 2
+
+    snapshots = sorted(
+        (json.loads(path.read_text()) for path in (sessions[0] / "steps").glob("*/snapshots/*.json")),
+        key=lambda snapshot: snapshot["timestamp"],
+    )
+    contents = [
+        part["content"]
+        for message in snapshots[-1]["messages"]
+        for part in message["parts"]
+        if isinstance(part.get("content"), str)
+    ]
+    assert contents == ["first", "one", "second", "two"]
+
+
 def test_native_dflash_unavailable_is_labeled_without_traceback(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -984,3 +1033,14 @@ def test_non_finite_cli_mtp_p_min_is_unsourced(tmp_path: Path, value: str) -> No
 def test_invalid_mtp_cli_choices_are_argparse_errors(tmp_path: Path, argv: list[str]) -> None:
     with pytest.raises(SystemExit):
         resolved(tmp_path, argv)
+
+
+def test_cli_version_prints_the_package_version(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    with pytest.raises(SystemExit) as caught:
+        main(["--version"])
+    assert caught.value.code == 0
+    captured = capsys.readouterr()
+    assert captured.out == "0.1.0\n"
+    assert captured.err == ""

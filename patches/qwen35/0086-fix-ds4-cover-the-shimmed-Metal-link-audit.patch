@@ -1,7 +1,7 @@
 From Mon Sep 17 00:00:00 2001
 From: Koudai Aono <koxudaxi@gmail.com>
 Date: Fri, 18 Dec 2026 22:49:29 +0900
-Subject: [PATCH 85] fix(ds4): cover the shimmed Metal link audit
+Subject: [PATCH 86] fix(ds4): cover the shimmed Metal link audit
 
 Pass the Metal provider definitions to the non-Darwin shimmed audit and document that backend-provided symbols are subtracted from the unresolved set.
 

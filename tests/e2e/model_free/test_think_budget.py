@@ -63,7 +63,19 @@ class _Hook(Protocol):
 
     def suppress_thinking(self) -> None: ...
 
+    def requires_plain_decode(self, *, in_think: bool) -> bool: ...
+
     def start_run(self) -> None: ...
+
+
+def test_hook_requires_plain_only_for_an_open_configured_think_region() -> None:
+    unconfigured = ThinkBudgetHook(None, end_think_token=13, closing_tokens=(11,), vocab_size=32)
+    assert unconfigured.requires_plain_decode(in_think=True) is False
+    assert unconfigured.requires_plain_decode(in_think=False) is False
+
+    configured = _hook()
+    assert configured.requires_plain_decode(in_think=True) is True
+    assert configured.requires_plain_decode(in_think=False) is False
 
 
 def _hook(
