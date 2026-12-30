@@ -1,0 +1,147 @@
+From Mon Sep 17 00:00:00 2001
+From: pauleveritt <pauleveritt@me.com>
+Date: Wed, 30 Dec 2026 10:39:24 -0500
+Subject: [PATCH 123] Seed the Bonsai 2 9B presence window at begin
+ sampling
+
+Seed the 64-token presence ring from the prompt checkpoint in
+ds4_session_begin_sampling, before the first token is sampled, and record
+only generated tokens in note_output. The previous seeding in note_output
+ran after sample/eval, so the first token had no prompt presence bias and
+the checkpoint already contained the sampled token; the subsequent record
+double-counted it and evicted one prompt token. Add a real-order host
+regression for the first sample and post-note window.
+
+Upstream: not offered, fork only
+Retire-when: upstream supports a configurable presence-penalty window
+Carried-commits: none (authored here)
+---
+ ds4.c                      | 19 ++++++++---------
+ tests/test_bonsai25_host.c | 42 +++++++++++++++++++++++++++++++++++++-
+ 2 files changed, 49 insertions(+), 12 deletions(-)
+
+diff --git a/ds4.c b/ds4.c
+index 25cc5f2d..959afe00 100644
+--- a/ds4.c
++++ b/ds4.c
+@@ -67341,7 +67341,6 @@ struct ds4_session {
+     uint32_t presence_window_start;
+     uint32_t presence_window_len;
+     uint32_t presence_window_tokens[64];
+-    bool presence_window_seeded;
+     float *mtp_logits;
+     int greedy_splitkv_anchor_len;
+ #ifndef DS4_NO_GPU
+@@ -81717,12 +81716,13 @@ int ds4_session_create(ds4_session **out, ds4_engine *e, int ctx_size) {
+ #endif
+ }
+ 
++static void presence_window_record(ds4_session *s, int token);
++
+ void ds4_session_begin_sampling(ds4_session *s, float presence_penalty) {
+     s->presence_penalty = presence_penalty;
+     s->presence_window = DS4_MODEL_VARIANT == DS4_VARIANT_BONSAI2_9B ? 64u : 0u;
+     s->presence_window_start = 0;
+     s->presence_window_len = 0;
+-    s->presence_window_seeded = false;
+     if (presence_penalty == 0.0f) return;
+     const size_t bytes = DS4_N_VOCAB * sizeof(float);
+     if (!s->presence_bias) {
+@@ -81730,6 +81730,12 @@ void ds4_session_begin_sampling(ds4_session *s, float presence_penalty) {
+         s->penalized_logits = xmalloc(bytes);
+     }
+     memset(s->presence_bias, 0, bytes);
++    if (s->presence_window != 0u && s->checkpoint_valid && s->checkpoint.len > 0) {
++        const uint32_t first = s->checkpoint.len > (int)s->presence_window
++            ? (uint32_t)s->checkpoint.len - s->presence_window : 0u;
++        for (uint32_t i = first; i < (uint32_t)s->checkpoint.len; i++)
++            presence_window_record(s, s->checkpoint.v[i]);
++    }
+ }
+ 
+ static void presence_window_record(ds4_session *s, int token) {
+@@ -81760,15 +81766,6 @@ static void presence_window_record(ds4_session *s, int token) {
+ 
+ void ds4_session_note_output(ds4_session *s, int token) {
+     if (s->presence_penalty == 0.0f || (uint32_t)token >= DS4_N_VOCAB) return;
+-    if (s->presence_window != 0u && !s->presence_window_seeded) {
+-        s->presence_window_seeded = true;
+-        if (s->checkpoint_valid && s->checkpoint.len > 0) {
+-            const uint32_t first = s->checkpoint.len > (int)s->presence_window
+-                ? (uint32_t)s->checkpoint.len - s->presence_window : 0u;
+-            for (uint32_t i = first; i < (uint32_t)s->checkpoint.len; i++)
+-                presence_window_record(s, s->checkpoint.v[i]);
+-        }
+-    }
+     presence_window_record(s, token);
+ }
+ 
+diff --git a/tests/test_bonsai25_host.c b/tests/test_bonsai25_host.c
+index 9a78542a..aac1d36d 100644
+--- a/tests/test_bonsai25_host.c
++++ b/tests/test_bonsai25_host.c
+@@ -2596,9 +2596,9 @@ static void check_bonsai9b_presence_window(void) {
+ 
+     g_ds4_shape.variant = DS4_VARIANT_BONSAI2_9B;
+     s.presence_window = 0;
+-    ds4_session_begin_sampling(&s, 1.0f);
+     token_vec_push(&s.checkpoint, 1);
+     s.checkpoint_valid = true;
++    ds4_session_begin_sampling(&s, 1.0f);
+     ds4_session_note_output(&s, 2);
+     row = session_sampling_logits(&s, s.logits, NULL, 0);
+     expect(row[1] == 3.0f && row[2] == 3.0f,
+@@ -2723,6 +2723,45 @@ static void check_bonsai_shared_transform_eligibility(void) {
+            "untransformed weights are never shared");
+ }
+ 
++static void check_bonsai9b_presence_window_first_sample(void) {
++    ds4_shape saved = g_ds4_shape;
++    g_ds4_shape = DS4_SHAPE_QWEN35;
++    g_ds4_shape.n_vocab = 128u;
++    g_ds4_shape.variant = DS4_VARIANT_BONSAI2_9B;
++    ds4_session s = {0};
++    s.logits = calloc(128u, sizeof(float));
++    expect(s.logits != NULL, "presence first-sample logits allocation");
++    for (uint32_t i = 0; i <= 65u; i++) s.logits[i] = 4.0f;
++    for (int i = 0; i < 64; i++) token_vec_push(&s.checkpoint, i);
++    s.checkpoint_valid = true;
++
++    /* Real decode order: prompt sync leaves the checkpoint, then begin_sampling
++     * must seed the presence window before the first token is sampled. */
++    ds4_session_begin_sampling(&s, 1.0f);
++    const float *row = session_sampling_logits(&s, s.logits, NULL, 0);
++    for (uint32_t i = 0; i < 64u; i++)
++        expect(row[i] == 3.0f, "Bonsai 2 9B penalizes every prompt token on the first sample");
++    expect(row[64] == 4.0f, "Bonsai 2 9B leaves an unseen token unpenalized on the first sample");
++
++    /* The loop samples token 64, evals it into the checkpoint, then calls
++     * note_output. The window must hold the last 64 distinct tokens: prompt
++     * tokens 1..63 plus token 64, not a duplicate of token 64. */
++    token_vec_push(&s.checkpoint, 64);
++    ds4_session_note_output(&s, 64);
++    row = session_sampling_logits(&s, s.logits, NULL, 0);
++    expect(row[0] == 4.0f, "Bonsai 2 9B evicts the oldest prompt token after note_output");
++    for (uint32_t i = 1; i < 64u; i++)
++        expect(row[i] == 3.0f, "Bonsai 2 9B keeps prompt tokens 1..63 in the window");
++    expect(row[64] == 3.0f, "Bonsai 2 9B penalizes the sampled token after note_output");
++    expect(row[65] == 4.0f, "Bonsai 2 9B leaves the next unseen token unpenalized");
++
++    token_vec_free(&s.checkpoint);
++    free(s.logits);
++    free(s.penalized_logits);
++    free(s.presence_bias);
++    g_ds4_shape = saved;
++}
++
+ /* The rounded TensorOps prefill setter is a Metal kernel choice. A host
+  * build has no Metal device, so it refuses every request. */
+ static void check_mpp_rounded_setter(void) {
+@@ -2773,6 +2812,7 @@ int main(void) {
+     check_real_bonsai9b_metadata();
+     check_real_bonsai9b_ptq1_0_metadata();
+     check_bonsai9b_presence_window();
++    check_bonsai9b_presence_window_first_sample();
+     check_bonsai9b_prefill_chunk_default();
+     check_bonsai9b_prefill_tail_policy();
+     check_bonsai_shared_transform_eligibility();
