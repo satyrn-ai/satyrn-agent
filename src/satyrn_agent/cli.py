@@ -158,6 +158,18 @@ class SatyrnAgentExtension:
             help="One token of the case-declared acceptance command; repeat the flag.",
         )
         parser.add_argument(
+            "--acceptance-manifest",
+            default=None,
+            metavar="PATH",
+            help="The case-declared ordered public acceptance manifest file outside the workspace.",
+        )
+        parser.add_argument(
+            "--acceptance-manifest-sha256",
+            default=None,
+            metavar="HEX",
+            help="The approved SHA-256 digest of the ordered acceptance manifest.",
+        )
+        parser.add_argument(
             "--version",
             action="version",
             version=__version__,
@@ -165,7 +177,10 @@ class SatyrnAgentExtension:
         )
 
     def resolve_extension_config(self, args: argparse.Namespace, project_dir: Path) -> object:
-        from .capabilities.acceptance import validate_acceptance_declaration  # noqa: PLC0415
+        from .capabilities.acceptance import (  # noqa: PLC0415
+            load_acceptance_manifest,
+            validate_acceptance_declaration,
+        )
         from .capabilities.minimum_remediations import RuntimeInputs, set_runtime_inputs  # noqa: PLC0415
 
         if args.compaction_keep_recent_tokens is not None and args.context_strategy == "rolling":
@@ -177,7 +192,28 @@ class SatyrnAgentExtension:
         acceptance_declaration = (
             args.acceptance_file is not None or args.acceptance_sha256 is not None or bool(acceptance_command)
         )
-        if acceptance_policy or acceptance_declaration:
+        has_manifest = args.acceptance_manifest is not None or args.acceptance_manifest_sha256 is not None
+        if has_manifest and acceptance_declaration:
+            raise ConfigurationError(
+                "--acceptance-manifest must not be combined with --acceptance-file, "
+                "--acceptance-sha256, or --acceptance-command"
+            )
+        acceptance_steps = ()
+        if has_manifest:
+            if args.acceptance_manifest is None or args.acceptance_manifest_sha256 is None:
+                raise ConfigurationError(
+                    "acceptance manifest requires both --acceptance-manifest and --acceptance-manifest-sha256"
+                )
+            manifest_path = Path(args.acceptance_manifest)
+            if not manifest_path.is_absolute():
+                manifest_path = project_dir / manifest_path
+            acceptance_steps = load_acceptance_manifest(
+                manifest_path,
+                approved_sha256=args.acceptance_manifest_sha256,
+                project_dir=project_dir,
+                expected_steps=_declared_prompt_count(args),
+            )
+        elif acceptance_policy or acceptance_declaration:
             validate_acceptance_declaration(
                 project_dir,
                 file=args.acceptance_file,
@@ -200,6 +236,8 @@ class SatyrnAgentExtension:
             acceptance_file=args.acceptance_file,
             acceptance_sha256=args.acceptance_sha256,
             acceptance_command=acceptance_command,
+            acceptance_manifest_sha256=(args.acceptance_manifest_sha256 if has_manifest else None),
+            acceptance_steps=acceptance_steps,
         )
         self._runtime_inputs = inputs
         set_runtime_inputs(inputs)
@@ -276,6 +314,18 @@ class SatyrnAgentExtension:
     def after_identity_change(self) -> None:
         if self._wrapper is not None:
             self._wrapper.controller.after_identity_change()
+
+
+def _declared_prompt_count(args: argparse.Namespace) -> int | None:
+    """Return the prompt count of one invocation, or None when it is not known."""
+    sequence_file = getattr(args, "prompt_sequence_file", None)
+    if sequence_file is not None:
+        from ds4py.agent_cli import _read_prompt_sequence  # noqa: PLC0415
+
+        return len(_read_prompt_sequence(Path(sequence_file)))
+    if getattr(args, "prompt", None) is not None or getattr(args, "prompt_file", None) is not None:
+        return 1
+    return None
 
 
 def _keep_recent_tokens(value: str | None) -> int | None:
