@@ -573,6 +573,58 @@ def test_acceptance_timeout_fails_and_records_timeout(
     assert all(item["passed"] is False for item in checks)
 
 
+def test_acceptance_uses_the_seeded_project_python(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    environment = tmp_path / "project-env"
+    (environment / "bin").mkdir(parents=True)
+    marker = tmp_path / "project-python.ran"
+    python = environment / "bin" / "python"
+    python.write_text(f"#!/bin/sh\ntouch {marker}\nexit 0\n", encoding="utf-8")
+    python.chmod(0o755)
+    monkeypatch.setenv("UV_PROJECT_ENVIRONMENT", str(environment))
+    file, sha256 = _acceptance_file(tmp_path)
+
+    passed, gap, event = asyncio.run(
+        run_acceptance_check(
+            tmp_path,
+            acceptance_file=file,
+            acceptance_sha256=sha256,
+            acceptance_command=("{python}", "-c", "import sys; sys.exit(1)"),
+        )
+    )
+
+    assert passed is True
+    assert gap == ""
+    assert event["exit_code"] == 0
+    assert marker.is_file()
+
+
+def test_goal_exhaustion_honors_one_output_retry(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from pydantic_ai import Agent
+
+    from satyrn_agent.capabilities import minimum_remediations
+
+    def build_one_retry(model: Any, capabilities: list[Any], instructions: str, inputs: Any) -> Agent[object, str]:
+        del inputs
+        return Agent(model, capabilities=capabilities, instructions=instructions, retries={"output": 1})
+
+    monkeypatch.setattr(minimum_remediations, "_build_agent", build_one_retry)
+    file, sha256 = _acceptance_file(tmp_path)
+    args = _goal_args(file, sha256)
+    with (
+        open_harness(tmp_path, native_for_rounds("first", "second"), args, monkeypatch) as harness,
+        pytest.raises(OutputRetriesExceeded),
+    ):
+        asyncio.run(harness.runtime.run("task"))
+    assert _goal_sequence(tmp_path) == [
+        "acceptance_check",
+        "goal_rejected",
+        "acceptance_check",
+        "goal_rejected",
+        "goal_exhausted",
+    ]
+    assert _events(tmp_path, "goal_exhausted") == [{"rejections": 2, "prompt_index": 1}]
+
+
 def test_acceptance_check_bounds_time_and_rejects_digest_change(tmp_path: Path) -> None:
     file, sha256 = _acceptance_file(tmp_path)
     passed, gap, event = asyncio.run(

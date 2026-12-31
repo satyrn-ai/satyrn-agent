@@ -301,8 +301,18 @@ def load_acceptance_manifest(
     return steps
 
 
+def _resolve_python() -> str:
+    """Prefer the seeded project interpreter, which owns the case test dependencies."""
+    environment = os.environ.get("UV_PROJECT_ENVIRONMENT")
+    if environment is not None and environment != "":
+        candidate = Path(environment) / "bin" / "python"
+        if candidate.is_file() and os.access(candidate, os.X_OK):
+            return str(candidate)
+    return sys.executable
+
+
 def _resolve_command(command: Sequence[str]) -> tuple[str, ...]:
-    return tuple(token.replace("{python}", sys.executable) for token in command)
+    return tuple(token.replace("{python}", _resolve_python()) for token in command)
 
 
 def _file_digest(path: Path) -> str | None:
@@ -644,9 +654,8 @@ def acceptance_capabilities(
             and isinstance(error, OutputRetriesExceeded)
             and error.tool_name is None
             and error.last_cause == "model_retry"
-            and error.max_retries == GOAL_OUTPUT_RETRIES
             and not state.exhausted
-            and state.exhausted_only_by_goal(GOAL_OUTPUT_RETRIES)
+            and state.exhausted_only_by_goal(error.max_retries)
         ):
             state.exhausted = True
             emit(
