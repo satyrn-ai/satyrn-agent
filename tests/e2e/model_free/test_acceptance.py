@@ -290,7 +290,7 @@ def test_goal_exhaustion_emits_events_and_fails(
         "goal_rejected",
         "goal_exhausted",
     ]
-    assert _events(tmp_path, "goal_exhausted") == [{"rejections": 3}]
+    assert _events(tmp_path, "goal_exhausted") == [{"rejections": 3, "prompt_index": 1}]
     assert _events(tmp_path, "goal_accepted") == []
 
 
@@ -494,7 +494,10 @@ def test_goal_attribution_state_resets_between_prompts(
         "goal_rejected",
         "goal_exhausted",
     ]
-    assert _events(tmp_path, "goal_exhausted") == [{"rejections": 3}, {"rejections": 3}]
+    assert _events(tmp_path, "goal_exhausted") == [
+        {"rejections": 3, "prompt_index": 1},
+        {"rejections": 3, "prompt_index": 2},
+    ]
 
 
 def test_goal_rejection_then_unrelated_model_fault_is_not_exhaustion(

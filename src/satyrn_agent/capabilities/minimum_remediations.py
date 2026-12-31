@@ -17,6 +17,7 @@ from pydantic_ai_harness.guardrails import GuardrailResult, ToolCallInfo, ToolGu
 
 from satyrn_agent.capabilities.acceptance import (
     GOAL_OUTPUT_RETRIES,
+    AcceptanceStep,
     acceptance_capabilities,
     acceptance_configuration,
 )
@@ -98,6 +99,8 @@ class RuntimeInputs:
     acceptance_file: str | None = None
     acceptance_sha256: str | None = None
     acceptance_command: tuple[str, ...] = ()
+    acceptance_manifest_sha256: str | None = None
+    acceptance_steps: tuple[AcceptanceStep, ...] = ()
 
 
 from contextvars import ContextVar

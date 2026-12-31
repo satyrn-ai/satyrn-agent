@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import hashlib
+import json
 import os
 import re
 import signal
@@ -56,8 +57,20 @@ ACCEPTANCE_GAP_OUTPUT_CHARS = 600
 
 ACCEPTANCE_GOAL_TEXT = "Complete the task so the declared public acceptance check passes after your final code edit."
 
+ACCEPTANCE_MANIFEST_SCHEMA_VERSION = 1
+"""The schema version of the ordered acceptance manifest."""
+
 _SHA256 = re.compile(r"^[0-9a-f]{64}$")
 _PREVIOUS_RESPONSE_OFFSET = 2
+
+
+@dataclass(frozen=True)
+class AcceptanceStep:
+    """One approved public acceptance step for one prompt index."""
+
+    file: str
+    sha256: str
+    command: tuple[str, ...]
 
 
 class AcceptancePolicyInputs(Protocol):
@@ -78,6 +91,12 @@ class AcceptancePolicyInputs(Protocol):
     @property
     def acceptance_command(self) -> tuple[str, ...]: ...
 
+    @property
+    def acceptance_manifest_sha256(self) -> str | None: ...
+
+    @property
+    def acceptance_steps(self) -> tuple[AcceptanceStep, ...]: ...
+
 
 def acceptance_command_sha256(command: Sequence[str]) -> str:
     """Return the stable digest of the declared acceptance command."""
@@ -86,6 +105,25 @@ def acceptance_command_sha256(command: Sequence[str]) -> str:
 
 def acceptance_configuration(inputs: AcceptancePolicyInputs) -> dict[str, object]:
     """Return the policy block recorded when an acceptance policy flag is on."""
+    if inputs.acceptance_steps:
+        if inputs.acceptance_manifest_sha256 is None:
+            raise ConfigurationError("ordered acceptance policy requires a manifest digest")
+        return {
+            "require_verification": inputs.require_verification,
+            "acceptance_goal": inputs.acceptance_goal,
+            "verification_max_attempts": VERIFICATION_MAX_ATTEMPTS,
+            "goal_output_retries": GOAL_OUTPUT_RETRIES,
+            "acceptance_manifest_sha256": inputs.acceptance_manifest_sha256,
+            "acceptance_steps": [
+                {
+                    "file": step.file,
+                    "sha256": step.sha256,
+                    "command_sha256": acceptance_command_sha256(step.command),
+                }
+                for step in inputs.acceptance_steps
+            ],
+            "acceptance_timeout_seconds": ACCEPTANCE_CHECK_TIMEOUT_SECONDS,
+        }
     return {
         "require_verification": inputs.require_verification,
         "acceptance_goal": inputs.acceptance_goal,
@@ -98,24 +136,8 @@ def acceptance_configuration(inputs: AcceptancePolicyInputs) -> dict[str, object
     }
 
 
-def validate_acceptance_declaration(
-    project_dir: Path,
-    *,
-    file: str | None,
-    sha256: str | None,
-    command: Sequence[str],
-) -> None:
-    """Validate one complete acceptance declaration before a run starts."""
-    if file is None or not file.strip():
-        raise ConfigurationError("acceptance policy requires --acceptance-file")
-    if sha256 is None or _SHA256.fullmatch(sha256) is None:
-        raise ConfigurationError("--acceptance-sha256 must be 64 lowercase hex characters")
-    if not command:
-        raise ConfigurationError("acceptance policy requires --acceptance-command")
-    if any(not token for token in command):
-        raise ConfigurationError("--acceptance-command must not contain an empty token")
-    if not any("{python}" in token for token in command):
-        raise ConfigurationError("--acceptance-command must include {python}")
+def _validate_acceptance_file(project_dir: Path, file: str) -> Path:
+    """Validate one project-relative acceptance file and require it to exist."""
     raw = Path(file)
     if raw.is_absolute():
         raise ConfigurationError(f"acceptance file path must be relative to the project: {file}")
@@ -125,6 +147,158 @@ def validate_acceptance_declaration(
         raise ConfigurationError(f"acceptance file path leaves the project: {file}")
     if not resolved.is_file():
         raise ConfigurationError(f"acceptance file does not exist: {file}")
+    return resolved
+
+
+def validate_acceptance_declaration(
+    project_dir: Path,
+    *,
+    file: str | None,
+    sha256: str | None,
+    command: Sequence[str],
+) -> None:
+    """Validate one complete acceptance declaration before a run starts."""
+    if file is None or not file.strip():
+        raise ConfigurationError("acceptance policy requires --acceptance-file or --acceptance-manifest")
+    if sha256 is None or _SHA256.fullmatch(sha256) is None:
+        raise ConfigurationError("--acceptance-sha256 must be 64 lowercase hex characters")
+    if not command:
+        raise ConfigurationError("acceptance policy requires --acceptance-command")
+    if any(not token for token in command):
+        raise ConfigurationError("--acceptance-command must not contain an empty token")
+    if not any("{python}" in token for token in command):
+        raise ConfigurationError("--acceptance-command must include {python}")
+    _validate_acceptance_file(project_dir, file)
+
+
+def _validate_acceptance_step_values(
+    project_dir: Path,
+    *,
+    file: str,
+    sha256: str,
+    command: Sequence[str],
+) -> AcceptanceStep:
+    """Validate one ordered acceptance step and return its frozen value."""
+    if not file.strip():
+        raise ConfigurationError("acceptance manifest step file must be a non-empty string")
+    raw = Path(file)
+    if raw.is_absolute():
+        raise ConfigurationError(f"acceptance manifest step file must be relative to the project: {file}")
+    resolved = (project_dir / raw).resolve()
+    root = project_dir.resolve()
+    if not resolved.is_relative_to(root):
+        raise ConfigurationError(f"acceptance manifest step file leaves the project: {file}")
+    if not resolved.is_file():
+        raise ConfigurationError(f"acceptance manifest step file does not exist: {file}")
+    if _SHA256.fullmatch(sha256) is None:
+        raise ConfigurationError("acceptance manifest step sha256 must be 64 lowercase hex characters")
+    if not command:
+        raise ConfigurationError("acceptance manifest step command must not be empty")
+    if any(not token for token in command):
+        raise ConfigurationError("acceptance manifest step command must not contain an empty token")
+    if not any("{python}" in token for token in command):
+        raise ConfigurationError("acceptance manifest step command must include {python}")
+    return AcceptanceStep(file=file, sha256=sha256, command=tuple(command))
+
+
+def _validate_distinct_steps(steps: Sequence[AcceptanceStep]) -> None:
+    """Refuse duplicate step files or duplicate step commands."""
+    files = [step.file for step in steps]
+    if len(set(files)) != len(files):
+        raise ConfigurationError("acceptance manifest must use distinct files")
+    commands = [tuple(step.command) for step in steps]
+    if len(set(commands)) != len(commands):
+        raise ConfigurationError("acceptance manifest must use distinct commands")
+
+
+def validate_acceptance_steps(
+    project_dir: Path,
+    steps: Sequence[AcceptanceStep],
+    manifest_sha256: str | None,
+) -> None:
+    """Validate parsed ordered acceptance steps before a run starts."""
+    if not steps:
+        raise ConfigurationError("ordered acceptance policy requires acceptance steps")
+    if manifest_sha256 is None or _SHA256.fullmatch(manifest_sha256) is None:
+        raise ConfigurationError("--acceptance-manifest-sha256 must be 64 lowercase hex characters")
+    for step in steps:
+        _validate_acceptance_step_values(
+            project_dir,
+            file=step.file,
+            sha256=step.sha256,
+            command=step.command,
+        )
+    _validate_distinct_steps(steps)
+
+
+def _manifest_step(project_dir: Path, raw_step: object) -> AcceptanceStep:
+    """Validate one manifest step object and return its frozen step."""
+    if not isinstance(raw_step, dict):
+        raise ConfigurationError("acceptance manifest step must be a JSON object")
+    if set(raw_step) != {"file", "sha256", "command"}:
+        raise ConfigurationError("acceptance manifest step fields must be file, sha256, and command")
+    file = raw_step.get("file")
+    sha256 = raw_step.get("sha256")
+    command = raw_step.get("command")
+    if not isinstance(file, str):
+        raise ConfigurationError("acceptance manifest step file must be a non-empty string")
+    if not isinstance(sha256, str):
+        raise ConfigurationError("acceptance manifest step sha256 must be 64 lowercase hex characters")
+    if not isinstance(command, list):
+        raise ConfigurationError("acceptance manifest step command must be a list of strings")
+    tokens: list[str] = []
+    for token in command:
+        if not isinstance(token, str):
+            raise ConfigurationError("acceptance manifest step command must be a list of strings")
+        tokens.append(token)
+    return _validate_acceptance_step_values(project_dir, file=file, sha256=sha256, command=tokens)
+
+
+def _manifest_steps(project_dir: Path, raw_steps: object) -> tuple[AcceptanceStep, ...]:
+    """Validate the manifest step list and return the ordered steps."""
+    if not isinstance(raw_steps, list):
+        raise ConfigurationError("acceptance manifest steps must be a list")
+    if not raw_steps:
+        raise ConfigurationError("acceptance manifest steps must not be empty")
+    return tuple(_manifest_step(project_dir, raw_step) for raw_step in raw_steps)
+
+
+def load_acceptance_manifest(
+    manifest_path: Path,
+    *,
+    approved_sha256: str | None,
+    project_dir: Path,
+    expected_steps: int | None = None,
+) -> tuple[AcceptanceStep, ...]:
+    """Read and validate one approved ordered acceptance manifest."""
+    if approved_sha256 is None or _SHA256.fullmatch(approved_sha256) is None:
+        raise ConfigurationError("--acceptance-manifest-sha256 must be 64 lowercase hex characters")
+    try:
+        content = manifest_path.read_bytes()
+    except OSError as error:
+        raise ConfigurationError(
+            f"acceptance manifest does not exist or cannot be read: {manifest_path}: {error}"
+        ) from error
+    if hashlib.sha256(content).hexdigest() != approved_sha256:
+        raise ConfigurationError("acceptance manifest does not match the approved digest")
+    try:
+        document = json.loads(content.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as error:
+        raise ConfigurationError(f"acceptance manifest is not valid JSON: {error}") from error
+    if not isinstance(document, dict):
+        raise ConfigurationError("acceptance manifest must be a JSON object")
+    if set(document) != {"schema_version", "steps"}:
+        raise ConfigurationError("acceptance manifest requires schema_version and steps only")
+    schema_version = document.get("schema_version")
+    if isinstance(schema_version, bool) or schema_version != ACCEPTANCE_MANIFEST_SCHEMA_VERSION:
+        raise ConfigurationError("acceptance manifest schema_version must be 1")
+    steps = _manifest_steps(project_dir, document.get("steps"))
+    if expected_steps is not None and len(steps) != expected_steps:
+        raise ConfigurationError(
+            f"acceptance manifest must have one step per prompt: {len(steps)} steps for {expected_steps} prompts"
+        )
+    _validate_distinct_steps(steps)
+    return steps
 
 
 def _resolve_command(command: Sequence[str]) -> tuple[str, ...]:
@@ -355,37 +529,71 @@ class _GoalRunState:
 
 
 @dataclass
+class _PromptState:
+    """Track the one-based prompt boundary in the single saved conversation."""
+
+    index: int = 0
+
+    def advance(self) -> int:
+        self.index += 1
+        return self.index
+
+
+@dataclass
 class _AcceptanceGoalVerifier:
     """Check the declared acceptance command before accepting a final answer."""
 
     session: Session | None
     project_dir: Path
-    acceptance_file: str
-    acceptance_sha256: str
+    acceptance_file: str | None
+    acceptance_sha256: str | None
     acceptance_command: Sequence[str]
+    steps: tuple[AcceptanceStep, ...] | None
+    prompt_state: _PromptState
     state: _GoalRunState
+
+    def _active_declaration(self) -> tuple[str, str, Sequence[str]]:
+        prompt_index = self.prompt_state.index
+        if prompt_index < 1:
+            raise ConfigurationError("acceptance check ran before a prompt started")
+        if self.steps is not None:
+            if prompt_index > len(self.steps):
+                raise ConfigurationError(
+                    f"acceptance manifest must have one step per prompt: prompt {prompt_index} has no step"
+                )
+            step = self.steps[prompt_index - 1]
+            return step.file, step.sha256, step.command
+        if self.acceptance_file is None or self.acceptance_sha256 is None:
+            raise ConfigurationError("acceptance policy requires an acceptance declaration")
+        return (
+            self.acceptance_file,
+            self.acceptance_sha256,
+            self.acceptance_command,
+        )
 
     async def __call__(self, ctx: RunContext[object], output: object) -> str | None:
         del ctx, output
+        prompt_index = self.prompt_state.index
+        acceptance_file, acceptance_sha256, acceptance_command = self._active_declaration()
         passed, gap, event = await run_acceptance_check(
             self.project_dir,
-            acceptance_file=self.acceptance_file,
-            acceptance_sha256=self.acceptance_sha256,
-            acceptance_command=self.acceptance_command,
+            acceptance_file=acceptance_file,
+            acceptance_sha256=acceptance_sha256,
+            acceptance_command=acceptance_command,
         )
         if self.session is not None:
-            self.session.emit("acceptance_check", **event)
+            self.session.emit("acceptance_check", prompt_index=prompt_index, **event)
         if passed:
             self.state.accepted = True
             self.state.rejected_since_start = 0
             if self.session is not None:
-                self.session.emit("goal_accepted")
+                self.session.emit("goal_accepted", prompt_index=prompt_index)
             return None
         self.state.accepted = False
         self.state.rejected_since_start += 1
         self.state.goal_rejection_pending = True
         if self.session is not None:
-            self.session.emit("goal_rejected", reason=gap)
+            self.session.emit("goal_rejected", prompt_index=prompt_index, reason=gap)
         return gap
 
 
@@ -397,23 +605,37 @@ def acceptance_capabilities(
     """Return the default-off acceptance gate capabilities for one run."""
     if not inputs.require_verification and not inputs.acceptance_goal:
         return ()
-    validate_acceptance_declaration(
-        Path(project_dir),
-        file=inputs.acceptance_file,
-        sha256=inputs.acceptance_sha256,
-        command=inputs.acceptance_command,
-    )
-    if inputs.acceptance_file is None or inputs.acceptance_sha256 is None:
-        raise ConfigurationError("acceptance policy requires an acceptance declaration")
+    project = Path(project_dir)
+    steps: tuple[AcceptanceStep, ...] | None = None
+    if inputs.acceptance_steps:
+        if inputs.acceptance_file is not None or inputs.acceptance_sha256 is not None or inputs.acceptance_command:
+            raise ConfigurationError(
+                "acceptance policy must not combine acceptance_steps with single acceptance declaration"
+            )
+        validate_acceptance_steps(project, inputs.acceptance_steps, inputs.acceptance_manifest_sha256)
+        steps = inputs.acceptance_steps
+    else:
+        validate_acceptance_declaration(
+            project,
+            file=inputs.acceptance_file,
+            sha256=inputs.acceptance_sha256,
+            command=inputs.acceptance_command,
+        )
     acceptance_file = inputs.acceptance_file
     acceptance_sha256 = inputs.acceptance_sha256
     state = _GoalRunState()
+    prompt_state = _PromptState()
 
     def emit(kind: str, **payload: object) -> None:
         if session is not None:
             session.emit(kind, **payload)
 
     def before_run(_ctx: RunContext[object]) -> None:
+        prompt_index = prompt_state.advance()
+        if steps is not None and prompt_index > len(steps):
+            raise ConfigurationError(
+                f"acceptance manifest must have one step per prompt: prompt {prompt_index} has no step"
+            )
         state.reset()
 
     async def run_error(_ctx: RunContext[object], *, error: BaseException) -> AgentRunResult[object]:
@@ -427,7 +649,11 @@ def acceptance_capabilities(
             and state.exhausted_only_by_goal(GOAL_OUTPUT_RETRIES)
         ):
             state.exhausted = True
-            emit("goal_exhausted", rejections=state.rejected_since_start)
+            emit(
+                "goal_exhausted",
+                rejections=state.rejected_since_start,
+                prompt_index=prompt_state.index,
+            )
         raise error
 
     async def on_event(ctx: RunContext[object], event: object) -> None:
@@ -459,10 +685,12 @@ def acceptance_capabilities(
     if inputs.acceptance_goal:
         verify = _AcceptanceGoalVerifier(
             session=session,
-            project_dir=Path(project_dir),
+            project_dir=project,
             acceptance_file=acceptance_file,
             acceptance_sha256=acceptance_sha256,
             acceptance_command=inputs.acceptance_command,
+            steps=steps,
+            prompt_state=prompt_state,
             state=state,
         )
         capabilities.append(Goal(id="acceptance_goal", goal=ACCEPTANCE_GOAL_TEXT, verify=verify))
