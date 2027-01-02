@@ -4,10 +4,36 @@ Run commands from the repository root. Keep the devenv + uv workflow canonical o
 macOS and Linux. Do not install a second Python environment or a second hook
 runner.
 
-## Repository
+## Project records
 
-This is the satyrn-agent repository. See `README.md` for the project overview,
-current status, patch-tooling workflow, and repository layout.
+- [Project overview](README.md): Current status, patch-tooling workflow, and
+  repository layout.
+- [Contribution guide](CONTRIBUTING.md): Design and patch workflow for human
+  contributors.
+- [Glossary](GLOSSARY.md): Project-specific or potentially ambiguous terms.
+- [Architecture decision records](docs/adr/): Durable cross-cycle decisions.
+- [Development guide](docs/development.md): Native builds, backend selection,
+  and live checks.
+- [Specs](docs/specs/): Designs for product behavior and public contracts.
+- [Plans](docs/plans/): Implementation plans for work that needs them.
+
+Keep each record within its stated purpose. Do not copy project state into
+several records. Link the related records instead.
+
+## Operating rules
+
+- Obey the [Superpowers](https://github.com/obra/superpowers) workflow for
+  specs, plans, implementation, and review. Use the
+  [PR review loop](https://github.com/rochecompaan/patchmill/tree/main/skills/pr-review-loop)
+  as described in [Pull request review](#pull-request-review).
+- Obey the [open-weight model policy](docs/adr/0002-frontier-model-consultation.md).
+  Coding agent sessions that work directly with the repository must not
+  consult frontier-lab models, directly or through subagents.
+- Use the project-local
+  [Testing Value Gate](.agents/skills/testing-value-gate/SKILL.md) before you
+  add an automated test or choose direct verification.
+- Do not create GitHub issues unless the user asks. List proposed issues in
+  the pull request description.
 
 ## Set up the environment
 
@@ -129,6 +155,23 @@ corpus cases, and to review and update inline-snapshot files.
 
 Do not commit generated build output, native libraries, traces, virtual
 environments, or local `.devenv` state.
+
+## Documentation language
+
+Use ASD-STE100 Simplified Technical English, Issue 9, in Strict mode for all
+project documentation. This rule applies to repository documents, GitHub
+issues, and pull requests.
+
+Before you write or edit documentation, make sure that the upstream
+[`simple-english` skill](https://github.com/AminBlg/SimpleEnglish/tree/main/skills/simple-english)
+is installed and available through your agent skill system. If the skill is
+unavailable, ask the user to install it from that repository. Do not install,
+copy, or vendor the skill without user consent.
+
+Do not change code, identifiers, commands, file paths, quoted errors, or
+verbatim evidence to satisfy language rules. No tool guarantees compliance or
+certification. The [official ASD-STE100 standard](https://www.asd-ste100.org/)
+supplies the approved dictionary.
 
 ## Pull request review
 
