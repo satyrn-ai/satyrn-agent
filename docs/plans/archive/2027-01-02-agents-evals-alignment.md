@@ -12,7 +12,7 @@
 
 **Scope revision:** The author approved the generic SDD workflow for PR #126 after the first review round.
 
-- Status: active
+- Status: closed
 
 ## Global Constraints
 
@@ -79,7 +79,7 @@ Adapt the policy from `satyrn-evals`. Preserve the skill-installation consent ru
 
 - [ ] **Step 2: Review the diff**
 
-Run `git diff --check` and inspect `git diff -- AGENTS.md .agents/skills/testing-value-gate/SKILL.md docs/plans/2027-01-02-agents-evals-alignment.md`.
+Run `git diff --check` and inspect `git diff -- AGENTS.md .agents/skills/testing-value-gate/SKILL.md docs/plans/archive/2027-01-02-agents-evals-alignment.md`.
 
 Expected: no whitespace errors, no removed engineering rules, and no Zensical sections.
 
@@ -96,7 +96,7 @@ Expected: every hook passes.
 - [ ] **Step 4: Commit**
 
 ```bash
-git add AGENTS.md .agents/skills/testing-value-gate/SKILL.md docs/plans/2027-01-02-agents-evals-alignment.md
+git add AGENTS.md .agents/skills/testing-value-gate/SKILL.md docs/plans/archive/2027-01-02-agents-evals-alignment.md
 git commit -m "docs: align agent guidance with satyrn-evals"
 ```
 
@@ -105,7 +105,7 @@ git commit -m "docs: align agent guidance with satyrn-evals"
 **Files:**
 - Create: `docs/sdd.md`
 - Modify: `AGENTS.md`
-- Modify: `docs/plans/2027-01-02-agents-evals-alignment.md`
+- Modify: `docs/plans/archive/2027-01-02-agents-evals-alignment.md`
 
 **Interfaces:**
 - Consumes: The generic SDD rules from `satyrn-evals` and the existing `satyrn-agent` records.
@@ -134,3 +134,13 @@ Expected: exit status 0 with no missing paths.
 - [ ] **Step 4: Run the complete static gate and commit**
 
 Run `devenv shell -- uv run --frozen prek run --all-files --show-diff-on-failure`. Then commit the SDD workflow and its links with the subject `docs: add spec-driven development workflow`.
+
+## Result
+
+Added the project record index, operating rules, Testing Value Gate, Strict
+documentation language policy, and generic SDD workflow. Preserved the existing
+engineering rules and omitted eval-specific evidence and Zensical rules.
+
+The static gate and local link checks passed. The initial implementation also
+passed 53 shell tests and 548 Python tests with 100% coverage. The PR review
+loop recorded the final record-closure corrections as R2-1, R2-2, and R2-3.
