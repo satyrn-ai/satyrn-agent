@@ -4,8 +4,13 @@ Run commands from the repository root. Keep the devenv + uv workflow canonical o
 macOS and Linux. Do not install a second Python environment or a second hook
 runner.
 
+This file is the agent instruction index. Read the [SDD rules](docs/sdd.md)
+before you change a milestone, spec, or plan.
+
 ## Project records
 
+- [SDD rules](docs/sdd.md): Feature cycles, milestones, evidence, glossary
+  rules, and closure.
 - [Project overview](README.md): Current status, patch-tooling workflow, and
   repository layout.
 - [Contribution guide](CONTRIBUTING.md): Design and patch workflow for human
@@ -22,8 +27,8 @@ several records. Link the related records instead.
 
 ## Operating rules
 
-- Obey the [Superpowers](https://github.com/obra/superpowers) workflow for
-  specs, plans, implementation, and review. Use the
+- Obey the workflow in the [SDD rules](docs/sdd.md) with
+  [Superpowers](https://github.com/obra/superpowers). Use the
   [PR review loop](https://github.com/rochecompaan/patchmill/tree/main/skills/pr-review-loop)
   as described in [Pull request review](#pull-request-review).
 - Obey the [open-weight model policy](docs/adr/0002-frontier-model-consultation.md).
